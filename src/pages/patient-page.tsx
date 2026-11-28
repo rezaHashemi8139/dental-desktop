@@ -422,7 +422,12 @@ const SEVERITY_STYLES: Record<AlertSeverity, { badge: "destructive" | "secondary
     badgeClass: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
     edge: "border-s-amber-500",
   },
-  info: { badge: "secondary", edge: "border-s-border" },
+  // The blue of the "info" Alert (src/components/ui/alert.tsx).
+  info: {
+    badge: "secondary",
+    badgeClass: "bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-200",
+    edge: "border-s-sky-500",
+  },
 };
 
 /** What a dentist must know before treating the patient: their current alerts. */
