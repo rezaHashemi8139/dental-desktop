@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, Navigate, Outlet } from "@tanstack/react-router";
 import {
   FileChartColumnIcon,
   LoaderCircleIcon,
@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import { useSession } from "@/auth/store";
 import { localIsoDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import { useClinicSettings } from "@/lib/clinic-settings";
 import { cn } from "@/lib/utils";
 import {
   addDays,
@@ -54,6 +55,16 @@ const TICK_MS = 30_000;
 const RECENT_DAYS = 7;
 
 /**
+ * Around both working hours pages (src/router.tsx): leaves for /home as soon as a
+ * manager turns working hours off in Settings.
+ */
+export function WorkHoursSection() {
+  const settings = useClinicSettings();
+  if (settings && !settings.workHoursEnabled) return <Navigate to="/home" replace />;
+  return <Outlet />;
+}
+
+/**
  * /work-hours: recording when a user came in and left. The user's status with
  * one-click entry/exit (at the current time) or typed-in times for any day, then
  * the last few days, each with its entries, total and notes, to change or add to.
@@ -67,7 +78,8 @@ const RECENT_DAYS = 7;
  * Everything here stays on this computer: it is never sent to the server.
  * Everyone sees everyone's hours but changes only their own; a manager can change
  * anyone's (src-tauri/src/work_hours.rs checks it again). A clinic admin can also
- * add a new user here, which does go to the server (only that user's own details).
+ * add a new user here (as in Settings), which does go to the server (only that
+ * user's own details).
  */
 export function WorkHoursPage() {
   const { t } = useTranslation();

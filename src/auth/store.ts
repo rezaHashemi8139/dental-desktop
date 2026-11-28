@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { ParseKeys } from "i18next";
 import { listen } from "@tauri-apps/api/event";
 import type { RustMessage } from "@/i18n/message";
+import { switchUser } from "@/lib/user-preferences";
 import { currentSession, type Session } from "./session";
 
 /**
@@ -26,8 +27,18 @@ export function getSession(): Session | null {
   return session;
 }
 
+/**
+ * Whether the user has the local manager role (ROLE_MANAGER in src-tauri/src/localdb.rs):
+ * database actions and clinic settings are theirs alone (Rust checks it again).
+ */
+export function isManager(session: Session | null): boolean {
+  return session?.role === "manager";
+}
+
 export function setSession(next: Session | null) {
   session = next;
+  // Each user's own language, calendar and theme.
+  switchUser(next?.userId ?? null);
   if (next) {
     endedMessage = null;
     endedNotice = null;

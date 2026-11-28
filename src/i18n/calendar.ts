@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import { rememberForUser, userPreference } from "@/lib/user-preferences";
 import { useLanguage } from "./use-language";
 
 /**
@@ -24,7 +25,8 @@ export function languageCalendar(languageCode: string): Calendar {
 
 /**
  * "auto" (the default) follows the language (see LANGUAGE_CALENDARS); the user
- * can pick a fixed calendar in Settings instead. Saved on this computer.
+ * can pick a fixed calendar in Settings instead. Saved on this computer, for each
+ * user (src/lib/user-preferences.ts).
  */
 export type CalendarChoice = "auto" | Calendar;
 
@@ -35,15 +37,29 @@ const STORAGE_KEY = "calendar";
 let choice: CalendarChoice = readSavedChoice();
 const listeners = new Set<() => void>();
 
+function isCalendarChoice(value: string | null): value is CalendarChoice {
+  return !!value && (CALENDAR_CHOICES as readonly string[]).includes(value);
+}
+
 function readSavedChoice(): CalendarChoice {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved && (CALENDAR_CHOICES as readonly string[]).includes(saved)) return saved as CalendarChoice;
+    if (isCalendarChoice(saved)) return saved;
   } catch {
     // Storage unavailable: use the default.
   }
   return "auto";
 }
+
+userPreference({
+  key: STORAGE_KEY,
+  current: () => choice,
+  apply: (saved) => {
+    if (!isCalendarChoice(saved)) return false;
+    setCalendarChoice(saved);
+    return true;
+  },
+});
 
 export function setCalendarChoice(next: CalendarChoice) {
   choice = next;
@@ -52,6 +68,7 @@ export function setCalendarChoice(next: CalendarChoice) {
   } catch {
     // Storage unavailable: the choice just won't be remembered.
   }
+  rememberForUser(STORAGE_KEY, next);
   listeners.forEach((listener) => listener());
 }
 

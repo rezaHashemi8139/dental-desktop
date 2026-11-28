@@ -7,7 +7,8 @@ import {
 } from "@tanstack/react-router";
 import { checkConnectivity } from "@/auth/connectivity";
 import { connectionStatus, type ConnectionMode } from "@/auth/session";
-import { getSession } from "@/auth/store";
+import { getSession, isManager } from "@/auth/store";
+import { getClinicSettings } from "@/lib/clinic-settings";
 import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
@@ -16,7 +17,7 @@ import { HomePage } from "@/pages/home-page";
 import { PatientPage } from "@/pages/patient-page";
 import { PatientsPage } from "@/pages/patients-page";
 import { SubscriptionPage } from "@/pages/subscription-page";
-import { WorkHoursPage } from "@/pages/work-hours-page";
+import { WorkHoursPage, WorkHoursSection } from "@/pages/work-hours-page";
 import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
 
 /**
@@ -28,9 +29,10 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /home        ┐ "app" layout (sidebar): only when logged in; pages read the session with useSession()
  * /patients    │ the clinic's patients, searched by name or code
  * /patients/$patientId │ one patient: details, treatments, history in every clinic
- * /work-hours  │ recording hours worked (local only), and adding a user to the clinic
+ * /work-hours  │ recording hours worked (local only), and adding a user to the clinic;
+ *              │ both work-hours pages only while a manager has turned them on in Settings
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
- * /database    │ backups and clearing the clinic database
+ * /database    │ backups and clearing the clinic database: managers only
  * /subscription┘ the owner's subscription; the only page of a restricted (billing-only) login
  *
  * Pages read their route's data with getRouteApi("<route id>") instead of importing this file.
@@ -122,14 +124,25 @@ const patientRoute = createRoute({
   component: PatientPage,
 });
 
-const workHoursRoute = createRoute({
+// Working hours: only while a manager has turned them on in Settings (clinic settings).
+const workHoursSectionRoute = createRoute({
   getParentRoute: () => appRoute,
+  id: "work-hours-section",
+  beforeLoad: async () => {
+    const settings = await getClinicSettings().catch(() => null);
+    if (!settings?.workHoursEnabled) throw redirect({ to: "/home" });
+  },
+  component: WorkHoursSection,
+});
+
+const workHoursRoute = createRoute({
+  getParentRoute: () => workHoursSectionRoute,
   path: "work-hours",
   component: WorkHoursPage,
 });
 
 const workHoursReportRoute = createRoute({
-  getParentRoute: () => appRoute,
+  getParentRoute: () => workHoursSectionRoute,
   path: "work-hours/report",
   component: WorkHoursReportPage,
 });
@@ -137,6 +150,9 @@ const workHoursReportRoute = createRoute({
 const databaseRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "database",
+  beforeLoad: () => {
+    if (!isManager(getSession())) throw redirect({ to: "/home" });
+  },
   component: DatabasePage,
 });
 
@@ -149,7 +165,14 @@ const subscriptionRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   indexRoute,
   authRoute.addChildren([loginRoute, registerRoute]),
-  appRoute.addChildren([homeRoute, patientsRoute, patientRoute, workHoursRoute, workHoursReportRoute, databaseRoute, subscriptionRoute]),
+  appRoute.addChildren([
+    homeRoute,
+    patientsRoute,
+    patientRoute,
+    workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
+    databaseRoute,
+    subscriptionRoute,
+  ]),
 ]);
 
 export const router = createRouter({

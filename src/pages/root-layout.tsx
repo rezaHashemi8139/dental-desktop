@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
 import { Outlet } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { useSession } from "@/auth/store";
 import { BirthdayConfetti } from "@/components/birthday-confetti";
 import { ConnectivityIndicator } from "@/components/connectivity-indicator";
 import { HeaderClock } from "@/components/header-clock";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { SyncIndicator } from "@/components/sync-indicator";
 import { ThemeSwitcher } from "@/components/theme-switcher";
@@ -11,7 +13,6 @@ import { TodayIndicators } from "@/components/today-indicators";
 import { UpdateButton } from "@/components/update-button";
 import { UpdateRequiredScreen } from "@/components/update-required-screen";
 import { useUpdate } from "@/lib/update";
-import { version } from "../../package.json";
 
 /**
  * Header around every page; the pages fill the rest of the window. While this
@@ -20,13 +21,14 @@ import { version } from "../../package.json";
 export function RootLayout() {
   const { t } = useTranslation();
   const { status: update } = useUpdate();
+  const session = useSession();
+  const loggedIn = !!session && !session.locked;
   return (
     <div className="flex h-svh flex-col">
       <header className="flex items-center justify-between gap-4 border-b px-4 py-2">
         <div className="flex items-center gap-2">
           <img src="/logo.svg" alt="" className="size-6" />
           <h1 className="text-sm font-semibold">{t("app.title")}</h1>
-          <span className="text-xs text-muted-foreground">{t("settings.about.version", { version })}</span>
         </div>
         <div className="flex items-center gap-2">
           <TodayIndicators />
@@ -34,8 +36,11 @@ export function RootLayout() {
           <UpdateButton />
           <SyncIndicator />
           <ConnectivityIndicator />
-          <ThemeSwitcher />
-          <SettingsDialog />
+          {/* Only while logged in (not on the login or lock screen). */}
+          {loggedIn && <ThemeSwitcher />}
+          {loggedIn && <SettingsDialog />}
+          {/* On the login screens, the language alone; once logged in it is in Settings. */}
+          {!session && <LanguageSwitcher />}
         </div>
       </header>
 

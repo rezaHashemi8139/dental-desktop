@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { rememberForUser, userPreference } from "@/lib/user-preferences";
 
 /** "system" follows the Windows light/dark setting, also when it changes while the app is open. */
 export type Theme = "light" | "dark" | "system";
@@ -12,15 +13,30 @@ const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 let theme: Theme = readSavedTheme();
 const listeners = new Set<() => void>();
 
+function isTheme(value: string | null): value is Theme {
+  return !!value && (THEMES as string[]).includes(value);
+}
+
 function readSavedTheme(): Theme {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved && (THEMES as string[]).includes(saved)) return saved as Theme;
+    if (isTheme(saved)) return saved;
   } catch {
     // Storage unavailable: use the default.
   }
   return "system";
 }
+
+// Each user has their own (src/lib/user-preferences.ts).
+userPreference({
+  key: STORAGE_KEY,
+  current: () => theme,
+  apply: (saved) => {
+    if (!isTheme(saved)) return false;
+    setTheme(saved);
+    return true;
+  },
+});
 
 /** Sets the `dark` class used by the CSS (see index.css). */
 function applyToPage() {
@@ -55,6 +71,7 @@ export function setTheme(next: Theme) {
   } catch {
     // Storage unavailable: the choice just won't be remembered.
   }
+  rememberForUser(STORAGE_KEY, next);
   applyToWindow();
   applyToPage();
   listeners.forEach((listener) => listener());

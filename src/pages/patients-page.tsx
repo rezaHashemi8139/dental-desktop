@@ -18,7 +18,8 @@ const SEARCH_DELAY_MS = 250;
 
 /**
  * /patients: the clinic's patients on this computer, by name and a page at a time,
- * searched by name, identification code or phone. Works offline; new ones are
+ * as a table of name, identification code and mobile number; searched by any of
+ * them. A row opens the patient. Works offline; new ones are
  * synced by Rust.
  */
 export function PatientsPage() {
@@ -107,30 +108,51 @@ export function PatientsPage() {
           <p className="py-2 text-sm text-muted-foreground">{query.trim() ? t("patients.noResults") : t("patients.empty")}</p>
         ) : (
           <>
-            <ul className="flex flex-col divide-y rounded-lg border">
-              {list.patients.map((patient) => (
-                <li key={patient.id}>
-                  <Link
-                    to="/patients/$patientId"
-                    params={{ patientId: patient.id }}
-                    className="flex items-center gap-3 p-3 transition-colors outline-none first:rounded-t-lg last:rounded-b-lg hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-sm font-medium">
-                        {patient.firstName} {patient.lastName}
-                      </span>
-                      <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground rtl:justify-end" dir="ltr">
-                        <span>{patient.identity}</span>
-                        {patient.phone && <span>{patient.phone}</span>}
-                        {patient.email && <span>{patient.email}</span>}
-                      </span>
-                    </span>
-                    <SyncBadge state={patient.syncState} />
-                    <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground rtl:rotate-180" />
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
+                    <th className="px-3 py-2 text-start font-normal">{t("patients.columns.name")}</th>
+                    <th className="px-3 py-2 text-start font-normal">{t("patients.fields.identityCode")}</th>
+                    <th className="px-3 py-2 text-start font-normal">{t("patients.columns.mobile")}</th>
+                    {/* Sync state and the chevron: no heading. */}
+                    <th className="w-0" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {list.patients.map((patient) => (
+                    <tr
+                      key={patient.id}
+                      // The whole row opens the patient; the name is the link for the keyboard.
+                      onClick={() => navigate({ to: "/patients/$patientId", params: { patientId: patient.id } })}
+                      className="cursor-pointer transition-colors hover:bg-accent"
+                    >
+                      <td className="max-w-0 px-3 py-2.5">
+                        <Link
+                          to="/patients/$patientId"
+                          params={{ patientId: patient.id }}
+                          className="block truncate rounded-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                        >
+                          {patient.firstName} {patient.lastName}
+                        </Link>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                        <bdi dir="ltr">{patient.identity}</bdi>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                        {patient.phone ? <bdi dir="ltr">{patient.phone}</bdi> : <span className="text-muted-foreground">—</span>}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className="flex items-center justify-end gap-2">
+                          <SyncBadge state={patient.syncState} />
+                          <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground rtl:rotate-180" />
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             <ListPagination
               page={list.page}
               pageSize={PATIENT_PAGE_SIZE}

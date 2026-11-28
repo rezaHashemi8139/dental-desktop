@@ -161,7 +161,7 @@ function numberSymbols(languageCode: string): { group: string; decimal: string }
 }
 
 // ---------------------------------------------------------------------------
-// The user's choice (saved on this computer)
+// The choice for this computer, made by a manager in Settings (the same for every user)
 
 /** "auto" follows the language; any other value is a fixed currency id. */
 export type CurrencyChoice = "auto" | string;

@@ -20,7 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 /**
  * A staff member's birth date, set by a clinic admin (src/lib/members.ts): it is
  * saved on their account on the server, so it needs the server. Their birthday
- * then shows on the home calendar. Opened from the work hours page.
+ * then shows on the home calendar. Opened from Settings and the work hours page.
  */
 export function MemberBirthDateDialog({
   open,

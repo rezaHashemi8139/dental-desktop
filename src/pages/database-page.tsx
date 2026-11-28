@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArchiveRestoreIcon, ChevronRightIcon, DatabaseBackupIcon, ShieldAlertIcon, Trash2Icon, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSession } from "@/auth/store";
+import { isManager, useSession } from "@/auth/store";
 import { cn } from "@/lib/utils";
 import { ClearDatabaseDialog } from "@/components/clear-database-dialog";
 import { ExportDatabaseDialog } from "@/components/export-database-dialog";
@@ -22,9 +22,10 @@ export function DatabasePage() {
   // The app layout leaves for /login when there is no session.
   if (!session) return null;
 
-  // Managers only (checked again in src-tauri/src/backup.rs). Others see the
-  // options disabled, with the reason.
-  const allowed = session.role === "manager";
+  // Managers only (checked again in src-tauri/src/backup.rs). Others have no link
+  // to this page and are sent home (src/router.tsx); should one still get here,
+  // they see the options disabled, with the reason.
+  const allowed = isManager(session);
   const dialogProps = (name: DatabaseDialog) => ({
     open: dialog === name,
     onOpenChange: (open: boolean) => setDialog(open ? name : null),

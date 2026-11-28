@@ -3,7 +3,8 @@ import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initI18n } from "./i18n";
 import { RouterProvider } from "@tanstack/react-router";
-import { loadSession } from "./auth/store";
+import { getSession, loadSession } from "./auth/store";
+import { switchUser } from "./lib/user-preferences";
 import { initConnectivity } from "./auth/connectivity";
 import { router } from "./router";
 import { DirectionProvider } from "./i18n/direction-provider";
@@ -34,6 +35,8 @@ requestAnimationFrame(() =>
 // missed and a forced update shows at once.
 // The clocks start on the system time and switch to the network time when it answers.
 Promise.all([initI18n(), loadSession(), initConnectivity(), initUpdates(), initSync()]).then(() => {
+  // The settings of a login still open from before, once the languages are known.
+  switchUser(getSession()?.userId ?? null);
   initNetworkClock();
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>

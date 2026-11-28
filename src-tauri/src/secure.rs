@@ -16,6 +16,9 @@ use crate::proto::SealedBox;
 pub const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 const SEALED_BOX_INFO: &[u8] = b"dental/sealed-box/v1";
+/// Prefix of what the server signs for a box it sealed (`verify_sealed_box`).
+const SEALED_BOX_SIGNATURE_CONTEXT: &[u8] = b"dental/sealed-box-signature/v1";
+const SIGNATURE_LEN: usize = 64;
 
 #[derive(Debug)]
 pub struct CryptoError(pub &'static str);
@@ -82,7 +85,28 @@ fn nonce(bytes: &[u8]) -> Result<XNonce> {
     XNonce::try_from(bytes).map_err(|_| CryptoError("invalid nonce"))
 }
 
+/// Checks the server's signature of a box it sealed to the app's one-time key
+/// `client_public`, with `aad` (the installation id). Call BEFORE [`open_sealed`]:
+/// without it, someone able to read and change the traffic (broken TLS) could put
+/// their own key in the login request, open the box and seal it again to the app.
+/// Signed (Ed25519, with the server key that signs offline grants):
+/// context || aad || client_public || server_public_key || nonce || ciphertext.
+/// A missing or malformed signature fails, as does a box of the wrong shape.
+pub fn verify_sealed_box(signing_public_key: &[u8; 32], sealed: &SealedBox, client_public: &[u8; 32], aad: &[u8; 16]) -> Result<()> {
+    // Every part but the ciphertext has a fixed length, so the signed bytes are unambiguous.
+    if sealed.server_public_key.len() != 32 || sealed.nonce.len() != NONCE_LEN {
+        return Err(CryptoError("invalid sealed box"));
+    }
+    if sealed.signature.len() != SIGNATURE_LEN {
+        return Err(CryptoError("sealed box not signed"));
+    }
+    let message = [SEALED_BOX_SIGNATURE_CONTEXT, aad, client_public, &sealed.server_public_key, &sealed.nonce, &sealed.ciphertext]
+        .concat();
+    verify_signature(signing_public_key, &message, &sealed.signature)
+}
+
 /// Opens a box sealed to `recipient` (by the server, or locally by [`seal`]).
+/// A box from the server must pass [`verify_sealed_box`] first.
 pub fn open_sealed(recipient: &KeyPair, sealed: &SealedBox, aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let sender_public: [u8; 32] = sealed
         .server_public_key
@@ -100,7 +124,9 @@ pub fn open_sealed(recipient: &KeyPair, sealed: &SealedBox, aad: &[u8]) -> Resul
         .map_err(|_| CryptoError("sealed box cannot be opened"))
 }
 
-/// Seals `plain` to `recipient_public`, the same way the server does.
+/// Seals `plain` to `recipient_public`, the same way the server does, but unsigned:
+/// only for boxes the app keeps itself (the offline vault), never checked with
+/// [`verify_sealed_box`].
 pub fn seal(recipient_public: &[u8; 32], plain: &[u8], aad: &[u8]) -> SealedBox {
     let sender = KeyPair::generate();
     let shared = sender.secret.diffie_hellman(&PublicKey::from(*recipient_public));
@@ -113,6 +139,7 @@ pub fn seal(recipient_public: &[u8; 32], plain: &[u8], aad: &[u8]) -> SealedBox 
         server_public_key: sender.public.to_vec(),
         nonce: nonce_bytes.to_vec(),
         ciphertext,
+        signature: Vec::new(),
     }
 }
 
@@ -195,7 +222,7 @@ pub fn decrypt_with_password(password: &str, kdf: &KdfParams, data: &[u8], aad: 
 }
 
 // ---------------------------------------------------------------------------
-// Offline grant signatures.
+// Server signatures: offline grants and sealed boxes.
 
 pub fn verify_signature(public_key: &[u8; 32], message: &[u8], signature: &[u8]) -> Result<()> {
     let key = VerifyingKey::from_bytes(public_key).map_err(|_| CryptoError("invalid signing key"))?;
@@ -326,6 +353,54 @@ mod tests {
         let signature = ed25519_dalek::Signer::sign(&signing, b"grant").to_bytes();
         assert!(verify_signature(&public, b"grant", &signature).is_ok());
         assert!(verify_signature(&public, b"changed", &signature).is_err());
+    }
+
+    /// Same vector as the server's TestSealedBoxSignatureVector.
+    #[test]
+    fn sealed_box_signature_matches_server() {
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+        let public = signing.verifying_key().to_bytes();
+        let sealed = SealedBox {
+            server_public_key: vec![3; 32],
+            nonce: vec![5; NONCE_LEN],
+            ciphertext: b"ciphertext".to_vec(),
+            signature: hex::decode(
+                "56b91b7af6f68c1870b484be387855ca01d6fb5dc957b3dd80e1cdd6d7e0390b\
+                 a8cb8a3b40110bd4ffda78ebb1992378411a372db43ae5f38fe3c86168fb2f01",
+            )
+            .unwrap(),
+        };
+        let (client, aad) = ([2u8; 32], [6u8; 16]);
+        verify_sealed_box(&public, &sealed, &client, &aad).unwrap();
+
+        // Anything changed fails: the app's key, the installation, any part of the box.
+        assert!(verify_sealed_box(&public, &sealed, &[9; 32], &aad).is_err(), "client key");
+        assert!(verify_sealed_box(&public, &sealed, &client, &[9; 16]).is_err(), "aad");
+        let changed = |change: fn(&mut SealedBox)| {
+            let mut other = sealed.clone();
+            change(&mut other);
+            verify_sealed_box(&public, &other, &client, &aad).is_err()
+        };
+        assert!(changed(|s| s.server_public_key = vec![9; 32]), "server key");
+        assert!(changed(|s| s.nonce = vec![9; NONCE_LEN]), "nonce");
+        assert!(changed(|s| s.ciphertext = b"Ciphertext".to_vec()), "ciphertext");
+        assert!(changed(|s| s.signature[0] ^= 1), "signature");
+        assert!(changed(|s| s.signature.clear()), "no signature");
+        assert!(changed(|s| s.signature.truncate(63)), "short signature");
+        assert!(changed(|s| s.nonce.truncate(23)), "short nonce");
+        // Another server key.
+        let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+        assert!(verify_sealed_box(&other, &sealed, &client, &aad).is_err(), "signing key");
+    }
+
+    /// Boxes the app seals itself are unsigned, so never pass as the server's.
+    #[test]
+    fn local_boxes_are_unsigned() {
+        let recipient = KeyPair::generate();
+        let sealed = seal(&recipient.public, b"database key", &[6; 16]);
+        assert!(sealed.signature.is_empty());
+        let public = ed25519_dalek::SigningKey::from_bytes(&[4; 32]).verifying_key().to_bytes();
+        assert!(verify_sealed_box(&public, &sealed, &recipient.public, &[6; 16]).is_err());
     }
 
     #[cfg(windows)]

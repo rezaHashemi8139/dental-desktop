@@ -23,8 +23,8 @@ import {
 /**
  * Adds a user to the clinic: an account on the server (only this person's own
  * details go there) with a temporary password they change at their first login,
- * and access to this clinic. Clinic admins only, online only. Opened from the
- * work hours page.
+ * and access to this clinic. Clinic admins only, online only. Opened from
+ * Settings and the work hours page.
  */
 export function MemberDialog({
   open,

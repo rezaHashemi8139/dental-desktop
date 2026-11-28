@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { getConnectivity, subscribeConnectivity } from "@/auth/connectivity";
+import { rememberForUser, userPreference } from "@/lib/user-preferences";
 
 /**
  * Multi-language setup.
@@ -294,6 +295,7 @@ function applyLanguage(code: string) {
   } catch {
     // Storage unavailable: the choice just won't be remembered.
   }
+  rememberForUser(STORAGE_KEY, language.code);
   updateSplashTitle(i18n.t("app.title"), language.dir);
 }
 
@@ -346,6 +348,17 @@ export async function initI18n(): Promise<void> {
 
   i18n.on("languageChanged", applyLanguage);
   await i18n.changeLanguage(initial);
+
+  // Each user has their own (src/lib/user-preferences.ts); one that was removed since is not applied.
+  userPreference({
+    key: STORAGE_KEY,
+    current: () => getLanguage(i18n.resolvedLanguage).code,
+    apply: (saved) => {
+      if (!has(saved)) return false;
+      void i18n.changeLanguage(saved);
+      return true;
+    },
+  });
 
   // In the background: the app starts with the copies it has, updated text follows
   // as soon as the server is reachable.

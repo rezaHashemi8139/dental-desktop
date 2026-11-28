@@ -1,14 +1,23 @@
-import type { MouseEvent, ReactNode } from "react";
-import { SettingsIcon } from "lucide-react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { SettingsIcon, UserPlusIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useTranslation } from "react-i18next";
 // Kept up to date by `pnpm build` (scripts/build.mjs), together with tauri.conf.json and Cargo.toml.
 import { version } from "../../package.json";
+import { isManager, useSession } from "@/auth/store";
+import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
+import { listLocalUsers, type LocalUser } from "@/lib/patients";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { MemberBirthDateDialog } from "@/components/member-birth-date-dialog";
+import { MemberDialog } from "@/components/member-dialog";
+import { PartyHatIcon } from "@/components/party-hat-icon";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
 
 const CREATOR_NAME = "Reza Hashemi";
 const CREATOR_URL = "https://www.linkedin.com/in/reza-hashemi-487b2566/";
@@ -21,9 +30,15 @@ function openInBrowser(event: MouseEvent<HTMLAnchorElement>) {
   openUrl(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
 }
 
-/** Header gear button and the dialog with every setting except the theme, which stays in the header. */
+/**
+ * Header gear button and the dialog with every setting except the theme, which
+ * stays in the header. Shown only while logged in (src/pages/root-layout.tsx).
+ * The currency is a manager's choice; a manager also turns the clinic's optional
+ * parts on or off here, and a clinic admin adds users and sets their birth dates.
+ */
 export function SettingsDialog() {
   const { t } = useTranslation();
+  const session = useSession();
 
   return (
     <Dialog>
@@ -45,10 +60,15 @@ export function SettingsDialog() {
           <SettingsRow label={t("calendar.label")}>
             <CalendarSwitcher />
           </SettingsRow>
-          <SettingsRow label={t("currency.label")}>
-            <CurrencySwitcher />
-          </SettingsRow>
+          {isManager(session) && (
+            <SettingsRow label={t("currency.label")}>
+              <CurrencySwitcher />
+            </SettingsRow>
+          )}
         </SettingsSection>
+
+        <ClinicSection />
+        <UsersSection />
 
         <section className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
           <h3 className="font-medium">{t("settings.about.title")}</h3>
@@ -77,6 +97,108 @@ export function SettingsDialog() {
   );
 }
 
+/** The clinic's optional parts (src/lib/clinic-settings.ts): managers only, while the clinic is open. */
+function ClinicSection() {
+  const { t } = useTranslation();
+  const session = useSession();
+  const settings = useClinicSettings();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<RustMessage | null>(null);
+  if (!settings || !isManager(session)) return null;
+
+  async function toggleWorkHours(enabled: boolean) {
+    setBusy(true);
+    try {
+      await setWorkHoursEnabled(enabled);
+      setError(null);
+    } catch (e) {
+      setError(toRustMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsSection title={t("settings.clinic.title")}>
+      <SettingsRow label={t("settings.clinic.workHours")} hint={t("settings.clinic.workHoursHint")}>
+        <Switch
+          checked={settings.workHoursEnabled}
+          onCheckedChange={toggleWorkHours}
+          disabled={busy}
+          aria-label={t("settings.clinic.workHours")}
+        />
+      </SettingsRow>
+      {error && (
+        <Alert variant="destructive" className="mt-2">
+          <AlertDescription>{translateMessage(error)}</AlertDescription>
+        </Alert>
+      )}
+    </SettingsSection>
+  );
+}
+
+/**
+ * The users of this computer, with their birth dates, and adding a new user:
+ * clinic admins only, while the clinic is open. Both need the server.
+ */
+function UsersSection() {
+  const { t } = useTranslation();
+  const session = useSession();
+  const usable = !!session?.isAdmin && !session.locked && !session.billing;
+  const [users, setUsers] = useState<LocalUser[]>([]);
+  const [error, setError] = useState<RustMessage | null>(null);
+  const [open, setOpen] = useState<{ kind: "member" } | { kind: "birthDate"; user: LocalUser } | null>(null);
+
+  const reload = () => {
+    listLocalUsers().then(
+      (list) => {
+        setUsers(list);
+        setError(null);
+      },
+      (e) => setError(toRustMessage(e)),
+    );
+  };
+  useEffect(() => {
+    if (usable) reload();
+  }, [usable]);
+  if (!usable) return null;
+
+  return (
+    <SettingsSection title={t("settings.users.title")}>
+      {users.map((user) => (
+        <SettingsRow key={user.id} label={user.fullName || user.username}>
+          <Button variant="outline" size="sm" onClick={() => setOpen({ kind: "birthDate", user })}>
+            <PartyHatIcon data-icon="inline-start" />
+            {t("members.birthDate.open")}
+          </Button>
+        </SettingsRow>
+      ))}
+      <div className="flex flex-col gap-2 py-2">
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{translateMessage(error)}</AlertDescription>
+          </Alert>
+        )}
+        <Button size="sm" className="self-start" onClick={() => setOpen({ kind: "member" })}>
+          <UserPlusIcon data-icon="inline-start" />
+          {t("members.add")}
+        </Button>
+      </div>
+
+      <MemberBirthDateDialog
+        open={open?.kind === "birthDate"}
+        onOpenChange={(next) => !next && setOpen(null)}
+        user={open?.kind === "birthDate" ? open.user : null}
+        onSaved={() => {
+          setOpen(null);
+          reload();
+        }}
+      />
+      <MemberDialog open={open?.kind === "member"} onOpenChange={(next) => !next && setOpen(null)} onCreated={reload} />
+    </SettingsSection>
+  );
+}
+
 function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="flex flex-col">
@@ -86,10 +208,13 @@ function SettingsSection({ title, children }: { title: string; children: ReactNo
   );
 }
 
-function SettingsRow({ label, children }: { label: string; children: ReactNode }) {
+function SettingsRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 py-2">
-      <span className="truncate">{label}</span>
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="truncate">{label}</span>
+        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+      </span>
       {children}
     </div>
   );

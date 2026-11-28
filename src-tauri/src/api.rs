@@ -3,8 +3,10 @@
 //! Uses the Connect protocol for unary calls: the request body is the binary
 //! protobuf message, POSTed to `/<package>.<Service>/<Method>`. The server
 //! (connect-go) speaks it alongside gRPC; it needs no HTTP/2 framing or
-//! trailers, so plain reqwest is enough. Data is protected in transit by TLS,
-//! and database keys additionally by a SealedBox.
+//! trailers, so plain reqwest is enough. Data is protected in transit by TLS
+//! (release builds use https only, settings.rs). The database keys are also sealed
+//! to a one-time key of the app, in a box the server signs (secure::verify_sealed_box),
+//! so they stay safe even if TLS is broken.
 
 use std::time::Duration;
 

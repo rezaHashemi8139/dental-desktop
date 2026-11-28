@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod backup;
 mod billing;
+mod clinic_settings;
 mod calendar_events;
 mod clock;
 mod connectivity;
@@ -225,7 +226,23 @@ async fn refresh_birth_dates(state: State<'_, AuthState>) -> Result<(), Message>
     }
 }
 
-// --- Working hours (work_hours.rs): local only, never synced ---------------
+// --- Clinic settings (clinic_settings.rs): local only, never synced -----------
+
+/// Which optional parts of the app this clinic uses here.
+#[tauri::command]
+fn clinic_settings(state: State<'_, AuthState>) -> Result<clinic_settings::ClinicSettings, Message> {
+    with_session(&state, |session| clinic_settings::get(&session.db))
+}
+
+/// Turns working hours on or off. Managers only.
+#[tauri::command]
+fn set_work_hours_enabled(state: State<'_, AuthState>, enabled: bool) -> Result<clinic_settings::ClinicSettings, Message> {
+    with_session(&state, |session| {
+        clinic_settings::set_work_hours_enabled(&session.db, &session.info, enabled, clock::now_millis())
+    })
+}
+
+// --- Working hours (work_hours.rs): local only, never synced; only while turned on
 
 /// `user_id`'s working hours that started in [from, to) (unix milliseconds), and
 /// their notes of the days in [from_day, to_day) ("YYYY-MM-DD").
@@ -239,6 +256,7 @@ fn list_work_hours(
     to_day: String,
 ) -> Result<work_hours::WorkHoursList, Message> {
     with_session(&state, |session| {
+        clinic_settings::check_work_hours(&session.db)?;
         work_hours::list(&session.db, &user_id, (from, to), (&from_day, &to_day))
     })
 }
@@ -252,6 +270,7 @@ fn save_work_day_note(
     notes: String,
 ) -> Result<work_hours::DayNote, Message> {
     with_session(&state, |session| {
+        clinic_settings::check_work_hours(&session.db)?;
         work_hours::save_day_note(&session.db, &session.info, &user_id, &day, &notes, clock::now_millis())
     })
 }
@@ -259,7 +278,10 @@ fn save_work_day_note(
 /// Every user's working hours in [from, to) (unix milliseconds).
 #[tauri::command]
 fn work_hours_summary(state: State<'_, AuthState>, from: i64, to: i64) -> Result<Vec<work_hours::UserTotal>, Message> {
-    with_session(&state, |session| work_hours::summary(&session.db, (from, to)))
+    with_session(&state, |session| {
+        clinic_settings::check_work_hours(&session.db)?;
+        work_hours::summary(&session.db, (from, to))
+    })
 }
 
 /// Adds (no `id`) or changes an entry of working hours.
@@ -270,6 +292,7 @@ fn save_work_hours(
     entry: work_hours::WorkHoursInput,
 ) -> Result<work_hours::WorkHoursRecord, Message> {
     with_session(&state, |session| {
+        clinic_settings::check_work_hours(&session.db)?;
         work_hours::save(&session.db, &session.info, id.as_deref(), &entry, clock::now_millis())
     })
 }
@@ -285,6 +308,7 @@ fn replace_work_day(
     entries: Vec<work_hours::EntryTimes>,
 ) -> Result<Vec<work_hours::WorkHoursRecord>, Message> {
     with_session(&state, |session| {
+        clinic_settings::check_work_hours(&session.db)?;
         work_hours::replace_day(&session.db, &session.info, &user_id, (from, to), &entries, clock::now_millis())
     })
 }
@@ -298,13 +322,17 @@ fn clock_out(
     midnights: Vec<i64>,
 ) -> Result<Vec<work_hours::WorkHoursRecord>, Message> {
     with_session(&state, |session| {
+        clinic_settings::check_work_hours(&session.db)?;
         work_hours::clock_out(&session.db, &session.info, &user_id, at, &midnights, clock::now_millis())
     })
 }
 
 #[tauri::command]
 fn delete_work_hours(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
-    with_session(&state, |session| work_hours::delete(&session.db, &session.info, &id))
+    with_session(&state, |session| {
+        clinic_settings::check_work_hours(&session.db)?;
+        work_hours::delete(&session.db, &session.info, &id)
+    })
 }
 
 // --- Reminders on the home calendar (reminders.rs): local only, never synced -
@@ -908,6 +936,7 @@ async fn login_full_again(app: &AppHandle, state: &AuthState, user: &SessionInfo
             end_session_after_password_change(app, state).await;
             return Err(match e {
                 ReconnectError::Later(reason) => reason,
+                ReconnectError::TooManyAttempts => "too many attempts".to_owned(),
                 ReconnectError::GiveUp(message) | ReconnectError::Revoked(message) => message.key,
             });
         }
@@ -1124,6 +1153,14 @@ async fn reconnect(app: AppHandle) {
             eprintln!("Reconnecting later: {reason}");
             return;
         }
+        Err(ReconnectError::TooManyAttempts) => {
+            // Stays offline, with its password and vault entry: the password was not checked.
+            eprintln!("Reconnecting in {} minutes: the server checks no password for now", auth::TOO_MANY_ATTEMPTS_WAIT / 60);
+            if let Some(session) = state.session.lock().unwrap().as_mut().filter(|s| s.is_waiting_for(&request)) {
+                session.wait_before_reconnecting();
+            }
+            return;
+        }
         Err(ReconnectError::GiveUp(message)) => {
             eprintln!("Not reconnecting: {}", message.key);
             if let Some(session) = state.session.lock().unwrap().as_mut() {
@@ -1277,6 +1314,8 @@ pub fn run() {
             patient_history,
             list_local_users,
             refresh_birth_dates,
+            clinic_settings,
+            set_work_hours_enabled,
             list_work_hours,
             save_work_hours,
             replace_work_day,

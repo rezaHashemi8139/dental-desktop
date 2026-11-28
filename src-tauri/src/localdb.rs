@@ -290,6 +290,12 @@ const MIGRATIONS: &[Migration] = &[
         updated_at INTEGER NOT NULL       -- unix milliseconds
     );
     CREATE INDEX reminders_user_day ON reminders (user_id, day);"),
+    // 10: settings of the clinic on this computer, set by a manager (clinic_settings.rs). Local only.
+    Migration::Sql("CREATE TABLE clinic_settings (
+        key        TEXT PRIMARY KEY,      -- the setting's name, e.g. 'workHoursEnabled'
+        value      TEXT NOT NULL,
+        updated_at INTEGER NOT NULL       -- unix milliseconds
+    );"),
 ];
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -358,7 +364,7 @@ pub const SYNC_REJECTED: &str = "rejected";
 pub const SYNCED_TABLES: &[&str] = &["patients", "treatments"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
-/// sync bookkeeping, working hours, reminders, and **every financial table** (fees,
+/// sync bookkeeping, working hours, reminders, clinic settings, and **every financial table** (fees,
 /// payments, balances, debts...). Financial data must never reach the server, so
 /// a financial table always goes here, never in SYNCED_TABLES.
 ///
@@ -366,7 +372,7 @@ pub const SYNCED_TABLES: &[&str] = &["patients", "treatments"];
 /// new table cannot be added without deciding whether it is synced.
 #[allow(dead_code)] // Read by the test that checks every table is classified.
 pub const LOCAL_ONLY_TABLES: &[&str] =
-    &["users", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders"];
+    &["users", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings"];
 
 /// The schema version this app writes: how many migrations it has.
 pub fn latest_schema_version() -> i64 {

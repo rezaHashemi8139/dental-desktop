@@ -95,6 +95,9 @@ pub struct Session {
     /// session can log in online by itself once the server is back. Cleared once
     /// online, and when reconnecting is given up.
     reconnect_password: Option<Zeroizing<String>>,
+    /// No reconnecting before this time (unix seconds): set while the server checks no
+    /// password for the account (`ReconnectError::TooManyAttempts`).
+    reconnect_not_before: i64,
     /// Wrong account passwords in a row, given for sensitive actions (`verify_password`).
     wrong_passwords: u32,
     /// Changes whenever the data in `db` is replaced as a whole (restore, clearing),
@@ -157,8 +160,12 @@ impl Session {
         self.token.as_deref().map(String::as_str)
     }
 
-    /// What reconnecting needs, if this is an offline session that can still reconnect.
+    /// What reconnecting needs, if this is an offline session that can still reconnect
+    /// (and not one waiting out the server's password-guessing limit).
     pub fn reconnect_request(&self) -> Option<ReconnectRequest> {
+        if clock::now_unix() < self.reconnect_not_before {
+            return None;
+        }
         let password = self.reconnect_password.as_ref()?;
         Some(ReconnectRequest {
             user_id: self.info.user_id.clone(),
@@ -174,6 +181,12 @@ impl Session {
 
     pub fn stop_reconnecting(&mut self) {
         self.reconnect_password = None;
+    }
+
+    /// The server checks no password for this account now: the next try waits until
+    /// its limit has passed, instead of every connectivity check.
+    pub fn wait_before_reconnecting(&mut self) {
+        self.reconnect_not_before = clock::now_unix() + TOO_MANY_ATTEMPTS_WAIT;
     }
 
     /// Counts a wrong account password given for a sensitive action. Returns how
@@ -243,6 +256,11 @@ const PASSWORD_CHANGE_REQUIRED_ERROR: &str = "auth.errors.passwordChangeRequired
 /// Why an offline session ended when reconnecting: its password no longer opens the
 /// account (changed on another computer, reset by an admin, or the account was deleted).
 const PASSWORD_OUTDATED_ERROR: &str = "auth.errors.passwordNoLongerValid";
+/// The server's reason for refusing to check a password at all for a while: too many
+/// wrong ones for the account, or from this address (password guessing limit).
+const TOO_MANY_ATTEMPTS: &str = "too_many_attempts";
+/// How long the server keeps refusing (its 15-minute window), in seconds.
+pub const TOO_MANY_ATTEMPTS_WAIT: i64 = 15 * 60;
 /// Why an online session ended: the server no longer accepts its token
 /// (`api::UNAUTHENTICATED`). lib.rs recognizes it and ends the session.
 pub const SESSION_REJECTED_ERROR: &str = "auth.errors.sessionRejected";
@@ -288,6 +306,7 @@ pub(crate) fn server_error(code: &str, reason: &str) -> Message {
         "already_member" => err("members.errors.alreadyMember"),
         crate::api::UPDATE_REQUIRED => err(crate::update::REQUIRED_ERROR),
         crate::api::UNAUTHENTICATED => err(SESSION_REJECTED_ERROR),
+        TOO_MANY_ATTEMPTS => err("auth.errors.tooManyAttempts").with("minutes", TOO_MANY_ATTEMPTS_WAIT / 60),
         _ => Message::error("auth.errors.server", format!("{code}: {reason}")),
     }
 }
@@ -464,6 +483,10 @@ pub async fn login(ctx: &Context, username: &str, password: &str, online: bool) 
             login_online(ctx, &installation, &client_key, password, response).await.map(Login::Full)
         }
         Err(ApiError::Network(_)) => login_offline(ctx, &installation, username, password).map(Login::Full),
+        // The server is up but checks no password now: the user is told to wait, rather
+        // than logged in offline (its code, resource_exhausted, would otherwise count as
+        // "server unavailable" below).
+        Err(ApiError::Server { code, reason }) if reason == TOO_MANY_ATTEMPTS => Err(server_error(&code, &reason)),
         Err(ApiError::Server { code, .. }) if server_unavailable(&code) => {
             login_offline(ctx, &installation, username, password).map(Login::Full)
         }
@@ -647,6 +670,13 @@ fn open_login_response(
     let sealed = response.database_keys.ok_or_else(|| internal("login response without keys"))?;
     let signed_grant = response.offline_grant.ok_or_else(|| internal("login response without grant"))?;
 
+    // Only a box the server signed for this request's one-time key is opened: anyone who
+    // could swap that key in transit (broken TLS) could otherwise read the database keys.
+    // Refused before anything is opened or changed (login and reconnect alike).
+    secure::verify_sealed_box(&ctx.signing_public_key, &sealed, &client_key.public, &installation.id).map_err(|e| {
+        eprintln!("Login refused, database keys not signed by the server: {e}");
+        err("auth.errors.untrustedKeys")
+    })?;
     let plain = secure::open_sealed(client_key, &sealed, &installation.id).map_err(internal)?;
     let keys = proto::DatabaseKeys::decode(plain.as_slice()).map_err(internal)?;
     let current = if keys.current_version > 0 { Some(to_key(&keys.current_key)?) } else { None };
@@ -692,6 +722,7 @@ async fn login_online(
         key_version: login.new_version(),
         token: Some(login.token),
         reconnect_password: None,
+        reconnect_not_before: 0,
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
     })
@@ -862,6 +893,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
         key_version: database_key.version,
         token: None,
         reconnect_password: Some(Zeroizing::new(password.to_owned())),
+        reconnect_not_before: 0,
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
     })
@@ -871,6 +903,10 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
 pub enum ReconnectError {
     /// The server is unreachable again, or had a temporary problem: try again later.
     Later(String),
+    /// The server checks no password for this account now (too many wrong ones, maybe
+    /// typed elsewhere): stay offline and try again after `TOO_MANY_ATTEMPTS_WAIT`, not
+    /// at every connectivity check. Such refusals never count as wrong passwords.
+    TooManyAttempts,
     /// The server refused for another reason: stop trying.
     /// The session stays offline until the user logs in again.
     GiveUp(Message),
@@ -891,6 +927,7 @@ pub async fn reconnect_login(ctx: &Context, request: &ReconnectRequest) -> Resul
     let (client_key, response) = match request_login(ctx, &installation, &request.username, &request.password).await {
         Ok(result) => result,
         Err(ApiError::Network(e)) => return Err(ReconnectError::Later(e)),
+        Err(ApiError::Server { reason, .. }) if reason == TOO_MANY_ATTEMPTS => return Err(ReconnectError::TooManyAttempts),
         Err(ApiError::Server { code, reason }) if server_unavailable(&code) => {
             return Err(ReconnectError::Later(format!("{code}: {reason}")));
         }
@@ -1217,6 +1254,7 @@ mod e2e {
             key_version: 1,
             token: None,
             reconnect_password: None,
+            reconnect_not_before: 0,
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
         };
@@ -1228,5 +1266,43 @@ mod e2e {
         assert_eq!(session.wrong_password(), 2);
         assert_eq!(session.wrong_password(), 1);
         assert_eq!(session.wrong_password(), 0, "third wrong one in a row: log out");
+    }
+
+    #[test]
+    fn waits_out_the_password_guessing_limit_before_reconnecting() {
+        let mut session = Session {
+            info: SessionInfo {
+                user_id: hex::encode([1u8; 16]),
+                username: "doctor".into(),
+                full_name: "Dr. A".into(),
+                role: localdb::ROLE_MANAGER.into(),
+                is_admin: true,
+                is_owner: false,
+                online: false,
+                offline_until: 0,
+                billing: None,
+                locked: false,
+            },
+            db: Connection::open_in_memory().unwrap(),
+            key_version: 1,
+            token: None,
+            reconnect_password: Some(Zeroizing::new("Doctor-passw0rd".into())),
+            reconnect_not_before: 0,
+            wrong_passwords: 0,
+            data_epoch: next_data_epoch(),
+        };
+        assert!(session.reconnect_request().is_some());
+        session.wait_before_reconnecting();
+        assert!(session.reconnect_request().is_none(), "no retry at every connectivity check");
+        assert!(session.reconnect_password.is_some(), "the password is kept for later");
+        session.reconnect_not_before = clock::now_unix() - 1;
+        assert!(session.reconnect_request().is_some(), "tries again once the limit has passed");
+    }
+
+    #[test]
+    fn too_many_attempts_is_translated_with_the_wait() {
+        let message = server_error("resource_exhausted", TOO_MANY_ATTEMPTS);
+        assert_eq!(message.key, "auth.errors.tooManyAttempts");
+        assert_eq!(message.params.get("minutes"), Some(&serde_json::json!(15)));
     }
 }
