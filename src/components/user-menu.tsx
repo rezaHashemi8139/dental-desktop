@@ -59,6 +59,8 @@ export function UserMenu({ session }: { session: Session }) {
             <UserAvatar session={session} birthday={birthday} />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-medium">{session.fullName || session.username}</span>
+              {/* Left-to-right on the span itself, so a long name is cut at its end ("userna…"),
+                  not its start; rtl:text-end still lines it up under the full name. */}
               <span dir="ltr" className="truncate text-xs font-normal text-muted-foreground rtl:text-end">
                 {session.username}
               </span>

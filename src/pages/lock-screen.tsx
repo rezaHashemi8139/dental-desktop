@@ -60,7 +60,9 @@ export function LockScreen({ session }: { session: Session }) {
             <h2 className="sr-only">{t("account.lock.title")}</h2>
             <UserAvatar session={session} className="mb-2 size-16 text-2xl" />
             <CardTitle>{session.fullName || session.username}</CardTitle>
-            <CardDescription dir="ltr">{session.username}</CardDescription>
+            <CardDescription>
+              <span dir="ltr">{session.username}</span>
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <form className="flex flex-col gap-4" onSubmit={handleSubmit(submit)} noValidate>

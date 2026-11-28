@@ -4,6 +4,7 @@ import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from "./session";
 import { IDENTITY_CODE_PATTERN, LICENSE_NUMBER_PATTERN, PHONE_PATTERN, POSTAL_CODE_PATTERN } from "./setup";
 import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
+import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
 import {
   PAYMENT_KINDS,
   PAYMENT_METHODS,
@@ -180,6 +181,21 @@ export const treatmentSchema = z.object({
   performedBy: z.string(),
 });
 export type TreatmentValues = z.infer<typeof treatmentSchema>;
+
+// --- Medical alerts (src/components/medical-alert-dialog.tsx) ---------------
+
+export const medicalAlertSchema = z.object({
+  category: z.enum(ALERT_CATEGORIES),
+  severity: z.enum(ALERT_SEVERITIES),
+  // On one line, as the server wants it.
+  title: z
+    .string()
+    .transform((v) => v.split(/\s+/).filter(Boolean).join(" "))
+    .pipe(z.string().min(1, message("patients.alerts.errors.titleRequired"))),
+  details: z.string().trim(),
+});
+export type MedicalAlertFormValues = z.input<typeof medicalAlertSchema>;
+export type MedicalAlertValues = z.output<typeof medicalAlertSchema>;
 
 // --- Subscription purchase (src/components/purchase-dialog.tsx) -------------
 

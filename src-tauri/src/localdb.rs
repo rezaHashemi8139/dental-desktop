@@ -296,6 +296,27 @@ const MIGRATIONS: &[Migration] = &[
         value      TEXT NOT NULL,
         updated_at INTEGER NOT NULL       -- unix milliseconds
     );"),
+    // 11: patients' medical alerts, synced (medical_alerts.rs): one row per immutable version.
+    Migration::Sql("CREATE TABLE medical_alerts (
+        id                BLOB PRIMARY KEY,   -- this version, random 16 bytes
+        entry_id          BLOB NOT NULL,      -- the alert it is a version of (the first version's id)
+        replaces_id       BLOB,               -- the version it changes; NULL for the first
+        -- Not a foreign key: a pull may bring an alert a page before its patient.
+        patient_id        BLOB NOT NULL,
+        category          TEXT NOT NULL,      -- 'allergy', 'medication', 'condition' or 'note'
+        severity          TEXT NOT NULL,      -- 'info', 'warning' or 'critical'
+        title             TEXT NOT NULL,
+        details           TEXT NOT NULL DEFAULT '',
+        removed           INTEGER NOT NULL DEFAULT 0,  -- 1: this version removes the alert
+        recorded_at       INTEGER NOT NULL,   -- unix milliseconds; the latest version is the current one
+        recorded_by       BLOB NOT NULL,      -- server user id of who recorded it, sent with the version;
+                                              -- empty for versions pulled (the server tells the admin panel only)
+        created_at        INTEGER NOT NULL,   -- unix milliseconds
+        updated_at        INTEGER NOT NULL,   -- = recorded_at: a version never changes
+        sync_state        TEXT NOT NULL DEFAULT 'new'
+    );
+    CREATE INDEX medical_alerts_entry ON medical_alerts (entry_id, recorded_at);
+    CREATE INDEX medical_alerts_patient ON medical_alerts (patient_id);"),
 ];
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -361,7 +382,7 @@ pub const SYNC_SYNCED: &str = "synced";
 pub const SYNC_REJECTED: &str = "rejected";
 
 /// Tables whose rows are sent to the server (sync.rs). Each has `updated_at` and `sync_state`.
-pub const SYNCED_TABLES: &[&str] = &["patients", "treatments"];
+pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
 /// sync bookkeeping, working hours, reminders, clinic settings, and **every financial table** (fees,

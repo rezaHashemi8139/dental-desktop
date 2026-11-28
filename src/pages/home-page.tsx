@@ -38,8 +38,8 @@ export function HomePage() {
         <Card className="w-full">
           <CardHeader>
             <CardTitle>{t("home.welcome", { name: session.fullName || session.username })}</CardTitle>
-            <CardDescription dir="ltr" className="rtl:text-end">
-              {session.username}
+            <CardDescription>
+              <span dir="ltr">{session.username}</span>
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 text-sm">

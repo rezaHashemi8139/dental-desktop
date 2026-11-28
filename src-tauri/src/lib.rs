@@ -10,6 +10,7 @@ mod device;
 mod languages;
 mod localdb;
 mod lockdown;
+mod medical_alerts;
 mod members;
 mod message;
 mod network_time;
@@ -444,6 +445,37 @@ async fn set_member_birth_date(
 #[tauri::command]
 fn delete_treatment(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
     with_session(&state, |session| patients::delete_treatment(&session.db, &id, clock::now_millis()))?;
+    request_sync(&app);
+    Ok(())
+}
+
+/// A patient's medical alerts: the current version of each, not removed.
+#[tauri::command]
+fn list_medical_alerts(state: State<'_, AuthState>, patient_id: String) -> Result<Vec<medical_alerts::AlertRecord>, Message> {
+    with_session(&state, |session| medical_alerts::list(&session.db, &patient_id))
+}
+
+/// Adds a medical alert (no `entry_id`), or a new version of one, and syncs it.
+#[tauri::command]
+fn save_medical_alert(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    entry_id: Option<String>,
+    alert: medical_alerts::AlertInput,
+) -> Result<medical_alerts::AlertRecord, Message> {
+    let saved = with_session(&state, |session| {
+        medical_alerts::save(&session.db, &session.info, entry_id.as_deref(), &alert, clock::now_millis())
+    })?;
+    request_sync(&app);
+    Ok(saved)
+}
+
+/// Removes a medical alert (a version that says so: the server keeps the history) and syncs it.
+#[tauri::command]
+fn remove_medical_alert(app: AppHandle, state: State<'_, AuthState>, entry_id: String) -> Result<(), Message> {
+    with_session(&state, |session| {
+        medical_alerts::remove(&session.db, &session.info, &entry_id, clock::now_millis())
+    })?;
     request_sync(&app);
     Ok(())
 }
@@ -1311,6 +1343,9 @@ pub fn run() {
             list_treatments,
             save_treatment,
             delete_treatment,
+            list_medical_alerts,
+            save_medical_alert,
+            remove_medical_alert,
             patient_history,
             list_local_users,
             refresh_birth_dates,

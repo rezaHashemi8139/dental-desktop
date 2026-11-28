@@ -26,7 +26,7 @@ use crate::api::{Api, ApiError};
 use crate::auth::{self, Session};
 use crate::localdb::{SYNC_CHANGED, SYNC_NEW, SYNC_REJECTED, SYNC_SYNCED};
 use crate::message::Message;
-use crate::{clock, proto};
+use crate::{clock, medical_alerts, proto};
 
 /// The event the frontend listens to; its payload is a `SyncStatus`.
 pub const EVENT: &str = "sync";
@@ -53,6 +53,44 @@ fn gender_to_proto(gender: &str) -> proto::Gender {
         "male" => proto::Gender::Male,
         "female" => proto::Gender::Female,
         _ => proto::Gender::Unspecified,
+    }
+}
+
+fn category_to_proto(category: &str) -> proto::MedicalAlertCategory {
+    match category {
+        "allergy" => proto::MedicalAlertCategory::Allergy,
+        "medication" => proto::MedicalAlertCategory::Medication,
+        "condition" => proto::MedicalAlertCategory::Condition,
+        "note" => proto::MedicalAlertCategory::Note,
+        _ => proto::MedicalAlertCategory::Unspecified,
+    }
+}
+
+fn category_from_proto(value: i32) -> Option<&'static str> {
+    match proto::MedicalAlertCategory::try_from(value) {
+        Ok(proto::MedicalAlertCategory::Allergy) => Some("allergy"),
+        Ok(proto::MedicalAlertCategory::Medication) => Some("medication"),
+        Ok(proto::MedicalAlertCategory::Condition) => Some("condition"),
+        Ok(proto::MedicalAlertCategory::Note) => Some("note"),
+        _ => None,
+    }
+}
+
+fn severity_to_proto(severity: &str) -> proto::MedicalAlertSeverity {
+    match severity {
+        "info" => proto::MedicalAlertSeverity::Info,
+        "warning" => proto::MedicalAlertSeverity::Warning,
+        "critical" => proto::MedicalAlertSeverity::Critical,
+        _ => proto::MedicalAlertSeverity::Unspecified,
+    }
+}
+
+fn severity_from_proto(value: i32) -> Option<&'static str> {
+    match proto::MedicalAlertSeverity::try_from(value) {
+        Ok(proto::MedicalAlertSeverity::Info) => Some("info"),
+        Ok(proto::MedicalAlertSeverity::Warning) => Some("warning"),
+        Ok(proto::MedicalAlertSeverity::Critical) => Some("critical"),
+        _ => None,
     }
 }
 
@@ -122,8 +160,28 @@ fn treatment_to_proto(row: &Row) -> rusqlite::Result<(proto::Treatment, i64)> {
     Ok((treatment, updated_at))
 }
 
-/// The next records waiting to be sent, patients first: a treatment's patient must
-/// be on the server before it, so treatments wait until every patient has gone.
+fn alert_to_proto(row: &Row) -> rusqlite::Result<(proto::MedicalAlert, i64)> {
+    let recorded_at: i64 = row.get(9)?;
+    let alert = proto::MedicalAlert {
+        id: row.get(0)?,
+        entry_id: row.get(1)?,
+        replaces_id: row.get::<_, Option<Vec<u8>>>(2)?.unwrap_or_default(),
+        patient_id: row.get(3)?,
+        category: category_to_proto(&row.get::<_, String>(4)?) as i32,
+        severity: severity_to_proto(&row.get::<_, String>(5)?) as i32,
+        title: row.get(6)?,
+        details: row.get(7)?,
+        removed: row.get(8)?,
+        recorded_at: Some(timestamp(recorded_at)),
+        recorded_by: row.get(10)?,
+    };
+    // A version never changes: its updated_at is its recorded_at.
+    Ok((alert, recorded_at))
+}
+
+/// The next records waiting to be sent, patients first: a treatment's or medical
+/// alert's patient must be on the server before it, so they wait until every
+/// patient has gone. Versions of an alert go in the order they were recorded.
 pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
     let mut request = proto::PushRequest::default();
     let mut sent = Vec::new();
@@ -148,6 +206,19 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
             let (treatment, updated_at) = row?;
             sent.push(Sent { table: "treatments", id: treatment.id.clone(), updated_at });
             request.treatments.push(treatment);
+        }
+    }
+
+    if sent.len() < BATCH {
+        let mut statement = db.prepare(&format!(
+            "SELECT id, entry_id, replaces_id, patient_id, category, severity, title, details, removed, recorded_at,
+                recorded_by
+             FROM medical_alerts WHERE {WAITING} ORDER BY recorded_at, id LIMIT ?1"
+        ))?;
+        for row in statement.query_map([(BATCH - sent.len()) as i64], alert_to_proto)? {
+            let (alert, updated_at) = row?;
+            sent.push(Sent { table: "medical_alerts", id: alert.id.clone(), updated_at });
+            request.medical_alerts.push(alert);
         }
     }
     Ok(Outbox { request, sent })
@@ -175,13 +246,24 @@ pub fn after_push(db: &Connection, outbox: &Outbox, response: &proto::PushRespon
                 [&sent.id],
             )?;
         }
-        // Treatments refused because their patient was not on the server yet go
-        // again now that it is.
+        // Treatments and alerts refused because their patient was not on the server
+        // yet go again now that it is.
         if sent.table == "patients" && state == SYNC_SYNCED {
-            tx.execute(
-                "UPDATE treatments SET sync_state = 'changed' WHERE patient_id = ?1 AND sync_state = 'rejected'",
-                [&sent.id],
-            )?;
+            for table in ["treatments", "medical_alerts"] {
+                tx.execute(
+                    &format!("UPDATE {table} SET sync_state = 'changed' WHERE patient_id = ?1 AND sync_state = 'rejected'"),
+                    [&sent.id],
+                )?;
+            }
+        }
+        // The server has this version now: older ones are not needed here any more.
+        if sent.table == "medical_alerts" && state == SYNC_SYNCED {
+            let entry: Option<Vec<u8>> = tx
+                .query_row("SELECT entry_id FROM medical_alerts WHERE id = ?1", [&sent.id], |row| row.get(0))
+                .optional()?;
+            if let Some(entry) = entry {
+                medical_alerts::prune(&tx, &entry)?;
+            }
         }
     }
     tx.commit()
@@ -260,6 +342,40 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
             ],
         )?;
     }
+    // The current version of each alert that changed. A version never changes:
+    // one already here is only marked as on the server. The server does not say who
+    // recorded it (recorded_by is empty): that is for the admin panel only.
+    for alert in &response.medical_alerts {
+        let (Some(category), Some(severity)) = (category_from_proto(alert.category), severity_from_proto(alert.severity)) else {
+            eprintln!("Sync: skipping medical alert {} of an unknown kind", hex::encode(&alert.id));
+            continue;
+        };
+        let replaces_id = (!alert.replaces_id.is_empty()).then_some(&alert.replaces_id);
+        let recorded_at = millis(&alert.recorded_at).unwrap_or(0);
+        tx.execute(
+            "INSERT INTO medical_alerts (id, entry_id, replaces_id, patient_id, category, severity, title, details,
+                removed, recorded_at, recorded_by, created_at, updated_at, sync_state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?10, 'synced')
+             ON CONFLICT (id) DO UPDATE SET sync_state = 'synced'",
+            params![
+                alert.id,
+                alert.entry_id,
+                replaces_id,
+                alert.patient_id,
+                category,
+                severity,
+                alert.title,
+                alert.details,
+                alert.removed,
+                recorded_at,
+                alert.recorded_by,
+                now,
+            ],
+        )?;
+        // Older versions the server has go; a removed alert goes altogether. A
+        // newer version recorded here and not sent yet stays the current one.
+        medical_alerts::prune(&tx, &alert.entry_id)?;
+    }
     tx.execute(
         "INSERT INTO sync_cursors (scope, revision) VALUES (?1, ?2)
          ON CONFLICT (scope) DO UPDATE SET revision = excluded.revision",
@@ -273,6 +389,11 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
 pub fn resync_all(db: &Connection) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
     for table in crate::localdb::SYNCED_TABLES {
+        // Medical alert versions never change, so one the server had, it still has;
+        // a pulled one could not even be sent again (it comes without recorded_by).
+        if *table == "medical_alerts" {
+            continue;
+        }
         tx.execute(&format!("UPDATE {table} SET sync_state = '{SYNC_CHANGED}' WHERE sync_state = '{SYNC_SYNCED}'"), [])?;
     }
     tx.execute("DELETE FROM sync_cursors", [])?;
@@ -633,6 +754,7 @@ mod tests {
         let response = |patient: proto::Patient, revision: i64| proto::PullResponse {
             patients: vec![patient],
             treatments: vec![],
+            medical_alerts: vec![],
             revision,
             has_more: false,
         };
@@ -677,7 +799,8 @@ mod tests {
             updated_at: Some(timestamp(5000)),
             deleted_at: Some(timestamp(5000)),
         };
-        let with_treatment = proto::PullResponse { patients: vec![], treatments: vec![treatment], revision: 10, has_more: false };
+        let with_treatment =
+            proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false };
         apply_pull(&db, &with_treatment, 5).unwrap();
         assert!(patients::list_treatments(&db, &id).unwrap().is_empty());
 
@@ -691,5 +814,134 @@ mod tests {
         for value in [0, 1, 999, 1000, 1_732_442_400_123, -1] {
             assert_eq!(millis(&Some(timestamp(value))), Some(value));
         }
+    }
+
+    fn doctor() -> auth::SessionInfo {
+        auth::SessionInfo {
+            user_id: hex::encode([1u8; 16]),
+            username: "doctor".into(),
+            full_name: "Dr. A".into(),
+            role: localdb::ROLE_MANAGER.into(),
+            is_admin: false,
+            is_owner: false,
+            online: true,
+            offline_until: 0,
+            billing: None,
+            locked: false,
+        }
+    }
+
+    fn alert_input(patient: &str, title: &str) -> medical_alerts::AlertInput {
+        medical_alerts::AlertInput {
+            patient_id: patient.into(),
+            category: "allergy".into(),
+            severity: "critical".into(),
+            title: title.into(),
+            details: String::new(),
+        }
+    }
+
+    fn alert_versions(db: &Connection) -> i64 {
+        db.query_row("SELECT count(*) FROM medical_alerts", [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn medical_alerts_send_every_version_and_keep_the_current_one() {
+        let db = database("alerts");
+        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let created = medical_alerts::save(&db, &doctor(), None, &alert_input(&saved.id, "Penicillin"), 1000).unwrap();
+        let edited = medical_alerts::save(&db, &doctor(), Some(&created.entry_id), &alert_input(&saved.id, "Amoxicillin"), 1001).unwrap();
+
+        // The patient goes first, then both versions in the order they were recorded.
+        let outbox = outbox(&db).unwrap();
+        assert_eq!(outbox.request.patients.len(), 1);
+        let sent = &outbox.request.medical_alerts;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].id, sent[0].entry_id, "first version");
+        assert!(sent[0].replaces_id.is_empty());
+        assert_eq!(sent[1].entry_id, sent[0].entry_id);
+        assert_eq!(sent[1].replaces_id, sent[0].id, "the edit replaces the first version");
+        assert_eq!(sent[1].title, "Amoxicillin");
+        assert_eq!(sent[1].recorded_by, vec![1u8; 16]);
+        assert_eq!(sent[1].category, proto::MedicalAlertCategory::Allergy as i32);
+        assert_eq!(sent[1].severity, proto::MedicalAlertSeverity::Critical as i32);
+
+        after_push(&db, &outbox, &accepted(&outbox)).unwrap();
+        assert_eq!(alert_versions(&db), 1, "the server has both: only the current one stays here");
+        assert!(super::outbox(&db).unwrap().is_empty());
+
+        // The pull brings it back.
+        let current = sent[1].clone();
+        // As the server sends it: without who recorded it.
+        let pull = |alert: proto::MedicalAlert, revision: i64| proto::PullResponse {
+            medical_alerts: vec![proto::MedicalAlert { recorded_by: vec![], ..alert }],
+            revision,
+            ..Default::default()
+        };
+        apply_pull(&db, &pull(current.clone(), 1), 2000).unwrap();
+        // After a restore, versions the server has are not sent again.
+        resync_all(&db).unwrap();
+        assert!(super::outbox(&db).unwrap().request.medical_alerts.is_empty());
+        let listed = medical_alerts::list(&db, &saved.id).unwrap();
+        assert_eq!((listed[0].title.as_str(), listed[0].sync_state.as_str()), ("Amoxicillin", "synced"));
+        assert_eq!(edited.entry_id, listed[0].entry_id);
+
+        // Another computer's newer version becomes the current one.
+        let other = proto::MedicalAlert {
+            id: vec![7; 16],
+            replaces_id: current.id.clone(),
+            title: "Amoxicillin, cefalexin".into(),
+            recorded_at: Some(timestamp(3000)),
+            ..current.clone()
+        };
+        apply_pull(&db, &pull(other.clone(), 2), 3500).unwrap();
+        assert_eq!(medical_alerts::list(&db, &saved.id).unwrap()[0].title, "Amoxicillin, cefalexin");
+        assert_eq!(alert_versions(&db), 1);
+
+        // A version recorded here and not sent yet stays the current one through a pull.
+        medical_alerts::save(&db, &doctor(), Some(&created.entry_id), &alert_input(&saved.id, "Mine"), 4000).unwrap();
+        apply_pull(&db, &pull(other.clone(), 3), 4500).unwrap();
+        assert_eq!(medical_alerts::list(&db, &saved.id).unwrap()[0].title, "Mine");
+        let outbox = super::outbox(&db).unwrap();
+        assert_eq!(outbox.request.medical_alerts[0].replaces_id, other.id);
+        after_push(&db, &outbox, &accepted(&outbox)).unwrap();
+
+        // Removed elsewhere: gone here too.
+        let removal = proto::MedicalAlert {
+            id: vec![8; 16],
+            replaces_id: outbox.request.medical_alerts[0].id.clone(),
+            removed: true,
+            recorded_at: Some(timestamp(5000)),
+            ..other
+        };
+        apply_pull(&db, &pull(removal, 4), 5500).unwrap();
+        assert!(medical_alerts::list(&db, &saved.id).unwrap().is_empty());
+        assert_eq!(alert_versions(&db), 0);
+    }
+
+    #[test]
+    fn medical_alerts_wait_for_their_patient() {
+        let db = database("alerts-patient");
+        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        db.execute("UPDATE patients SET sync_state = 'synced'", []).unwrap();
+        medical_alerts::save(&db, &doctor(), None, &alert_input(&saved.id, "Latex"), 1000).unwrap();
+
+        let outbox = super::outbox(&db).unwrap();
+        let refused = proto::PushResponse {
+            accepted: 0,
+            rejected: vec![proto::RejectedRecord {
+                id: outbox.request.medical_alerts[0].id.clone(),
+                reason: "unknown_patient".into(),
+            }],
+        };
+        after_push(&db, &outbox, &refused).unwrap();
+        assert_eq!(state(&db, "medical_alerts"), "rejected");
+
+        // Once the patient reaches the server, the alert goes again.
+        patients::save_patient(&db, Some(&saved.id), &patient("Sarah"), 2000).unwrap();
+        let outbox = super::outbox(&db).unwrap();
+        after_push(&db, &outbox, &accepted(&outbox)).unwrap();
+        assert_eq!(state(&db, "medical_alerts"), "changed");
+        assert_eq!(super::outbox(&db).unwrap().request.medical_alerts.len(), 1);
     }
 }

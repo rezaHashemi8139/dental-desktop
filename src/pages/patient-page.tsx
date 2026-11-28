@@ -8,6 +8,7 @@ import {
   LoaderCircleIcon,
   PencilIcon,
   PlusIcon,
+  ShieldAlertIcon,
   StethoscopeIcon,
   Trash2Icon,
   Undo2Icon,
@@ -27,9 +28,11 @@ import {
   type Patient,
   type Treatment,
 } from "@/lib/patients";
+import { listMedicalAlerts, removeMedicalAlert, type AlertSeverity, type MedicalAlert } from "@/lib/medical-alerts";
 import { deletePayment, listPayments, type Payment, type PaymentKind, type PaymentList } from "@/lib/payments";
 import { useSyncStatus } from "@/lib/sync";
 import { cn } from "@/lib/utils";
+import { MedicalAlertDialog } from "@/components/medical-alert-dialog";
 import { PatientDialog } from "@/components/patient-dialog";
 import { PatientHistoryDialog } from "@/components/patient-history-dialog";
 import { PaymentDialog } from "@/components/payment-dialog";
@@ -50,10 +53,13 @@ type Open =
   | { kind: "treatment"; treatment?: Treatment }
   | { kind: "delete"; treatment: Treatment }
   | { kind: "payment"; paymentKind: PaymentKind; payment?: Payment }
-  | { kind: "deletePayment"; payment: Payment };
+  | { kind: "deletePayment"; payment: Payment }
+  | { kind: "alert"; alert?: MedicalAlert }
+  | { kind: "removeAlert"; alert: MedicalAlert };
 
 /**
- * /patients/$patientId: one patient's details, their treatments in this clinic
+ * /patients/$patientId: one patient's details, their medical alerts (shared with
+ * every clinic, the most serious first), their treatments in this clinic
  * with their history in every clinic from the server, and the payments received
  * from them and refunded to them (on this computer only).
  */
@@ -65,6 +71,7 @@ export function PatientPage() {
   // undefined while loading, null if there is no such patient here.
   const [patient, setPatient] = useState<Patient | null | undefined>(undefined);
   const [treatments, setTreatments] = useState<Treatment[]>([]);
+  const [alerts, setAlerts] = useState<MedicalAlert[]>([]);
   const [payments, setPayments] = useState<PaymentList | null>(null);
   const [users, setUsers] = useState<LocalUser[]>([]);
   const [error, setError] = useState<RustMessage | null>(null);
@@ -74,14 +81,16 @@ export function PatientPage() {
 
   const load = useCallback(async () => {
     try {
-      const [found, list, people, paid] = await Promise.all([
+      const [found, list, people, paid, alertList] = await Promise.all([
         getPatient(patientId),
         listTreatments(patientId),
         listLocalUsers(),
         listPayments(patientId),
+        listMedicalAlerts(patientId),
       ]);
       setPatient(found);
       setTreatments(list);
+      setAlerts(alertList);
       setPayments(paid);
       setUsers(people);
       setError(null);
@@ -148,6 +157,13 @@ export function PatientPage() {
         online={session.online}
         onEdit={() => setOpen({ kind: "edit" })}
         onHistory={() => setOpen({ kind: "history" })}
+      />
+
+      <MedicalAlertsCard
+        alerts={alerts}
+        onAdd={() => setOpen({ kind: "alert" })}
+        onEdit={(alert) => setOpen({ kind: "alert", alert })}
+        onRemove={(alert) => setOpen({ kind: "removeAlert", alert })}
       />
 
       <Card>
@@ -235,6 +251,25 @@ export function PatientPage() {
         payment={open?.kind === "deletePayment" ? open.payment : null}
         onClose={close}
         onDeleted={() => {
+          close();
+          void load();
+        }}
+      />
+      <MedicalAlertDialog
+        open={open?.kind === "alert"}
+        onOpenChange={(next) => !next && close()}
+        patientId={patient.id}
+        patientName={name}
+        alert={open?.kind === "alert" ? open.alert : undefined}
+        onSaved={() => {
+          close();
+          void load();
+        }}
+      />
+      <RemoveAlertDialog
+        alert={open?.kind === "removeAlert" ? open.alert : null}
+        onClose={close}
+        onRemoved={() => {
           close();
           void load();
         }}
@@ -376,6 +411,167 @@ function TreatmentRow({
         <Trash2Icon />
       </Button>
     </li>
+  );
+}
+
+/** How each severity looks: the badge, and the edge of the alert's row. */
+const SEVERITY_STYLES: Record<AlertSeverity, { badge: "destructive" | "secondary"; badgeClass?: string; edge: string }> = {
+  critical: { badge: "destructive", edge: "border-s-destructive" },
+  warning: {
+    badge: "secondary",
+    badgeClass: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
+    edge: "border-s-amber-500",
+  },
+  info: { badge: "secondary", edge: "border-s-border" },
+};
+
+/** What a dentist must know before treating the patient: their current alerts. */
+function MedicalAlertsCard({
+  alerts,
+  onAdd,
+  onEdit,
+  onRemove,
+}: {
+  alerts: MedicalAlert[];
+  onAdd: () => void;
+  onEdit: (alert: MedicalAlert) => void;
+  onRemove: (alert: MedicalAlert) => void;
+}) {
+  const { t } = useTranslation();
+  const critical = alerts.some((alert) => alert.severity === "critical");
+  return (
+    <Card className={cn(critical && "ring-destructive/50")}>
+      <CardHeader>
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <CardTitle className="flex items-center gap-2">
+              <ShieldAlertIcon className={cn("size-5", critical ? "text-destructive" : "text-muted-foreground")} />
+              {t("patients.alerts.title")}
+            </CardTitle>
+            <CardDescription>{t("patients.alerts.description")}</CardDescription>
+          </div>
+          <Button variant="outline" onClick={onAdd}>
+            <PlusIcon data-icon="inline-start" />
+            {t("patients.alerts.add")}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {alerts.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("patients.alerts.empty")}</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {alerts.map((alert) => (
+              <MedicalAlertRow
+                key={alert.entryId}
+                alert={alert}
+                onEdit={() => onEdit(alert)}
+                onRemove={() => onRemove(alert)}
+              />
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function MedicalAlertRow({ alert, onEdit, onRemove }: { alert: MedicalAlert; onEdit: () => void; onRemove: () => void }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const style = SEVERITY_STYLES[alert.severity];
+  return (
+    <li className={cn("flex items-start gap-3 rounded-lg border border-s-4 p-3 text-sm", style.edge)}>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={style.badge} className={style.badgeClass}>
+            {t(`patients.alerts.severities.${alert.severity}`)}
+          </Badge>
+          <Badge variant="outline">{t(`patients.alerts.categories.${alert.category}`)}</Badge>
+          <span className="font-medium">{alert.title}</span>
+          <SyncBadge state={alert.syncState} />
+        </div>
+        {alert.details && <p className="text-xs whitespace-pre-wrap text-muted-foreground">{alert.details}</p>}
+        {/* When only: who and where it was recorded is for the admin panel. */}
+        <div className="text-xs text-muted-foreground">
+          {t("patients.alerts.recordedOn", { date: formatDate(alert.recordedAt, { dateStyle: "medium" }) })}
+        </div>
+      </div>
+      <Button variant="ghost" size="icon-sm" aria-label={t("patients.alerts.edit")} title={t("patients.alerts.edit")} onClick={onEdit}>
+        <PencilIcon />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-destructive"
+        aria-label={t("patients.alerts.remove")}
+        title={t("patients.alerts.remove")}
+        onClick={onRemove}
+      >
+        <Trash2Icon />
+      </Button>
+    </li>
+  );
+}
+
+/** Asks before removing an alert; the removal syncs, and the server keeps its history. */
+function RemoveAlertDialog({
+  alert,
+  onClose,
+  onRemoved,
+}: {
+  alert: MedicalAlert | null;
+  onClose: () => void;
+  onRemoved: () => void;
+}) {
+  const { t } = useTranslation();
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState<RustMessage | null>(null);
+
+  async function confirm() {
+    if (!alert) return;
+    setRemoving(true);
+    setError(null);
+    try {
+      await removeMedicalAlert(alert.entryId);
+      onRemoved();
+    } catch (e) {
+      setError(toRustMessage(e));
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={alert !== null}
+      onOpenChange={(next) => {
+        if (next || removing) return;
+        setError(null);
+        onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("patients.alerts.removeDialog.title")}</DialogTitle>
+          <DialogDescription>{t("patients.alerts.removeDialog.description", { title: alert?.title ?? "" })}</DialogDescription>
+        </DialogHeader>
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{translateMessage(error)}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={removing}>
+            {t("patients.dialog.cancel")}
+          </Button>
+          <Button variant="destructive" onClick={confirm} disabled={removing}>
+            {removing ? <LoaderCircleIcon className="animate-spin" /> : <Trash2Icon data-icon="inline-start" />}
+            {removing ? t("patients.alerts.removeDialog.working") : t("patients.alerts.removeDialog.confirm")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
