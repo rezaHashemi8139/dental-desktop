@@ -25,6 +25,10 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_VERSION_HEADER: &str = "Dental-App-Version";
 /// The server's reason for refusing an app older than its minimum version.
 pub const UPDATE_REQUIRED: &str = "update_required";
+/// The server's reason for refusing a session token it no longer accepts: revoked (the
+/// password was reset or changed elsewhere, the account disabled or removed from the
+/// clinic, the computer blocked, the subscription ended) or expired.
+pub const UNAUTHENTICATED: &str = "unauthenticated";
 /// Pushes and pulls may carry up to 500 records.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 

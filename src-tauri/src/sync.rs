@@ -332,10 +332,30 @@ pub enum SyncError {
     /// No session, or an offline one.
     NotOnline,
     Api(ApiError),
+    /// The server no longer accepts the session's token (`api::UNAUTHENTICATED`): the
+    /// token, so only the session that used it is ended (not a later login).
+    SessionRejected(Zeroizing<String>),
     Local(rusqlite::Error),
 }
 
 impl SyncError {
+    fn api(error: ApiError, token: &Zeroizing<String>) -> Self {
+        match error {
+            ApiError::Server { reason, .. } if reason == crate::api::UNAUTHENTICATED => {
+                SyncError::SessionRejected(token.clone())
+            }
+            error => SyncError::Api(error),
+        }
+    }
+
+    /// The token the server refused, if it did.
+    pub fn rejected_token(&self) -> Option<&str> {
+        match self {
+            SyncError::SessionRejected(token) => Some(token.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn is_update_required(&self) -> bool {
         matches!(self, SyncError::Api(ApiError::Server { reason, .. }) if reason == crate::api::UPDATE_REQUIRED)
     }
@@ -345,6 +365,7 @@ impl SyncError {
             SyncError::NotOnline => None,
             SyncError::Api(ApiError::Network(e)) => Some(Message::error("errors.network", e)),
             SyncError::Api(ApiError::Server { code, reason }) => Some(auth::server_error(code, reason)),
+            SyncError::SessionRejected(_) => Some(Message::new(auth::SESSION_REJECTED_ERROR)),
             SyncError::Local(e) => Some(Message::error("errors.unknown", e)),
         }
     }
@@ -388,7 +409,7 @@ async fn run(api: &Api, session: &Mutex<Option<Session>>) -> Result<(), SyncErro
         if pending.is_empty() {
             break;
         }
-        let response = api.push(&token, &pending.request).await.map_err(SyncError::Api)?;
+        let response = api.push(&token, &pending.request).await.map_err(|e| SyncError::api(e, &token))?;
         if !finish(epoch, &|db| after_push(db, &pending, &response))? {
             return Ok(());
         }
@@ -400,7 +421,7 @@ async fn run(api: &Api, session: &Mutex<Option<Session>>) -> Result<(), SyncErro
             *since.lock().unwrap() = cursor(db)?;
             Ok(())
         })?;
-        let response = api.pull(&token, since.into_inner().unwrap()).await.map_err(SyncError::Api)?;
+        let response = api.pull(&token, since.into_inner().unwrap()).await.map_err(|e| SyncError::api(e, &token))?;
         if !finish(epoch, &|db| apply_pull(db, &response, clock::now_millis()))? || !response.has_more {
             break;
         }

@@ -243,6 +243,9 @@ const PASSWORD_CHANGE_REQUIRED_ERROR: &str = "auth.errors.passwordChangeRequired
 /// Why an offline session ended when reconnecting: its password no longer opens the
 /// account (changed on another computer, reset by an admin, or the account was deleted).
 const PASSWORD_OUTDATED_ERROR: &str = "auth.errors.passwordNoLongerValid";
+/// Why an online session ended: the server no longer accepts its token
+/// (`api::UNAUTHENTICATED`). lib.rs recognizes it and ends the session.
+pub const SESSION_REJECTED_ERROR: &str = "auth.errors.sessionRejected";
 
 /// Maps a server error reason (dental-server/internal/service/common.go) to a translation key.
 pub(crate) fn server_error(code: &str, reason: &str) -> Message {
@@ -284,6 +287,7 @@ pub(crate) fn server_error(code: &str, reason: &str) -> Message {
         "user_not_found" => err("members.errors.userNotFound"),
         "already_member" => err("members.errors.alreadyMember"),
         crate::api::UPDATE_REQUIRED => err(crate::update::REQUIRED_ERROR),
+        crate::api::UNAUTHENTICATED => err(SESSION_REJECTED_ERROR),
         _ => Message::error("auth.errors.server", format!("{code}: {reason}")),
     }
 }

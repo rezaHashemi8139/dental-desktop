@@ -38,7 +38,8 @@ use zeroize::Zeroizing;
 /// Sent to the frontend when the session changes by itself (an offline session
 /// reconnected); the payload is the new SessionInfo.
 const SESSION_EVENT: &str = "session";
-/// Sent when the session ended by itself: the server revoked access, or too many
+/// Sent when the session ended by itself: the server revoked access (or no longer
+/// accepts the session's token: `end_rejected_session`), or too many
 /// wrong passwords were given for a database action. The payload is
 /// the Message to show on the login screen.
 const SESSION_ENDED_EVENT: &str = "session-ended";
@@ -96,6 +97,9 @@ fn request_sync(app: &AppHandle) {
         if let Err(e) = result {
             if e.is_update_required() {
                 update_required_by_server(&app, &state);
+            }
+            if let Some(token) = e.rejected_token() {
+                end_rejected_session(&app, &state, token);
             }
         }
     });
@@ -366,7 +370,7 @@ async fn create_member(
         session.token().map(str::to_owned).ok_or_else(|| Message::new("members.errors.needsServer"))
     })?);
     let created =
-        members::create(&state.ctx, &token, &member).await.inspect_err(|e| check_update_required(&app, &state, e))?;
+        members::create(&state.ctx, &token, &member).await.inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     // Already on the server: if the session closed meanwhile, the next login lists them anyway.
     let stored = with_session(&state, |session| {
         let id = hex::decode(&created.id).map_err(|e| Message::error("errors.unknown", e))?;
@@ -397,7 +401,7 @@ async fn set_member_birth_date(
     })?);
     let stored = members::set_birth_date(&state.ctx, &token, &user_id, &birth_date)
         .await
-        .inspect_err(|e| check_update_required(&app, &state, e))?;
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     // Already on the server: if the session closed meanwhile, the next login copies it anyway.
     let saved = with_session(&state, |session| {
         let id = hex::decode(&user_id).map_err(|e| Message::error("errors.unknown", e))?;
@@ -432,10 +436,9 @@ async fn patient_history(
         Ok(response) => Ok(patients::history_from_proto(response)),
         Err(api::ApiError::Network(e)) => Err(Message::error("errors.network", e)),
         Err(api::ApiError::Server { code, reason }) => {
-            if reason == api::UPDATE_REQUIRED {
-                update_required_by_server(&app, &state);
-            }
-            Err(auth::server_error(&code, &reason))
+            let error = auth::server_error(&code, &reason);
+            check_server_error(&app, &state, &token, &error);
+            Err(error)
         }
     }
 }
@@ -658,43 +661,48 @@ fn server_token(state: &AuthState, offline_error: &str) -> Result<String, Messag
 }
 
 #[tauri::command]
-async fn billing_status(state: State<'_, AuthState>) -> Result<billing::BillingStatus, Message> {
+async fn billing_status(app: AppHandle, state: State<'_, AuthState>) -> Result<billing::BillingStatus, Message> {
     let token = Zeroizing::new(billing_token(&state)?);
-    billing::status(&state.ctx, &token).await
+    billing::status(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 #[tauri::command]
-async fn list_plans(state: State<'_, AuthState>) -> Result<Vec<billing::Plan>, Message> {
+async fn list_plans(app: AppHandle, state: State<'_, AuthState>) -> Result<Vec<billing::Plan>, Message> {
     let token = Zeroizing::new(billing_token(&state)?);
-    billing::plans(&state.ctx, &token).await
+    billing::plans(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 #[tauri::command]
 async fn quote_payment(
+    app: AppHandle,
     state: State<'_, AuthState>,
     plan_id: String,
     mode: billing::PurchaseMode,
 ) -> Result<billing::Quote, Message> {
     let token = Zeroizing::new(billing_token(&state)?);
-    billing::quote(&state.ctx, &token, &plan_id, mode).await
+    billing::quote(&state.ctx, &token, &plan_id, mode).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 #[tauri::command]
-async fn create_payment(state: State<'_, AuthState>, payment: billing::PaymentInput) -> Result<billing::Payment, Message> {
+async fn create_payment(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    payment: billing::PaymentInput,
+) -> Result<billing::Payment, Message> {
     let token = Zeroizing::new(billing_token(&state)?);
-    billing::create_payment(&state.ctx, &token, &payment).await
+    billing::create_payment(&state.ctx, &token, &payment).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 #[tauri::command]
-async fn list_my_payments(state: State<'_, AuthState>) -> Result<Vec<billing::Payment>, Message> {
+async fn list_my_payments(app: AppHandle, state: State<'_, AuthState>) -> Result<Vec<billing::Payment>, Message> {
     let token = Zeroizing::new(billing_token(&state)?);
-    billing::payments(&state.ctx, &token).await
+    billing::payments(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 #[tauri::command]
-async fn cancel_payment(state: State<'_, AuthState>, id: String) -> Result<billing::Payment, Message> {
+async fn cancel_payment(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<billing::Payment, Message> {
     let token = Zeroizing::new(billing_token(&state)?);
-    billing::cancel_payment(&state.ctx, &token, &id).await
+    billing::cancel_payment(&state.ctx, &token, &id).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 /// Runs a database action (export, restore, clear) under Rust's own checks,
@@ -806,7 +814,7 @@ async fn unlock_session(app: AppHandle, state: State<'_, AuthState>, password: S
 #[tauri::command]
 async fn get_profile(app: AppHandle, state: State<'_, AuthState>) -> Result<profile::Profile, Message> {
     let token = Zeroizing::new(server_token(&state, "account.errors.needsServer")?);
-    profile::get(&state.ctx, &token).await.inspect_err(|e| check_update_required(&app, &state, e))
+    profile::get(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 /// Changes the user's full name, phone, email and birth date on the server, then shows
@@ -820,7 +828,7 @@ async fn update_profile(
 ) -> Result<SessionInfo, Message> {
     let token = Zeroizing::new(server_token(&state, "account.errors.needsServer")?);
     let updated =
-        profile::update(&state.ctx, &token, &profile).await.inspect_err(|e| check_update_required(&app, &state, e))?;
+        profile::update(&state.ctx, &token, &profile).await.inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     // Still the same user: no logout or other login in the meantime.
     let same_user = |info: &SessionInfo| info.username.eq_ignore_ascii_case(&updated.username);
 
@@ -965,6 +973,37 @@ fn check_update_required(app: &AppHandle, state: &AuthState, error: &Message) {
     if error.key == update::REQUIRED_ERROR {
         update_required_by_server(app, state);
     }
+}
+
+/// After a server call made with `token` failed: as `check_update_required`, and ends
+/// the login when the server no longer accepts the token (`end_rejected_session`).
+fn check_server_error(app: &AppHandle, state: &AuthState, token: &str, error: &Message) {
+    check_update_required(app, state, error);
+    if error.key == auth::SESSION_REJECTED_ERROR {
+        end_rejected_session(app, state, token);
+    }
+}
+
+/// The server no longer accepts `token` (revoked: the password was reset or changed
+/// elsewhere, the account disabled or removed, ...; or expired). The login that used
+/// it ends here too, like a revoked offline session (`reconnect`), and the login screen
+/// says why. A login opened since then, with another token, is left alone.
+fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
+    let session = {
+        let mut guard = state.session.lock().unwrap();
+        if guard.as_ref().and_then(Session::token) == Some(token) { guard.take() } else { None }
+    };
+    let billing = {
+        let mut guard = state.billing.lock().unwrap();
+        if guard.as_ref().map(BillingSession::token) == Some(token) { guard.take() } else { None }
+    };
+    if session.is_none() && billing.is_none() {
+        return;
+    }
+    eprintln!("Session ended: the server no longer accepts its token");
+    // Closes and locks the database. No logout call: the server already ended it.
+    drop((session, billing));
+    let _ = app.emit(SESSION_ENDED_EVENT, Message::new(auth::SESSION_REJECTED_ERROR));
 }
 
 /// Saves an encrypted copy of the clinic database to `path` (chosen by the user
