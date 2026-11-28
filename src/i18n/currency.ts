@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { useSpellNumber } from "./number-words";
 import { useLanguage } from "./use-language";
 
 /**
@@ -102,15 +103,61 @@ export function toStored(shown: number, currency: Currency): number {
 
 /**
  * Reads a typed amount: accepts Persian and Arabic digits, thousands separators
- * ("," "٬" spaces) and "." or "٫" as decimal point. Empty → null, invalid → NaN.
+ * and a decimal point as the language writes them ("1,250.5" in English,
+ * "1.250,5" in German, "۱٬۲۵۰٫۵" in Persian), and also "," "٬" spaces as separators
+ * and "." "٫" as decimal point where the language doesn't use "," as decimal point.
+ * Empty → null, invalid → NaN.
  */
-export function parseAmount(text: string): number | null {
-  const latin = text
-    .replace(/[۰-۹٠-٩]/g, (d) => String(d.charCodeAt(0) & 0xf))
-    .replace(/[\s,٬،‎‏]/g, "")
-    .replace(/٫/g, ".");
+export function parseAmount(text: string, languageCode: string): number | null {
+  const latin = toLatinAmount(text, languageCode);
   if (latin === "") return null;
   return /^-?(\d+\.?\d*|\.\d+)$/.test(latin) ? Number(latin) : NaN;
+}
+
+/**
+ * Rewrites a typed amount with the language's digits, thousands separators and
+ * decimal point, keeping a decimal point or fraction still being typed:
+ * "1250000.5" → "۱٬۲۵۰٬۰۰۰٫۵" in Persian. Returns null when the text is not an
+ * amount being typed or has more than `decimals` decimal places.
+ */
+export function formatAmountInput(text: string, languageCode: string, decimals: number): string | null {
+  const match = /^(-?)(\d*)(\.?)(\d*)$/.exec(toLatinAmount(text, languageCode));
+  if (!match) return null;
+  const [, sign, whole, point, fraction] = match;
+  if (fraction.length > decimals || (point && decimals === 0)) return null;
+  const grouped = new Intl.NumberFormat(languageCode, { maximumFractionDigits: 0 });
+  const plain = new Intl.NumberFormat(languageCode, { useGrouping: false });
+  return (
+    sign +
+    (whole === "" ? "" : grouped.format(BigInt(whole))) +
+    (point ? numberSymbols(languageCode).decimal : "") +
+    [...fraction].map((digit) => plain.format(Number(digit))).join("")
+  );
+}
+
+/**
+ * A typed amount with Latin digits, "." as decimal point and no thousands separators,
+ * e.g. "۱٬۲۵۰٫۵" → "1250.5". Characters that are not part of an amount are kept.
+ */
+export function toLatinAmount(text: string, languageCode: string): string {
+  const { group, decimal } = numberSymbols(languageCode);
+  const commaIsDecimal = decimal === ",";
+  let latin = "";
+  for (const char of text.replace(/[۰-۹٠-٩]/g, (d) => String(d.charCodeAt(0) & 0xf))) {
+    if (/[\d-]/.test(char)) latin += char;
+    else if (char === decimal || char === "٫" || (char === "." && !commaIsDecimal)) latin += ".";
+    else if (char !== group && !/[\s,.٬،‎‏]/.test(char)) latin += char; // Left in, so it fails as invalid.
+  }
+  return latin;
+}
+
+/** Thousands separator and decimal point of a language: "," and "." in English, "٬" and "٫" in Persian. */
+function numberSymbols(languageCode: string): { group: string; decimal: string } {
+  const parts = new Intl.NumberFormat(languageCode).formatToParts(12345.6);
+  return {
+    group: parts.find((part) => part.type === "group")?.value ?? ",",
+    decimal: parts.find((part) => part.type === "decimal")?.value ?? ".",
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -251,11 +298,45 @@ export function useCurrencyUnit(): string {
   return part?.value ?? currency.iso;
 }
 
-/** A stored amount as editable text in `currency`, without grouping, e.g. "۱۲۵۰۰۰" for Toman in Persian. */
+/**
+ * Formats stored amounts in words in the current language and currency, e.g.
+ * 1250000 → "یک میلیون و دویست و پنجاه هزار تومان" with Toman. Null when too large to spell.
+ */
+export function useMoneyInWords() {
+  const { t } = useTranslation();
+  const { language } = useLanguage();
+  const { currency } = useCurrency();
+  const spell = useSpellNumber();
+  return useCallback(
+    (stored: number): string | null => {
+      const shown = fromStored(stored, currency);
+      const amount = spell(shown, currency.decimals);
+      if (amount === null) return null;
+      const unit = currency.named
+        ? t(`currency.${currency.id as "IRR" | "IRT"}`)
+        : currencyNameFor(shown, currency, language.code);
+      return t("currency.amount", { amount, unit });
+    },
+    [t, language.code, currency, spell],
+  );
+}
+
+/** Intl's name of the currency as it reads after `shown` of it: "US dollars", "Euro". */
+function currencyNameFor(shown: number, currency: Currency, languageCode: string): string {
+  try {
+    const part = new Intl.NumberFormat(languageCode, { style: "currency", currency: currency.iso, currencyDisplay: "name" })
+      .formatToParts(shown)
+      .find((item) => item.type === "currency");
+    return part?.value ?? currency.iso;
+  } catch {
+    return currency.iso;
+  }
+}
+
+/** A stored amount as editable text in `currency`, with grouping, e.g. "۱۲۵٬۰۰۰" for Toman in Persian. */
 export function storedToInputText(stored: number | null, currency: Currency, languageCode: string): string {
   if (stored === null || !Number.isFinite(stored)) return "";
   return new Intl.NumberFormat(languageCode, {
-    useGrouping: false,
     maximumFractionDigits: currency.decimals,
   }).format(fromStored(stored, currency));
 }

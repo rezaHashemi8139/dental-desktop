@@ -59,3 +59,5 @@ Rules:
   (IRT is Toman; anything else is an ISO 4217 code). The currency setting (Settings dialog) follows it ("auto") or
   fixes any other currency. Amounts are stored as plain numbers (Rial, never Toman); show them with
   `useFormatMoney()` and edit them with `<MoneyInput>`, which convert Toman ↔ Rial (×10) for you.
+- `<MoneyInput>` also shows the amount in words, spelled from the `numberWords` section of each language file;
+  how its words and templates fit together is described in `src/i18n/number-words.ts`.
