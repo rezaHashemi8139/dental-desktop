@@ -96,7 +96,8 @@ export function MonthEvents({
       )}
 
       {rows.length > 0 && (
-        <ul className="flex flex-col gap-0.5 text-sm">
+        // A grid, so the date column is as wide as its longest date and every row stays aligned.
+        <ul className="grid grid-cols-[auto_1fr] gap-y-0.5 text-sm">
           {rows.map((row, index) => {
             const date = new Date(row.iso);
             const holiday = row.event?.holiday ?? false;
@@ -105,12 +106,12 @@ export function MonthEvents({
               <li
                 key={`${row.iso}-${index}`}
                 className={cn(
-                  "flex items-baseline gap-3 rounded-md px-2 py-1",
+                  "col-span-2 grid grid-cols-subgrid items-baseline gap-x-3 rounded-md px-2 py-1",
                   row.iso === selected && "bg-accent",
                   holiday && "text-destructive",
                 )}
               >
-                <span className="w-16 shrink-0 font-medium tabular-nums">{label.format(date)}</span>
+                <span className="font-medium whitespace-nowrap tabular-nums">{label.format(date)}</span>
                 {row.birthday !== undefined ? (
                   <span className="flex items-center gap-1.5">
                     <PartyHatIcon className="size-3.5 shrink-0 self-center text-primary" />
@@ -126,7 +127,7 @@ export function MonthEvents({
                   <span>
                     <bdi lang="fa">{row.event.title}</bdi>
                     {ownDate && (
-                      <span className={cn("ms-1.5 text-xs", !holiday && "text-muted-foreground")}>
+                      <span className={cn("ms-1.5 text-xs whitespace-nowrap", !holiday && "text-muted-foreground")}>
                         [<bdi lang="fa">{ownDate}</bdi>]
                       </span>
                     )}

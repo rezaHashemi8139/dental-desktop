@@ -240,6 +240,9 @@ const PASSWORD_CHANGE_REQUIRED: &str = "password_change_required";
 /// Its translation key; the login screen recognizes it and asks for a new password
 /// (src/pages/change-password-form.tsx).
 const PASSWORD_CHANGE_REQUIRED_ERROR: &str = "auth.errors.passwordChangeRequired";
+/// Why an offline session ended when reconnecting: its password no longer opens the
+/// account (changed on another computer, reset by an admin, or the account was deleted).
+const PASSWORD_OUTDATED_ERROR: &str = "auth.errors.passwordNoLongerValid";
 
 /// Maps a server error reason (dental-server/internal/service/common.go) to a translation key.
 pub(crate) fn server_error(code: &str, reason: &str) -> Message {
@@ -304,6 +307,13 @@ fn access_revoked(reason: &str) -> bool {
             | "clinic_limit_exceeded"
             | "device_limit_exceeded"
     )
+}
+
+/// Server refusals of a password that just unlocked the user's vault entry: it is no
+/// longer the account's password (changed elsewhere, reset to a temporary one by an
+/// admin, or the account was deleted), so it must stop working offline too.
+fn password_outdated(reason: &str) -> bool {
+    matches!(reason, "invalid_credentials" | PASSWORD_CHANGE_REQUIRED)
 }
 
 /// A new account, as typed in the sign-up form (src/auth/session.ts).
@@ -385,12 +395,14 @@ fn local_login_status(ctx: &Context) -> LocalLogin {
     }
 }
 
-/// Replaces a password, proven with the current one. For accounts a clinic admin
-/// created with a temporary password: their first login is refused with
-/// "password_change_required" until they choose their own. Needs the server.
+/// Replaces a password, proven with the current one. For accounts with a temporary
+/// password (created by a clinic admin, or reset by a clinic or panel admin): their
+/// login is refused with "password_change_required" until they choose their own.
+/// Needs the server.
 ///
 /// The vault is not touched: the next online login writes the user's entry with
-/// the new password (an account with a temporary password has none yet).
+/// the new password (an account with a temporary password has none: `login` removed
+/// it when the server refused the temporary password).
 pub async fn change_password(ctx: &Context, username: &str, current_password: &str, new_password: &str) -> Result<(), Message> {
     let request = proto::ChangePasswordRequest {
         username: username.trim().to_owned(),
@@ -453,6 +465,11 @@ pub async fn login(ctx: &Context, username: &str, password: &str, online: bool) 
         }
         Err(ApiError::Server { code, reason }) => {
             revoke_offline_access(ctx, &installation, username, &reason)?;
+            if reason == "invalid_credentials" {
+                if let Err(e) = forget_outdated_password(ctx, &installation, username, password) {
+                    eprintln!("Could not check the offline password: {}", e.key);
+                }
+            }
             Err(server_error(&code, &reason))
         }
     }
@@ -491,16 +508,38 @@ fn billing_reason(reason: &str) -> Message {
 }
 
 /// The server no longer lets this user (or anyone) in: drops their offline access too.
+/// Also when the account now has a temporary password ("password_change_required",
+/// only sent once the temporary password was proven): an admin reset it, so the one in
+/// the vault must stop working offline. The next online login writes a new entry.
 fn revoke_offline_access(ctx: &Context, installation: &Installation, username: &str, reason: &str) -> Result<(), Message> {
-    if !access_revoked(reason) {
+    if reason == "installation_revoked" {
+        let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
+        vault.clear();
+        return vault.save().map_err(internal);
+    }
+    if access_revoked(reason) || reason == PASSWORD_CHANGE_REQUIRED {
+        return forget_offline_user(ctx, installation, username);
+    }
+    Ok(())
+}
+
+/// The server refused `password` as wrong, but it still unlocks the user's vault entry:
+/// it was their password until it was changed elsewhere or reset by an admin (or the
+/// account was deleted), so it stops working offline too. Slow (Argon2id); only run on
+/// that refusal. A wrong password that does not unlock the entry changes nothing.
+fn forget_outdated_password(ctx: &Context, installation: &Installation, username: &str, password: &str) -> Result<(), Message> {
+    let vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
+    let outdated = vault.find(username).is_some_and(|entry| vault.unlock(entry, password).is_ok());
+    if !outdated {
         return Ok(());
     }
+    forget_offline_user(ctx, installation, username)
+}
+
+/// Removes a user's vault entry: they can no longer log in offline on this computer.
+fn forget_offline_user(ctx: &Context, installation: &Installation, username: &str) -> Result<(), Message> {
     let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
-    if reason == "installation_revoked" {
-        vault.clear();
-    } else {
-        vault.remove_username(username);
-    }
+    vault.remove_username(username);
     vault.save().map_err(internal)
 }
 
@@ -828,7 +867,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
 pub enum ReconnectError {
     /// The server is unreachable again, or had a temporary problem: try again later.
     Later(String),
-    /// The server refused (e.g. the password was changed there): stop trying.
+    /// The server refused for another reason: stop trying.
     /// The session stays offline until the user logs in again.
     GiveUp(Message),
     /// The server no longer lets this user in: the session must end.
@@ -854,6 +893,14 @@ pub async fn reconnect_login(ctx: &Context, request: &ReconnectRequest) -> Resul
         Err(ApiError::Server { code, reason }) => {
             if let Err(e) = revoke_offline_access(ctx, &installation, &request.username, &reason) {
                 eprintln!("Could not revoke offline access: {}", e.key);
+            }
+            if password_outdated(&reason) {
+                // The password that opened this offline session no longer opens the account:
+                // it stops working here too, the open session included.
+                if let Err(e) = forget_offline_user(ctx, &installation, &request.username) {
+                    eprintln!("Could not revoke offline access: {}", e.key);
+                }
+                return Err(ReconnectError::Revoked(err(PASSWORD_OUTDATED_ERROR)));
             }
             let message = server_error(&code, &reason);
             return Err(if access_revoked(&reason) { ReconnectError::Revoked(message) } else { ReconnectError::GiveUp(message) });
