@@ -2,7 +2,14 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
-import { calendarParts, fromGregorian, localIsoDate, toGregorian, type Calendar } from "@/i18n/calendar";
+import {
+  calendarParts,
+  formatCalendarDate,
+  fromGregorian,
+  localIsoDate,
+  toGregorian,
+  type Calendar,
+} from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -69,15 +76,22 @@ export function CalendarPicker({
   const week = useMemo(() => weekInfo(language.code, calendar), [language.code, calendar]);
   const formats = useMemo(
     () => ({
-      title: new Intl.DateTimeFormat(language.code, { calendar, month: "long", year: "numeric", timeZone: "UTC" }),
+      // In the language's own order (see formatCalendarDate), e.g. month before year.
+      title: {
+        format: (date: Date) =>
+          formatCalendarDate(date, { month: "long", year: "numeric", timeZone: "UTC" }, language.code, calendar, t),
+      },
       month: new Intl.DateTimeFormat(language.code, { calendar, month: "long", timeZone: "UTC" }),
       year: new Intl.DateTimeFormat(language.code, { calendar, year: "numeric", timeZone: "UTC" }),
-      full: new Intl.DateTimeFormat(language.code, { calendar, dateStyle: "full", timeZone: "UTC" }),
+      full: {
+        format: (date: Date) =>
+          formatCalendarDate(date, { dateStyle: "full", timeZone: "UTC" }, language.code, calendar, t),
+      },
       weekday: new Intl.DateTimeFormat(language.code, { weekday: "narrow", timeZone: "UTC" }),
       weekdayLong: new Intl.DateTimeFormat(language.code, { weekday: "long", timeZone: "UTC" }),
       number: new Intl.NumberFormat(language.code, { useGrouping: false }),
     }),
-    [language.code, calendar],
+    [language.code, calendar, t],
   );
 
   const days = useMemo(() => monthDays(shown.year, shown.month, calendar), [shown, calendar]);

@@ -1,4 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { useLanguage } from "./use-language";
 
 /**
@@ -160,16 +162,90 @@ export function atLocalTime(iso: string, hhmm: string): number {
   return new Date(year, month - 1, day, hours, minutes).getTime();
 }
 
+/** Options that format the time of day; the rest (apart from shared ones such as `timeZone`) format the date. */
+const TIME_OPTIONS = [
+  "timeStyle",
+  "hour",
+  "minute",
+  "second",
+  "dayPeriod",
+  "hour12",
+  "hourCycle",
+  "timeZoneName",
+] as const satisfies readonly (keyof Intl.DateTimeFormatOptions)[];
+const DATE_OPTIONS = [
+  "dateStyle",
+  "weekday",
+  "era",
+  "year",
+  "month",
+  "day",
+] as const satisfies readonly (keyof Intl.DateTimeFormatOptions)[];
+
+/**
+ * Formats a timestamp in `languageCode` and `calendar`.
+ *
+ * A date with its month in words and its year is put together from the `dateFormat`
+ * section of the language file instead of Intl's own order, so each language decides
+ * where the weekday, day, month and year go (Intl puts the year first in Persian,
+ * e.g. "1405 Azar 7, Saturday"). `dateFormat.solarHijriMonth` names a Solar Hijri
+ * month (Persian "Azar mah"), and `dateFormat.dateTime` adds the time of day. Dates
+ * with a numeric month ("1405/9/7"), and any other combination of fields, keep Intl's format.
+ */
+export function formatCalendarDate(
+  date: Date | number,
+  options: Intl.DateTimeFormatOptions,
+  languageCode: string,
+  calendar: Calendar,
+  t: TFunction,
+): string {
+  const all: Intl.DateTimeFormatOptions = { ...options, calendar };
+  const dateOptions: Intl.DateTimeFormatOptions = { ...all };
+  const timeOptions: Intl.DateTimeFormatOptions = { ...all };
+  for (const key of TIME_OPTIONS) delete dateOptions[key];
+  for (const key of DATE_OPTIONS) delete timeOptions[key];
+
+  const hasDate = DATE_OPTIONS.some((key) => options[key] !== undefined);
+  const dateText = hasDate ? patternDate(date, dateOptions, languageCode, calendar, t) : null;
+  if (dateText === null) return new Intl.DateTimeFormat(languageCode, all).format(date);
+  if (!TIME_OPTIONS.some((key) => options[key] !== undefined)) return dateText;
+  const time = new Intl.DateTimeFormat(languageCode, timeOptions).format(date);
+  return t("dateFormat.dateTime", { date: dateText, time });
+}
+
+/** The date in the language's own order (see formatCalendarDate), or null to keep Intl's format. */
+function patternDate(
+  date: Date | number,
+  options: Intl.DateTimeFormatOptions,
+  languageCode: string,
+  calendar: Calendar,
+  t: TFunction,
+): string | null {
+  const parts = new Intl.DateTimeFormat(languageCode, options).formatToParts(date);
+  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value;
+  const name = value("month");
+  const year = value("year");
+  const day = value("day");
+  const weekday = value("weekday");
+  if (!name || !year || /^\p{Nd}+$/u.test(name) || (weekday && !day)) return null;
+
+  const month = calendar === "persian" ? t("dateFormat.solarHijriMonth", { month: name }) : name;
+  if (weekday) return t("dateFormat.weekdayDayMonthYear", { weekday, day, month, year });
+  if (day) return t("dateFormat.dayMonthYear", { day, month, year });
+  return t("dateFormat.monthYear", { month, year });
+}
+
 /**
  * Formats a timestamp in the current language and calendar, e.g.
- * `formatDate(date, { dateStyle: "medium", timeStyle: "short" })`.
+ * `formatDate(date, { dateStyle: "medium", timeStyle: "short" })`. See formatCalendarDate.
  */
 export function useFormatDate() {
+  const { t } = useTranslation();
   const { language } = useLanguage();
   const { calendar } = useCalendar();
   return useCallback(
     (date: Date | number, options: Intl.DateTimeFormatOptions = { dateStyle: "medium" }) =>
-      new Intl.DateTimeFormat(language.code, { ...options, calendar }).format(date),
-    [language.code, calendar],
+      formatCalendarDate(date, options, language.code, calendar, t),
+    [language.code, calendar, t],
   );
 }

@@ -938,6 +938,13 @@
     "previousYears": "سال‌های قبل",
     "nextYears": "سال‌های بعد"
   },
+  "dateFormat": {
+    "weekdayDayMonthYear": "{{weekday}}، {{day}} {{month}} {{year}}",
+    "dayMonthYear": "{{day}} {{month}} {{year}}",
+    "monthYear": "{{month}} {{year}}",
+    "solarHijriMonth": "{{month}} ماه",
+    "dateTime": "{{date}}، {{time}}"
+  },
   "currency": {
     "label": "واحد پول",
     "auto": "بر اساس زبان",

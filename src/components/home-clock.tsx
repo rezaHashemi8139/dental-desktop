@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { BellIcon, BellPlusIcon, ClockAlertIcon, GlobeIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { localIsoDate, useCalendar, useFormatDate, type Calendar } from "@/i18n/calendar";
+import { formatCalendarDate, localIsoDate, useCalendar, useFormatDate, type Calendar } from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
 import { monthBirthdays, useBirthdayPeople } from "@/lib/birthdays";
 import { useSolarMonthEvents, type SolarMonth } from "@/lib/calendar-events";
@@ -99,22 +99,22 @@ export function ClockCard({ home }: { home: HomeCalendar }) {
   // The day whose reminders are open in the dialog.
   const [reminderDay, setReminderDay] = useState<string | null>(null);
   const reminderDayLabel = useMemo(
-    () =>
-      reminderDay
-        ? new Intl.DateTimeFormat(language.code, { calendar, dateStyle: "full", timeZone: "UTC" }).format(new Date(reminderDay))
-        : "",
-    [reminderDay, language.code, calendar],
+    () => (reminderDay ? formatDate(new Date(reminderDay), { dateStyle: "full", timeZone: "UTC" }) : ""),
+    [reminderDay, formatDate],
   );
+  // A day like "7 Azar 1405" in `dayCalendar`; Intl's era (e.g. "AH") is left out.
+  const longDate = (time: number, dayCalendar: Calendar) =>
+    formatCalendarDate(time, { dateStyle: "long" }, language.code, dayCalendar, t);
 
   return (
     <Card className="w-full">
       {/* Dates on the start side, the clock and weekday beside them: a shorter card than stacking them. */}
       <CardHeader className="flex items-start justify-between gap-4">
         <CardDescription className="flex flex-col gap-0.5">
-          <span className="text-foreground">{longDate(clock.now, language.code, calendar)}</span>
-          {calendar !== "gregory" && <span>{longDate(clock.now, language.code, "gregory")}</span>}
+          <span className="text-foreground">{longDate(clock.now, calendar)}</span>
+          {calendar !== "gregory" && <span>{longDate(clock.now, "gregory")}</span>}
           {/* With Solar Hijri, the Lunar Hijri date too (as in Iranian calendars). */}
-          {calendar === "persian" && <span>{longDate(clock.now, language.code, "islamic")}</span>}
+          {calendar === "persian" && <span>{longDate(clock.now, "islamic")}</span>}
           {/* Only when it differs from the system clock: then the user should know which one this is. */}
           {clock.network && isSystemClockWrong(clock) && (
             <span className="mt-1 flex items-center gap-1.5 text-xs">
@@ -187,15 +187,6 @@ function monthTitle(iso: string, languageCode: string, calendar: Calendar): { mo
   return { month, year };
 }
 
-/** A day like "7 Azar 1405" in `calendar`, without the era (e.g. "AH") Intl adds to Hijri dates. */
-function longDate(time: number, languageCode: string, calendar: Calendar): string {
-  return new Intl.DateTimeFormat(languageCode, { calendar, dateStyle: "long" })
-    .formatToParts(time)
-    .filter((part, index, parts) => part.type !== "era" && parts[index + 1]?.type !== "era")
-    .map((part) => part.value)
-    .join("")
-    .trim();
-}
 
 /** Warns, with both times, while the system clock differs from the network time. */
 export function SystemClockWarning() {

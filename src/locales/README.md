@@ -55,6 +55,8 @@ Rules:
 - Use text in components with `const { t } = useTranslation();` then `t("section.key")`.
 - Values with variables: `"hello": "Hello {{name}}"` → `t("hello", { name })`.
 - Dates and money are display-only per language: see `src/i18n/calendar.ts` and `src/i18n/currency.ts`.
+  Show dates with `useFormatDate()`: a date with its month in words follows the `dateFormat` section of the
+  language file (where the weekday, day, month and year go), not Intl's own order.
   A language's own currency comes from its `_meta.currency`, e.g. Persian `{"default": "IRT", "minorUnit": false}`
   (IRT is Toman; anything else is an ISO 4217 code). The currency setting (Settings dialog) follows it ("auto") or
   fixes any other currency. Amounts are stored as plain numbers (Rial, never Toman); show them with
