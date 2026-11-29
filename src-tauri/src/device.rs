@@ -23,10 +23,32 @@ pub fn machine_info() -> MachineInfo {
             .map(|cpu| cpu.brand().trim().to_owned())
             .unwrap_or_default(),
         cpu_cores: System::physical_core_count().unwrap_or(0) as u32,
-        memory_bytes: system.as_ref().map(|s| s.total_memory()).unwrap_or(0),
+        memory_bytes: installed_memory_bytes()
+            .or_else(|| system.as_ref().map(|s| s.total_memory()))
+            .unwrap_or(0),
         mac_addresses: mac_addresses(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
     }
+}
+
+/// The RAM installed in the machine (e.g. exactly 32 GiB), as the firmware reports it.
+/// sysinfo's `total_memory` is only what Windows can use, a little less once
+/// hardware-reserved memory (integrated GPU, firmware) is taken out.
+#[cfg(windows)]
+fn installed_memory_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+
+    let mut kib = 0u64;
+    // SAFETY: `kib` is a valid, writable u64 for the call to fill in.
+    if unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } == 0 || kib == 0 {
+        return None;
+    }
+    Some(kib * 1024)
+}
+
+#[cfg(not(windows))]
+fn installed_memory_bytes() -> Option<u64> {
+    None
 }
 
 /// SHA-256 of the Windows MachineGuid, prefixed so the hash is only meaningful to this app.
