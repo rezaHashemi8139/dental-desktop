@@ -6,6 +6,7 @@ import { BirthdayConfetti } from "@/components/birthday-confetti";
 import { ConnectivityIndicator } from "@/components/connectivity-indicator";
 import { HeaderClock } from "@/components/header-clock";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { ReminderToast } from "@/components/reminder-toast";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { SyncIndicator } from "@/components/sync-indicator";
 import { ThemeSwitcher } from "@/components/theme-switcher";
@@ -55,6 +56,7 @@ export function RootLayout() {
         )}
       </main>
       <BirthdayConfetti />
+      <ReminderToast />
     </div>
   );
 }
