@@ -41,10 +41,13 @@ use zeroize::Zeroizing;
 /// reconnected); the payload is the new SessionInfo.
 const SESSION_EVENT: &str = "session";
 /// Sent when the session ended by itself: the server revoked access (or no longer
-/// accepts the session's token: `end_rejected_session`), or too many
-/// wrong passwords were given for a database action. The payload is
-/// the Message to show on the login screen.
+/// accepts the session's token: `end_rejected_session`), its grant expired
+/// (`end_expired_session`), or too many wrong passwords were given for a database
+/// action. The payload is the Message to show on the login screen.
 const SESSION_ENDED_EVENT: &str = "session-ended";
+/// The open session's expiry is checked at least this often, besides at its deadline:
+/// timers may not fire on time across sleep, hibernation or clock changes.
+const ACCESS_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The current login, if any. Only one user is logged in at a time.
 struct AuthState {
@@ -1082,9 +1085,48 @@ fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
         return;
     }
     eprintln!("Session ended: the server no longer accepts its token");
+    // The token ends with the grant at the latest: then it is the same logout as `end_expired_session`.
+    let reason = if session.as_ref().is_some_and(|s| s.access_left().is_zero()) {
+        auth::ACCESS_EXPIRED_ERROR
+    } else {
+        auth::SESSION_REJECTED_ERROR
+    };
     // Closes and locks the database. No logout call: the server already ended it.
     drop((session, billing));
-    let _ = app.emit(SESSION_ENDED_EVENT, Message::new(auth::SESSION_REJECTED_ERROR));
+    let _ = app.emit(SESSION_ENDED_EVENT, Message::new(reason));
+}
+
+/// Ends the open session when the grant it was opened with expires, online or
+/// offline, so leaving the app open never outlasts it. Checked at the deadline and
+/// every `ACCESS_CHECK_INTERVAL`.
+fn watch_access_expiry(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("access-expiry".into())
+        .spawn(move || loop {
+            let left = end_expired_session(&app).map_or(ACCESS_CHECK_INTERVAL, |left| left.min(ACCESS_CHECK_INTERVAL));
+            std::thread::sleep(left);
+        })
+        .expect("starting the access expiry thread");
+}
+
+/// Ends the open session if its grant has expired. Returns how long it has left,
+/// if one is still open.
+fn end_expired_session(app: &AppHandle) -> Option<std::time::Duration> {
+    let state = app.state::<AuthState>();
+    let session = {
+        let mut guard = state.session.lock().unwrap();
+        let left = guard.as_ref()?.access_left();
+        if !left.is_zero() {
+            return Some(left);
+        }
+        guard.take()?
+    };
+    eprintln!("Session ended: its offline grant expired");
+    // Closes and locks the database; its keys and any kept password are wiped on drop.
+    // No logout call: the server ends the token with the grant.
+    drop(session);
+    let _ = app.emit(SESSION_ENDED_EVENT, Message::new(auth::ACCESS_EXPIRED_ERROR));
+    None
 }
 
 /// Saves an encrypted copy of the clinic database to `path` (chosen by the user
@@ -1337,6 +1379,7 @@ pub fn run() {
             });
             let handle = app.handle().clone();
             watcher.start(move |status, changed| on_connectivity(&handle, status, changed));
+            watch_access_expiry(app.handle().clone());
 
             // The window starts hidden and the frontend shows it once its splash is drawn
             // (src/main.tsx). If the frontend fails to load, show it anyway rather than

@@ -5,10 +5,33 @@
 //! which keep moving forward on their own. If the clock is earlier than any of
 //! these, it has been turned back and offline login is refused.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Small clock corrections (NTP, time zone glitches) are not tampering.
 pub const TOLERANCE: Duration = Duration::from_secs(10 * 60);
+
+/// The time for an open session's deadline, which turning the system clock back
+/// cannot make earlier: a checked time (the server's, or the latest known one) taken
+/// at a known moment, plus the monotonic time since then.
+#[derive(Clone, Copy)]
+pub struct TrustedClock {
+    anchor: i64,
+    at: Instant,
+}
+
+impl TrustedClock {
+    /// Starts from `anchor` (unix seconds), taken just now.
+    pub fn new(anchor: i64) -> Self {
+        Self { anchor, at: Instant::now() }
+    }
+
+    /// The latest of the anchor plus the time elapsed since, the system clock, and
+    /// the system's own activity (which also covers time asleep).
+    pub fn now_unix(&self) -> i64 {
+        let elapsed = self.at.elapsed().as_secs() as i64;
+        (self.anchor + elapsed).max(now_unix()).max(system_activity_time())
+    }
+}
 
 pub fn now_unix() -> i64 {
     SystemTime::now()
@@ -98,6 +121,13 @@ mod tests {
         assert!(is_plausible(now, &[now - 100, now]));
         assert!(is_plausible(now, &[now + 60]), "small corrections are allowed");
         assert!(!is_plausible(now, &[now + 2 * 3600]), "clock turned back two hours");
+    }
+
+    #[test]
+    fn trusted_clock_is_never_behind_its_anchor() {
+        let ahead = now_unix() + 3600;
+        assert!(TrustedClock::new(ahead).now_unix() >= ahead, "the system clock is behind the server's");
+        assert!(TrustedClock::new(0).now_unix() >= now_unix(), "never behind the system clock");
     }
 
     #[test]

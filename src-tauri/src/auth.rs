@@ -6,11 +6,14 @@
 //! look usable, the vault entry is unlocked with the user's password (Argon2id),
 //! the signed grant must be valid and not expired, and the clock must not have
 //! been turned back.
+//! Expiry: an open session, online or offline, ends once the grant it was opened
+//! with expires (`Session::access_left`, watched by lib.rs).
 //! Reconnecting: an offline session logs in online by itself once the server is
 //! back (see `reconnect_login` and `switch_online`), without closing the session.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use base64::Engine as _;
 use prost::Message as _;
@@ -73,7 +76,9 @@ pub struct SessionInfo {
     /// Logged in through the server (true) or from the vault (false). An offline
     /// session becomes online once it reconnects.
     pub online: bool,
-    /// Until when this user can log in without the server (unix seconds).
+    /// Until when this user can log in without the server (unix seconds): the expiry
+    /// of the grant the session was opened with, when the session ends too
+    /// (`Session::access_left`).
     pub offline_until: i64,
     /// Set for a restricted login (`BillingSession`): why the clinic cannot be
     /// used now, e.g. no subscription in force. Only the subscription page works.
@@ -104,6 +109,8 @@ pub struct Session {
     /// and differs between sessions: a sync whose request was sent before such a
     /// change drops its answer (sync.rs).
     data_epoch: u64,
+    /// Measures the time to `info.offline_until`, from the time checked at login.
+    clock: clock::TrustedClock,
 }
 
 /// A restricted login: the clinic's owner, while the clinic cannot be used (no
@@ -141,6 +148,10 @@ pub enum Login {
 /// session is logged out.
 pub const MAX_WRONG_PASSWORDS: u32 = 3;
 
+/// Why a session ended, or an offline login was refused: the grant has expired, so
+/// logging in needs the server again.
+pub const ACCESS_EXPIRED_ERROR: &str = "auth.errors.offlineExpired";
+
 fn next_data_epoch() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -158,6 +169,14 @@ impl Session {
 
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref().map(String::as_str)
+    }
+
+    /// How long until the grant the session was opened with expires; zero once it has.
+    /// Its database keys are valid only until then, so the session must end, online
+    /// or offline. Turning the system clock back does not add time.
+    pub fn access_left(&self) -> Duration {
+        let left = self.info.offline_until - self.clock.now_unix();
+        Duration::from_secs(left.max(0) as u64)
     }
 
     /// What reconnecting needs, if this is an offline session that can still reconnect
@@ -629,6 +648,8 @@ pub struct OnlineLogin {
     grant: proto::OfflineGrant,
     /// The later of the local clock and the server's (unix seconds).
     now: i64,
+    /// Starts at `now`, when the response arrived.
+    clock: clock::TrustedClock,
 }
 
 impl OnlineLogin {
@@ -686,6 +707,7 @@ fn open_login_response(
         return Err(err("auth.errors.invalidGrant"));
     }
 
+    let now = clock::now_unix().max(seconds(&response.server_time));
     Ok(OnlineLogin {
         token: Zeroizing::new(response.session_token),
         user,
@@ -696,7 +718,8 @@ fn open_login_response(
         next,
         signed_grant,
         grant,
-        now: clock::now_unix().max(seconds(&response.server_time)),
+        now,
+        clock: clock::TrustedClock::new(now),
     })
 }
 
@@ -725,6 +748,7 @@ async fn login_online(
         reconnect_not_before: 0,
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
+        clock: login.clock,
     })
 }
 
@@ -858,9 +882,11 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
     if !clock::is_plausible(now, &known_times) {
         return Err(err("auth.errors.clockTampered"));
     }
+    // The session's time starts from the latest time known, not only the system clock.
+    let session_clock = clock::TrustedClock::new(known_times.into_iter().fold(now, i64::max));
     let expires_at = seconds(&grant.expires_at);
-    if now >= expires_at {
-        return Err(err("auth.errors.offlineExpired"));
+    if session_clock.now_unix() >= expires_at {
+        return Err(err(ACCESS_EXPIRED_ERROR));
     }
 
     let database_key = vault.database_key(&entry, &pair).map_err(internal)?;
@@ -896,6 +922,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
         reconnect_not_before: 0,
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
+        clock: session_clock,
     })
 }
 
@@ -987,6 +1014,8 @@ pub fn switch_online(ctx: &Context, session: &mut Session, login: &OnlineLogin) 
     session.key_version = login.new_version();
     session.token = Some(login.token.clone());
     session.reconnect_password = None;
+    // From here on it ends with the new grant, timed from the server's time.
+    session.clock = login.clock;
     Ok(())
 }
 
@@ -1176,7 +1205,8 @@ mod e2e {
         let session = full(login(&online, doctor, password, true).await.unwrap());
         assert!(session.info.online && session.info.is_admin);
         assert_eq!(session.info.role, localdb::ROLE_MANAGER);
-        assert!(session.info.offline_until > clock::now_unix() + 6 * 24 * 3600);
+        // At least the shortest offline access the server allows (an hour).
+        assert!(session.access_left() > Duration::from_secs(3000));
         assert!(session.reconnect_request().is_none(), "online sessions keep no password");
         // "Is it really you?" works right after an online login, against the vault.
         assert_eq!(verify_password(&online, &session.info, "wrong-password").unwrap_err().key, WRONG_PASSWORD);
@@ -1257,6 +1287,7 @@ mod e2e {
             reconnect_not_before: 0,
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
+            clock: clock::TrustedClock::new(0),
         };
         assert_eq!(MAX_WRONG_PASSWORDS, 3);
         assert_eq!(session.wrong_password(), 2);
@@ -1290,6 +1321,7 @@ mod e2e {
             reconnect_not_before: 0,
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
+            clock: clock::TrustedClock::new(0),
         };
         assert!(session.reconnect_request().is_some());
         session.wait_before_reconnecting();
@@ -1297,6 +1329,36 @@ mod e2e {
         assert!(session.reconnect_password.is_some(), "the password is kept for later");
         session.reconnect_not_before = clock::now_unix() - 1;
         assert!(session.reconnect_request().is_some(), "tries again once the limit has passed");
+    }
+
+    #[test]
+    fn session_ends_when_its_grant_expires() {
+        let mut session = Session {
+            info: SessionInfo {
+                user_id: hex::encode([1u8; 16]),
+                username: "doctor".into(),
+                full_name: "Dr. A".into(),
+                role: localdb::ROLE_MANAGER.into(),
+                is_admin: true,
+                is_owner: false,
+                online: false,
+                offline_until: clock::now_unix() + 3600,
+                billing: None,
+                locked: false,
+            },
+            db: Connection::open_in_memory().unwrap(),
+            key_version: 1,
+            token: None,
+            reconnect_password: None,
+            reconnect_not_before: 0,
+            wrong_passwords: 0,
+            data_epoch: next_data_epoch(),
+            clock: clock::TrustedClock::new(clock::now_unix()),
+        };
+        assert!(session.access_left() > Duration::from_secs(3500));
+        // The server's time at login was later than the system clock (turned back).
+        session.clock = clock::TrustedClock::new(clock::now_unix() + 3600);
+        assert_eq!(session.access_left(), Duration::ZERO);
     }
 
     #[test]
