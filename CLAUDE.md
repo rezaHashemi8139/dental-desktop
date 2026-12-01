@@ -13,6 +13,24 @@
 - Reuse existing components, utilities, services, hooks, and shared logic whenever possible
   (e.g. `src/components/ui`, `src/i18n`, `useFormatMoney()`, `<MoneyInput>`).
 
+### Clean, minimal code and minimal changes
+
+- Write clean, readable code with the smallest possible footprint: no dead code, no needless abstractions,
+  no duplicated logic, and no comments that only restate the code.
+- Follow the SOLID principles:
+  - **Single responsibility:** each function, component, module, or type does one thing.
+  - **Open/closed:** extend behavior by adding code, not by rewriting working code.
+  - **Liskov substitution:** implementations of a shared interface must be interchangeable.
+  - **Interface segregation:** keep interfaces, props, and parameters small and focused.
+  - **Dependency inversion:** depend on abstractions (interfaces, injected services), not concrete details.
+- Also apply DRY, KISS, and YAGNI: no repetition, the simplest working solution, nothing built "just in case".
+- Use clear, descriptive names; keep functions short with few parameters; prefer early returns over deep nesting;
+  avoid magic numbers and strings (use named constants).
+- Apply these principles to the code a task adds or touches; they are not a reason to rewrite other code.
+- Keep each task's diff as small as possible: change only what the task requires.
+- Do not refactor, reformat, rename, or "improve" unrelated code while working on a task; propose such
+  changes separately instead.
+
 ### Dependency installation approval
 
 - Always ask for explicit approval before installing any new package, library, framework, or development tool
