@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, Outlet } from "@tanstack/react-router";
 import {
+  CakeIcon,
   FileChartColumnIcon,
   LoaderCircleIcon,
   LogInIcon,
@@ -30,7 +31,6 @@ import {
 import { DayNoteDialog } from "@/components/day-note-dialog";
 import { MemberBirthDateDialog } from "@/components/member-birth-date-dialog";
 import { MemberDialog } from "@/components/member-dialog";
-import { PartyHatIcon } from "@/components/party-hat-icon";
 import { WorkHoursDialog } from "@/components/work-hours-dialog";
 import {
   DayBadge,
@@ -180,7 +180,7 @@ export function WorkHoursPage() {
             {/* Their birthday shows on the home calendar. */}
             {session.isAdmin && users.some((user) => user.id === userId) && (
               <Button variant="outline" onClick={() => setOpen({ kind: "birthDate" })}>
-                <PartyHatIcon data-icon="inline-start" />
+                <CakeIcon data-icon="inline-start" />
                 {t("members.birthDate.open")}
               </Button>
             )}

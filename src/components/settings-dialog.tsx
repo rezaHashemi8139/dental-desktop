@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import { MonitorOffIcon, SettingsIcon, UserPlusIcon } from "lucide-react";
+import { CakeIcon, MonitorOffIcon, SettingsIcon, UserPlusIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useTranslation } from "react-i18next";
 // Kept up to date by `pnpm build` (scripts/build.mjs), together with tauri.conf.json and Cargo.toml.
@@ -15,7 +15,6 @@ import { DeactivateInstallationDialog } from "@/components/deactivate-installati
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { MemberBirthDateDialog } from "@/components/member-birth-date-dialog";
 import { MemberDialog } from "@/components/member-dialog";
-import { PartyHatIcon } from "@/components/party-hat-icon";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -171,7 +170,7 @@ function UsersSection() {
       {users.map((user) => (
         <SettingsRow key={user.id} label={user.fullName || user.username}>
           <Button variant="outline" size="sm" onClick={() => setOpen({ kind: "birthDate", user })}>
-            <PartyHatIcon data-icon="inline-start" />
+            <CakeIcon data-icon="inline-start" />
             {t("members.birthDate.open")}
           </Button>
         </SettingsRow>

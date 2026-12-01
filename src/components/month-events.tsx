@@ -1,12 +1,11 @@
 import { useMemo } from "react";
-import { BellIcon, LoaderCircleIcon } from "lucide-react";
+import { BellIcon, CakeIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import type { Calendar } from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
 import { CALENDAR_EVENTS_SOURCE, type CalendarEvent, type MonthEvents } from "@/lib/calendar-events";
 import type { Reminder } from "@/lib/reminders";
-import { PartyHatIcon } from "@/components/party-hat-icon";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -114,7 +113,7 @@ export function MonthEvents({
                 <span className="font-medium whitespace-nowrap tabular-nums">{label.format(date)}</span>
                 {row.birthday !== undefined ? (
                   <span className="flex items-center gap-1.5">
-                    <PartyHatIcon className="size-3.5 shrink-0 self-center text-primary" />
+                    <CakeIcon className="size-3.5 shrink-0 self-center text-primary" />
                     {t("calendarEvents.birthday", { name: row.birthday })}
                   </span>
                 ) : row.reminder ? (

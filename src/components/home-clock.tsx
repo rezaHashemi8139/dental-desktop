@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { BellIcon, BellPlusIcon, ClockAlertIcon, GlobeIcon } from "lucide-react";
+import { BellIcon, BellPlusIcon, CakeIcon, ClockAlertIcon, GlobeIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { formatCalendarDate, localIsoDate, useCalendar, useFormatDate, type Calendar } from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
@@ -9,7 +9,6 @@ import { isSystemClockWrong, useClock } from "@/lib/network-clock";
 import { nextIsoDay, useReminders } from "@/lib/reminders";
 import { CalendarPicker, type DayMark } from "@/components/calendar-picker";
 import { MonthEvents } from "@/components/month-events";
-import { PartyHatIcon } from "@/components/party-hat-icon";
 import { ReminderDialog } from "@/components/reminder-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,7 +57,7 @@ export function useHomeCalendar() {
     const add = (iso: string, mark: DayMark) => result.set(iso, [...(result.get(iso) ?? []), mark]);
     // One line per person, and per reminder.
     for (const [iso, names] of birthdays) {
-      add(iso, { icon: <PartyHatIcon />, label: names.map((name) => t("calendarEvents.birthday", { name })).join("\n") });
+      add(iso, { icon: <CakeIcon />, label: names.map((name) => t("calendarEvents.birthday", { name })).join("\n") });
     }
     for (const [iso, list] of reminders) {
       add(iso, { icon: <BellIcon />, label: list.map((reminder) => t("reminders.item", { text: reminder.text })).join("\n") });

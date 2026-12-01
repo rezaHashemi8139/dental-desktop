@@ -262,9 +262,7 @@ export function CalendarPicker({
                 <span
                   aria-hidden
                   className={cn(
-                    "pointer-events-none absolute -inset-e-0.5 -top-0.5 flex",
-                    // On the selected day's primary background, the primary colour would vanish.
-                    selected ? "text-primary-foreground" : "text-primary",
+                    "pointer-events-none absolute -inset-e-0.5 -top-0.5 flex text-foreground",
                     dayMarks.length > 1 ? "[&_svg]:size-3" : "[&_svg]:size-3.5",
                   )}
                 >
