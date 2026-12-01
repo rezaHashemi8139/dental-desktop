@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::localdb::{SYNC_NEW, SYNC_REJECTED};
 use crate::message::Message;
 use crate::person::{self, latin_digits};
+use crate::proto;
 use crate::secure;
 
 /// Patients per page of the list (PATIENT_PAGE_SIZE in src/lib/patients.ts).
@@ -159,6 +160,38 @@ const CHANGED_STATE: &str = "CASE sync_state WHEN 'new' THEN 'new' ELSE 'changed
 // ---------------------------------------------------------------------------
 // Patients
 
+/// The blood types a patient may have, as stored and sent to the frontend, with
+/// their value on the server (Patient.blood_type in dental-server/proto/dental/v1/patient.proto).
+const BLOOD_TYPES: [(&str, proto::BloodType); 8] = [
+    ("aPositive", proto::BloodType::APositive),
+    ("aNegative", proto::BloodType::ANegative),
+    ("bPositive", proto::BloodType::BPositive),
+    ("bNegative", proto::BloodType::BNegative),
+    ("abPositive", proto::BloodType::AbPositive),
+    ("abNegative", proto::BloodType::AbNegative),
+    ("oPositive", proto::BloodType::OPositive),
+    ("oNegative", proto::BloodType::ONegative),
+];
+
+/// A stored blood type ("" for none) as the server takes it.
+pub fn blood_type_to_proto(blood_type: &str) -> proto::BloodType {
+    BLOOD_TYPES.iter().find(|(name, _)| *name == blood_type).map_or(proto::BloodType::Unspecified, |(_, value)| *value)
+}
+
+/// A blood type from the server as stored: "" if not given or unknown.
+pub fn blood_type_from_proto(value: i32) -> &'static str {
+    BLOOD_TYPES.iter().find(|(_, known)| *known as i32 == value).map_or("", |(name, _)| *name)
+}
+
+fn check_blood_type(blood_type: &str) -> Result<String, Message> {
+    let blood_type = blood_type.trim();
+    if blood_type.is_empty() || BLOOD_TYPES.iter().any(|(name, _)| *name == blood_type) {
+        Ok(blood_type.to_owned())
+    } else {
+        Err(err("patients.errors.invalidBloodType"))
+    }
+}
+
 /// A patient as typed in a form.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,6 +205,9 @@ pub struct PatientInput {
     /// "", "male" or "female".
     #[serde(default)]
     pub gender: String,
+    /// One of BLOOD_TYPES, or empty for none.
+    #[serde(default)]
+    pub blood_type: String,
     #[serde(default)]
     pub phone: String,
     /// Optional; empty for none.
@@ -194,6 +230,8 @@ pub struct PatientRecord {
     pub last_name: String,
     pub birth_date: String,
     pub gender: String,
+    /// Empty for none.
+    pub blood_type: String,
     pub phone: String,
     /// Empty for none.
     pub email: String,
@@ -207,7 +245,7 @@ pub struct PatientRecord {
 }
 
 const PATIENT_COLUMNS: &str = "id, identity, first_name, last_name, birth_date, gender, phone, address, medical_notes, \
-     created_at, updated_at, sync_state, email";
+     created_at, updated_at, sync_state, email, blood_type";
 
 fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
     Ok(PatientRecord {
@@ -224,6 +262,7 @@ fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
         updated_at: row.get(10)?,
         sync_state: row.get(11)?,
         email: row.get(12)?,
+        blood_type: row.get(13)?,
     })
 }
 
@@ -235,6 +274,7 @@ struct CheckedPatient {
     last_name: String,
     birth_date: String,
     gender: String,
+    blood_type: String,
     phone: String,
     email: String,
     address: String,
@@ -254,6 +294,7 @@ fn check_patient(input: &PatientInput) -> Result<CheckedPatient, Message> {
         last_name: required(&input.last_name, MAX_NAME_CHARS, "patients.errors.nameRequired")?,
         birth_date: check_date(&input.birth_date)?,
         gender,
+        blood_type: check_blood_type(&input.blood_type)?,
         phone: check_phone(&input.phone)?,
         email: check_email(&input.email)?,
         address: optional(&input.address, MAX_ADDRESS_CHARS)?,
@@ -326,12 +367,13 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
         patient.medical_notes,
         updated_at,
         patient.email,
+        patient.blood_type,
     ];
     if previous.is_some() {
         // A patient the server refused was never stored there: still new.
         tx.execute(
             "UPDATE patients SET identity = ?2, first_name = ?3, last_name = ?4, birth_date = ?5, gender = ?6,
-                phone = ?7, address = ?8, medical_notes = ?9, updated_at = ?10, email = ?11,
+                phone = ?7, address = ?8, medical_notes = ?9, updated_at = ?10, email = ?11, blood_type = ?12,
                 sync_state = CASE sync_state WHEN 'new' THEN 'new' WHEN 'rejected' THEN 'new' ELSE 'changed' END
              WHERE id = ?1",
             values,
@@ -339,8 +381,8 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
     } else {
         tx.execute(
             "INSERT INTO patients (id, identity, first_name, last_name, birth_date, gender, phone, address,
-                medical_notes, updated_at, created_at, sync_state, email)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11)",
+                medical_notes, updated_at, created_at, sync_state, email, blood_type)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11, ?12)",
             values,
         )
     }
@@ -561,6 +603,7 @@ pub struct PatientHistory {
     pub last_name: String,
     pub birth_date: String,
     pub gender: String,
+    pub blood_type: String,
     pub phone: String,
     pub email: String,
     pub address: String,
@@ -600,6 +643,7 @@ pub fn history_from_proto(response: crate::proto::GetPatientHistoryResponse) -> 
             Ok(crate::proto::Gender::Female) => "female".to_owned(),
             _ => String::new(),
         },
+        blood_type: blood_type_from_proto(patient.blood_type).to_owned(),
         phone: patient.phone,
         email: patient.email,
         address: patient.address,
@@ -641,6 +685,7 @@ mod tests {
             last_name: "Ahmadi".into(),
             birth_date: "1990-02-28".into(),
             gender: "female".into(),
+            blood_type: "oNegative".into(),
             phone: "0912 123 4567".into(),
             email: " sara@example.com ".into(),
             address: String::new(),
@@ -679,6 +724,7 @@ mod tests {
         assert_eq!(saved.first_name, "Sara");
         assert_eq!(saved.phone, "09121234567");
         assert_eq!(saved.email, "sara@example.com", "trimmed");
+        assert_eq!(saved.blood_type, "oNegative");
         assert_eq!(saved.sync_state, SYNC_NEW);
         assert_eq!(saved.id, hex::encode(patient_id(SARA)));
 
@@ -714,6 +760,9 @@ mod tests {
         let mut bad = input(SARA);
         bad.phone = "12".into();
         assert_eq!(key(&bad), "patients.errors.invalidPhone");
+        let mut bad = input(SARA);
+        bad.blood_type = "O-".into();
+        assert_eq!(key(&bad), "patients.errors.invalidBloodType");
         for email in ["sara", "sara@", "@example.com", "sara@example", "sara..a@example.com", "sara@-example.com", "sara@example.123", "sara example@example.com"] {
             let mut bad = input(SARA);
             bad.email = email.into();

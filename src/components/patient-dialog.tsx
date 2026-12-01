@@ -6,22 +6,31 @@ import { useTranslation } from "react-i18next";
 import { patientSchema, type PatientFormValues, type PatientValues } from "@/auth/schemas";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
-import { listPatients, patientHistory, savePatient, type Gender, type Patient } from "@/lib/patients";
+import {
+  BLOOD_TYPE_SYMBOLS,
+  BLOOD_TYPES,
+  listPatients,
+  patientHistory,
+  savePatient,
+  type BloodType,
+  type Gender,
+  type Patient,
+} from "@/lib/patients";
 import { DateField } from "@/components/date-field";
 import { FormField } from "@/components/form-field";
-import { SelectField } from "@/components/select-field";
+import { SelectField, type SelectFieldProps } from "@/components/select-field";
 import { TextareaField } from "@/components/textarea-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 /** Select items cannot have an empty value: this one stands for "not given". */
-const NO_GENDER = "unspecified";
+const NOT_GIVEN = "unspecified";
 
 /** The fields a lookup fills in. */
 type LookedUpFields = Pick<
   Patient,
-  "firstName" | "lastName" | "birthDate" | "gender" | "phone" | "email" | "address" | "medicalNotes"
+  "firstName" | "lastName" | "birthDate" | "gender" | "bloodType" | "phone" | "email" | "address" | "medicalNotes"
 >;
 
 const EMPTY_FIELDS: LookedUpFields = {
@@ -29,6 +38,7 @@ const EMPTY_FIELDS: LookedUpFields = {
   lastName: "",
   birthDate: "",
   gender: "",
+  bloodType: "",
   phone: "",
   email: "",
   address: "",
@@ -117,6 +127,7 @@ function PatientForm({
       lastName: patient?.lastName ?? "",
       birthDate: patient?.birthDate ?? "",
       gender: patient?.gender ?? "",
+      bloodType: patient?.bloodType ?? "",
       phone: patient?.phone ?? "",
       email: patient?.email ?? "",
       address: patient?.address ?? "",
@@ -130,6 +141,7 @@ function PatientForm({
     setValue("lastName", found.lastName, options);
     setValue("birthDate", found.birthDate, options);
     setValue("gender", found.gender, options);
+    setValue("bloodType", found.bloodType, options);
     setValue("phone", found.phone, options);
     setValue("email", found.email, options);
     setValue("address", found.address, options);
@@ -186,6 +198,7 @@ function PatientForm({
           lastName: values.lastName,
           birthDate: values.birthDate,
           gender: values.gender,
+          bloodType: values.bloodType,
           phone: values.phone,
           email: values.email,
           address: values.address,
@@ -200,9 +213,14 @@ function PatientForm({
   }
 
   const genders: { value: string; label: string }[] = [
-    { value: NO_GENDER, label: t("patients.gender.unspecified") },
+    { value: NOT_GIVEN, label: t("patients.gender.unspecified") },
     { value: "male", label: t("patients.gender.male") },
     { value: "female", label: t("patients.gender.female") },
+  ];
+  const bloodTypes: SelectFieldProps["options"] = [
+    { value: NOT_GIVEN, label: "—" },
+    // Symbols such as "A+" keep their order in right-to-left text.
+    ...BLOOD_TYPES.map((value) => ({ value, label: <bdi dir="ltr">{BLOOD_TYPE_SYMBOLS[value]}</bdi> })),
   ];
 
   return (
@@ -265,8 +283,8 @@ function PatientForm({
               placeholder={t("patients.gender.unspecified")}
               error={null}
               options={genders}
-              value={field.value || NO_GENDER}
-              onValueChange={(value) => field.onChange((value === NO_GENDER ? "" : value) as Gender)}
+              value={field.value || NOT_GIVEN}
+              onValueChange={(value) => field.onChange((value === NOT_GIVEN ? "" : value) as Gender)}
               triggerRef={field.ref}
             />
           )}
@@ -302,6 +320,22 @@ function PatientForm({
             value={field.value}
             onChange={field.onChange}
             clearable
+          />
+        )}
+      />
+      <Controller
+        control={control}
+        name="bloodType"
+        render={({ field }) => (
+          <SelectField
+            id="patient-blood-type"
+            label={t("patients.fields.bloodType")}
+            placeholder="—"
+            error={null}
+            options={bloodTypes}
+            value={field.value || NOT_GIVEN}
+            onValueChange={(value) => field.onChange((value === NOT_GIVEN ? "" : value) as BloodType)}
+            triggerRef={field.ref}
           />
         )}
       />

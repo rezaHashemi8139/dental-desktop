@@ -15,12 +15,28 @@ export type SyncState = "new" | "changed" | "synced" | "rejected";
 
 export type Gender = "" | "male" | "female";
 
+export const BLOOD_TYPES = ["aPositive", "aNegative", "bPositive", "bNegative", "abPositive", "abNegative", "oPositive", "oNegative"] as const;
+/** "" for not given. */
+export type BloodType = "" | (typeof BLOOD_TYPES)[number];
+/** How each blood type is shown, the same in every language. */
+export const BLOOD_TYPE_SYMBOLS: Record<(typeof BLOOD_TYPES)[number], string> = {
+  aPositive: "A+",
+  aNegative: "A−",
+  bPositive: "B+",
+  bNegative: "B−",
+  abPositive: "AB+",
+  abNegative: "AB−",
+  oPositive: "O+",
+  oNegative: "O−",
+};
+
 export interface PatientInput extends PersonIdentityInput {
   firstName: string;
   lastName: string;
   /** Gregorian "YYYY-MM-DD", or "". */
   birthDate: string;
   gender: Gender;
+  bloodType: BloodType;
   phone: string;
   /** Optional; "" for none. */
   email: string;
@@ -37,6 +53,7 @@ export interface Patient {
   lastName: string;
   birthDate: string;
   gender: Gender;
+  bloodType: BloodType;
   phone: string;
   email: string;
   address: string;
@@ -78,6 +95,7 @@ export interface PatientHistory {
   lastName: string;
   birthDate: string;
   gender: Gender;
+  bloodType: BloodType;
   phone: string;
   email: string;
   address: string;

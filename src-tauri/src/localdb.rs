@@ -317,6 +317,8 @@ const MIGRATIONS: &[Migration] = &[
     );
     CREATE INDEX medical_alerts_entry ON medical_alerts (entry_id, recorded_at);
     CREATE INDEX medical_alerts_patient ON medical_alerts (patient_id);"),
+    // 12: a patient's optional blood type, synced like their gender ('' for none; see patients.rs).
+    Migration::Sql("ALTER TABLE patients ADD COLUMN blood_type TEXT NOT NULL DEFAULT '';"),
 ];
 
 /// Migration 6: the users' notes per day of working hours. An early build's

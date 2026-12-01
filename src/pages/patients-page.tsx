@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, LoaderCircleIcon, SearchIcon, UserPlusIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import { listPatients, PATIENT_PAGE_SIZE, type PatientPage } from "@/lib/patients";
+import { BLOOD_TYPE_SYMBOLS, listPatients, PATIENT_PAGE_SIZE, type PatientPage } from "@/lib/patients";
 import { useSyncStatus } from "@/lib/sync";
 import { ListPagination } from "@/components/list-pagination";
 import { PatientDialog } from "@/components/patient-dialog";
@@ -115,6 +115,7 @@ export function PatientsPage() {
                     <th className="px-3 py-2 text-start font-normal">{t("patients.columns.name")}</th>
                     <th className="px-3 py-2 text-start font-normal">{t("patients.fields.identityCode")}</th>
                     <th className="px-3 py-2 text-start font-normal">{t("patients.columns.mobile")}</th>
+                    <th className="px-3 py-2 text-start font-normal">{t("patients.fields.bloodType")}</th>
                     {/* Sync state and the chevron: no heading. */}
                     <th className="w-0" />
                   </tr>
@@ -141,6 +142,13 @@ export function PatientsPage() {
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
                         {patient.phone ? <bdi dir="ltr">{patient.phone}</bdi> : <span className="text-muted-foreground">—</span>}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {patient.bloodType ? (
+                          <bdi dir="ltr">{BLOOD_TYPE_SYMBOLS[patient.bloodType]}</bdi>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5">
                         <span className="flex items-center justify-end gap-2">

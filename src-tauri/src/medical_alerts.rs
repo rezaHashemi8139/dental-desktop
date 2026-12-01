@@ -326,6 +326,7 @@ mod tests {
             last_name: "Ahmadi".into(),
             birth_date: String::new(),
             gender: "female".into(),
+            blood_type: String::new(),
             phone: String::new(),
             email: String::new(),
             address: String::new(),

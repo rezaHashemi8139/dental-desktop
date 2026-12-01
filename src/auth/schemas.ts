@@ -5,6 +5,7 @@ import { IDENTITY_CODE_PATTERN, LICENSE_NUMBER_PATTERN, PHONE_PATTERN, POSTAL_CO
 import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
 import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
+import { BLOOD_TYPES } from "@/lib/patients";
 import {
   PAYMENT_KINDS,
   PAYMENT_METHODS,
@@ -156,6 +157,7 @@ export const patientSchema = z.object({
   lastName: z.string().trim().min(1, message("patients.errors.nameRequired")),
   birthDate: optionalDate,
   gender: z.enum(["", "male", "female"]),
+  bloodType: z.enum(["", ...BLOOD_TYPES]),
   // Empty, or the same rule as the clinic's phone.
   phone: z
     .string()

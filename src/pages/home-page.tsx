@@ -1,5 +1,5 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { CloudIcon, CloudOffIcon, GiftIcon, LoaderCircleIcon, LogOutIcon, ShieldCheckIcon } from "lucide-react";
+import { BadgeCheckIcon, CloudIcon, CloudOffIcon, GiftIcon, LoaderCircleIcon, LogOutIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSession } from "@/auth/store";
 import { useLogout } from "@/auth/use-logout";
@@ -56,10 +56,9 @@ export function HomePage() {
               <span className="text-muted-foreground">{t("home.role")}:</span>
               <Badge variant="secondary">{role}</Badge>
               {session.isAdmin && (
-                <Badge variant="outline">
-                  <ShieldCheckIcon />
-                  {t("home.admin")}
-                </Badge>
+                <BadgeCheckIcon className="size-5 fill-sky-500 text-white" aria-label={t("home.admin")}>
+                  <title>{t("home.admin")}</title>
+                </BadgeCheckIcon>
               )}
             </div>
             <div className="flex items-center gap-2">

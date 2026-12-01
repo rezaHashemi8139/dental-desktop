@@ -20,6 +20,7 @@ import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import {
+  BLOOD_TYPE_SYMBOLS,
   deleteTreatment,
   getPatient,
   listLocalUsers,
@@ -300,11 +301,13 @@ function PatientDetails({
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const genderLabel = patient.gender ? t(`patients.gender.${patient.gender}`) : null;
+  const bloodTypeLabel = patient.bloodType ? BLOOD_TYPE_SYMBOLS[patient.bloodType] : null;
   // A plain date: shown as that day wherever the computer is.
   const birthDate = patient.birthDate ? formatDate(new Date(patient.birthDate), { dateStyle: "long", timeZone: "UTC" }) : null;
   const rows: { label: string; value: string | null; latin?: boolean }[] = [
     { label: t("patients.fields.birthDate"), value: birthDate },
     { label: t("patients.fields.gender"), value: genderLabel },
+    { label: t("patients.fields.bloodType"), value: bloodTypeLabel, latin: true },
     { label: t("patients.fields.phone"), value: patient.phone || null, latin: true },
     { label: t("patients.fields.email"), value: patient.email || null, latin: true },
     { label: t("patients.fields.address"), value: patient.address || null },
