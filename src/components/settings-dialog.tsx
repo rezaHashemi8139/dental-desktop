@@ -1,15 +1,17 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import { SettingsIcon, UserPlusIcon } from "lucide-react";
+import { MonitorOffIcon, SettingsIcon, UserPlusIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useTranslation } from "react-i18next";
 // Kept up to date by `pnpm build` (scripts/build.mjs), together with tauri.conf.json and Cargo.toml.
 import { version } from "../../package.json";
+import { useConnectivity } from "@/auth/connectivity";
 import { isManager, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
 import { listLocalUsers, type LocalUser } from "@/lib/patients";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
+import { DeactivateInstallationDialog } from "@/components/deactivate-installation-dialog";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { MemberBirthDateDialog } from "@/components/member-birth-date-dialog";
 import { MemberDialog } from "@/components/member-dialog";
@@ -69,6 +71,7 @@ export function SettingsDialog() {
 
         <ClinicSection />
         <UsersSection />
+        <DeviceSection />
 
         <section className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
           <h3 className="font-medium">{t("settings.about.title")}</h3>
@@ -195,6 +198,38 @@ function UsersSection() {
         }}
       />
       <MemberDialog open={open?.kind === "member"} onOpenChange={(next) => !next && setOpen(null)} onCreated={reload} />
+    </SettingsSection>
+  );
+}
+
+/**
+ * Deactivating this computer: shown to managers while the clinic is open, usable
+ * only by the clinic owner while the server answers (checked again in
+ * src-tauri/src/lib.rs). Otherwise the reason replaces the hint. Ownership is only
+ * known online.
+ */
+function DeviceSection() {
+  const { t } = useTranslation();
+  const session = useSession();
+  const serverReachable = useConnectivity().status.state === "online";
+  const [open, setOpen] = useState(false);
+  if (!session || !isManager(session) || session.locked || session.billing) return null;
+
+  const blocked = !serverReachable || !session.online
+    ? t("database.deactivate.errors.needsServer")
+    : !session.isOwner
+      ? t("database.deactivate.errors.notOwner")
+      : null;
+
+  return (
+    <SettingsSection title={t("settings.device.title")}>
+      <SettingsRow label={t("database.deactivate.title")} hint={blocked ?? t("database.deactivate.summary")}>
+        <Button variant="destructive" size="sm" disabled={blocked !== null} onClick={() => setOpen(true)}>
+          <MonitorOffIcon data-icon="inline-start" />
+          {t("database.deactivate.open")}
+        </Button>
+      </SettingsRow>
+      <DeactivateInstallationDialog open={open} onOpenChange={setOpen} username={session.username} />
     </SettingsSection>
   );
 }

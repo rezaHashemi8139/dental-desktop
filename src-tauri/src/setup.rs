@@ -1,5 +1,6 @@
 //! First start: connects this installation to the clinic it belongs to. Each
-//! installation belongs to exactly one clinic, for good.
+//! installation belongs to exactly one clinic, until the owner deactivates it
+//! (`deactivate`).
 //!
 //! Until then logging in is refused with "setup.errors.required" (`auth::login`).
 //! The login screen then lists the clinics of the account that just tried
@@ -7,16 +8,21 @@
 //! their clinic; otherwise they pick the one this computer belongs to (only its
 //! owner can) or add another one (`setup`). Then they log in as usual.
 
+use std::fs;
+use std::io;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::api::ApiError;
 use crate::auth::{server_error, Context};
 use crate::device;
+use crate::localdb::DATABASE_FILE;
 use crate::message::Message;
 use crate::person;
 use crate::proto;
-use crate::vault::Installation;
+use crate::vault::{Installation, INSTALLATION_FILE, VAULT_FILE};
 
 /// A new clinic, as typed in the clinic form (src/auth/setup.ts).
 #[derive(Deserialize)]
@@ -263,4 +269,60 @@ pub async fn setup(
         plan_name: subscription.plan_name,
         ends_at: seconds(&subscription.ends_at),
     }))
+}
+
+/// Deactivates this installation on the server with the owner's session `token`,
+/// freeing its place in the clinic's device limit and ending its sessions.
+pub async fn deactivate(ctx: &Context, token: &str) -> Result<(), Message> {
+    ctx.api.deactivate(token).await.map_err(api_error)?;
+    Ok(())
+}
+
+/// Deletes everything a deactivated installation kept here, the database closed first:
+/// its identity and vault (so nobody can log in, not even offline), then the clinic
+/// database with its journal and any unreadable copies put aside. The next start is a
+/// clinic setup. The app's own files (settings.json, downloaded languages) stay.
+pub fn forget(data_dir: &Path) -> Result<(), Message> {
+    let failed = |e: io::Error| Message::error("errors.unknown", e);
+    remove_file_if_exists(&data_dir.join(INSTALLATION_FILE)).map_err(failed)?;
+    remove_file_if_exists(&data_dir.join(VAULT_FILE)).map_err(failed)?;
+    for entry in fs::read_dir(data_dir).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        if path.is_file() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(DATABASE_FILE)) {
+            fs::remove_file(&path).map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_file_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forget_deletes_installation_data_only() {
+        let dir = std::env::temp_dir().join(format!("dental-setup-test-forget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("languages")).unwrap();
+        let deleted = [INSTALLATION_FILE, VAULT_FILE, "clinic.db", "clinic.db-wal", "clinic.db.unreadable-1"];
+        let kept = ["settings.json", "languages/en.json"];
+        for name in deleted.iter().chain(&kept) {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+
+        forget(&dir).unwrap();
+
+        assert!(deleted.iter().all(|name| !dir.join(name).exists()));
+        assert!(kept.iter().all(|name| dir.join(name).exists()));
+        // Nothing left to delete is fine too.
+        forget(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -3,8 +3,8 @@ import { isRustMessage, type RustMessage } from "@/i18n/message";
 import { login, type Session } from "./session";
 
 /**
- * First start: this computer is connected to exactly one clinic, for good (see
- * src-tauri/src/setup.rs). Until then logging in is refused with
+ * First start: this computer is connected to exactly one clinic, until its owner
+ * deactivates it (see src-tauri/src/setup.rs). Until then logging in is refused with
  * SETUP_REQUIRED; the login screen then lists the account's clinics, and the
  * person picks the one this computer belongs to or adds a new one, then is
  * logged in with the same credentials.
@@ -108,6 +108,15 @@ export interface FreeTrial {
  */
 export function setupClinic(username: string, password: string, target: SetupTarget): Promise<FreeTrial | null> {
   return invoke<FreeTrial | null>("setup_clinic", { username, password, target });
+}
+
+/**
+ * Frees this computer's place in the clinic's device limit (owner only, online),
+ * proven with the owner's account password. Rust then ends the session, and the
+ * login screen starts the clinic setup again. Throws a RustMessage on failure.
+ */
+export function deactivateInstallation(accountPassword: string): Promise<void> {
+  return invoke("deactivate_installation", { accountPassword });
 }
 
 /** The credentials of a login that must pick or add the clinic first, with the account's clinics. */

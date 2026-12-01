@@ -145,6 +145,12 @@ impl Api {
         self.call("InstallationService", "ListCities", &proto::ListCitiesRequest {}, None).await
     }
 
+    /// Deactivates the session's installation, freeing its place in the clinic's device
+    /// limit, and ends its sessions. Clinic owner only.
+    pub async fn deactivate(&self, token: &str) -> Result<proto::DeactivateResponse, ApiError> {
+        self.call("InstallationService", "Deactivate", &proto::DeactivateRequest {}, Some(token)).await
+    }
+
     pub async fn sign_up(&self, request: &proto::SignUpRequest) -> Result<proto::SignUpResponse, ApiError> {
         self.call("AuthService", "SignUp", request, None).await
     }

@@ -90,21 +90,26 @@ fn request_sync(app: &AppHandle) {
             let _ = app.emit(sync::EVENT, state.syncer.status(&state.session));
             return;
         }
-        let result = state
-            .syncer
-            .sync(&state.ctx.api, &state.session, |status| {
-                let _ = app.emit(sync::EVENT, status);
-            })
-            .await;
-        if let Err(e) = result {
-            if e.is_update_required() {
-                update_required_by_server(&app, &state);
-            }
-            if let Some(token) = e.rejected_token() {
-                end_rejected_session(&app, &state, token);
-            }
-        }
+        run_sync(&app, &state).await;
     });
+}
+
+/// Syncs the open session now, and acts on a refusal that concerns the whole app.
+async fn run_sync(app: &AppHandle, state: &AuthState) {
+    let result = state
+        .syncer
+        .sync(&state.ctx.api, &state.session, |status| {
+            let _ = app.emit(sync::EVENT, status);
+        })
+        .await;
+    if let Err(e) = result {
+        if e.is_update_required() {
+            update_required_by_server(app, state);
+        }
+        if let Some(token) = e.rejected_token() {
+            end_rejected_session(app, state, token);
+        }
+    }
 }
 
 /// The server refused a call because this version is too old.
@@ -790,6 +795,21 @@ fn unlocked_manager(session: Option<&Session>) -> Result<&Session, Message> {
     Ok(session)
 }
 
+/// The open session, if its user owns the clinic, it is online and not locked.
+fn unlocked_online_owner(session: Option<&Session>) -> Result<&Session, Message> {
+    let session = open_session(session)?;
+    if session.info.locked {
+        return Err(Message::new(LOCKED_ERROR));
+    }
+    if !session.info.is_owner {
+        return Err(Message::new("database.deactivate.errors.notOwner"));
+    }
+    if session.token().is_none() {
+        return Err(Message::new("database.deactivate.errors.needsServer"));
+    }
+    Ok(session)
+}
+
 /// The open session, whatever its state.
 fn open_session(session: Option<&Session>) -> Result<&Session, Message> {
     session.ok_or_else(|| Message::new("errors.notLoggedIn"))
@@ -1131,6 +1151,36 @@ async fn clear_database(app: AppHandle, state: State<'_, AuthState>, account_pas
     Ok(())
 }
 
+/// Deactivates this computer for the clinic (owner only, online), freeing its place in
+/// the subscription's device limit. Everything waiting to be synced is sent first;
+/// refused while any is left. Then the session ends, all clinic data on this computer
+/// is deleted (`setup::forget`), and the login screen starts the clinic setup.
+#[tauri::command]
+async fn deactivate_installation(app: AppHandle, state: State<'_, AuthState>, account_password: String) -> Result<(), Message> {
+    let account_password = Zeroizing::new(account_password);
+    let Ok(_busy) = state.busy.try_lock() else {
+        return Err(Message::new("auth.errors.busy"));
+    };
+    let token = with_account_password(&app, &state, &account_password, "deactivating", unlocked_online_owner, |session| {
+        Ok(Zeroizing::new(session.token().expect("checked by unlocked_online_owner").to_owned()))
+    })
+    .await?;
+    // An online session can outlive the connection: the server must answer right now.
+    if !state.watcher.refresh().await.is_online() {
+        return Err(Message::new("database.deactivate.errors.needsServer"));
+    }
+
+    run_sync(&app, &state).await;
+    if state.syncer.status(&state.session).pending > 0 {
+        return Err(Message::new("database.deactivate.errors.unsynced"));
+    }
+
+    setup::deactivate(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))?;
+    // Closes the database so its file can be deleted. No logout call: the server already ended the session.
+    drop(state.session.lock().unwrap().take());
+    setup::forget(&state.ctx.data_dir)
+}
+
 /// Runs after every connectivity check: tells the frontend about changes and,
 /// while the server is reachable, lets an offline session reconnect.
 fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
@@ -1331,6 +1381,7 @@ pub fn run() {
             export_database,
             restore_database,
             clear_database,
+            deactivate_installation,
             open_devtools,
             update_status,
             check_for_update,
