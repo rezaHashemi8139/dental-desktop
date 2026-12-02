@@ -243,6 +243,13 @@ impl Vault {
         Ok(())
     }
 
+    /// Replaces a user's grant with a renewed one; their key pair and database key stay.
+    pub fn set_grant(&mut self, user_id: &str, grant: &SignedOfflineGrant) {
+        if let Some(entry) = self.users.iter_mut().find(|e| e.user_id == user_id) {
+            entry.grant = b64(&grant.encode_to_vec());
+        }
+    }
+
     /// Unlocks a user's private key with their password. Fails for a wrong password.
     pub fn unlock(&self, entry: &VaultEntry, password: &str) -> Result<KeyPair> {
         let protected = unb64(&entry.private_key, "private key")?;

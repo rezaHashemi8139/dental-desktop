@@ -31,7 +31,7 @@ mod work_hours;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use auth::{BillingSession, ConnectionMode, Context, ReconnectError, Session, SessionInfo};
+use auth::{BillingSession, ConnectionMode, Context, ReconnectError, RenewError, Session, SessionInfo};
 use connectivity::{ConnectivityState, ConnectivityStatus, Watcher};
 use message::Message;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -682,7 +682,7 @@ async fn resume_login(app: AppHandle, state: State<'_, AuthState>) -> Result<Ses
         .unwrap()
         .as_ref()
         .map(BillingSession::resume_request)
-        .ok_or_else(|| Message::new("errors.notLoggedIn"))?;
+        .ok_or_else(|| Message::new("errors.notLoggedIn"))??;
     let login = auth::login(&state.ctx, &username, &password, true).await?;
     // Replaced: the old restricted session ends on the server too.
     let previous = state.billing.lock().unwrap().take();
@@ -871,25 +871,30 @@ async fn with_account_password<T>(
 
 /// Locks the open login: the lock screen shows, and clinic data stays closed
 /// (`with_session`) until `unlock_session`. The database stays open and syncing
-/// goes on. Only a full session can be locked.
+/// goes on; the kept password is wiped (`Session::lock`). Only a full session can be locked.
 #[tauri::command]
 fn lock_session(state: State<'_, AuthState>) -> Result<SessionInfo, Message> {
     let mut guard = state.session.lock().unwrap();
     let session = guard.as_mut().ok_or_else(|| Message::new("errors.notLoggedIn"))?;
-    session.info.locked = true;
+    session.lock();
     Ok(session.info.clone())
 }
 
-/// Opens a locked login again with the user's own password. Wrong ones count as
-/// for database actions: after `MAX_WRONG_PASSWORDS` in a row, it logs out.
+/// Opens a locked login again with the user's own password, which is kept again; an
+/// offline session then logs in online at once if it can. Wrong ones count as for
+/// database actions: after `MAX_WRONG_PASSWORDS` in a row, it logs out.
 #[tauri::command]
 async fn unlock_session(app: AppHandle, state: State<'_, AuthState>, password: String) -> Result<SessionInfo, Message> {
     let password = Zeroizing::new(password);
-    with_account_password(&app, &state, &password, "unlocking", open_session, |session| {
-        session.info.locked = false;
+    let info = with_account_password(&app, &state, &password, "unlocking", open_session, |session| {
+        session.unlock(&password)?;
         Ok(session.info.clone())
     })
-    .await
+    .await?;
+    if !info.online {
+        tauri::async_runtime::spawn(async move { reconnect(app).await });
+    }
+    Ok(info)
 }
 
 // --- The user's own account (profile.rs) -----------------------------------
@@ -1001,7 +1006,7 @@ async fn login_full_again(app: &AppHandle, state: &AuthState, user: &SessionInfo
         match guard.as_mut() {
             // Not after a logout in the meantime.
             Some(session) if session.info.user_id == user.user_id => {
-                auth::switch_online(&state.ctx, session, &login).map(|()| session.info.clone()).map_err(|m| m.key)
+                auth::switch_online(&state.ctx, session, &login, &request).map(|()| session.info.clone()).map_err(|m| m.key)
             }
             _ => Err("logged out meanwhile".to_owned()),
         }
@@ -1069,10 +1074,27 @@ fn check_server_error(app: &AppHandle, state: &AuthState, token: &str, error: &M
 }
 
 /// The server no longer accepts `token` (revoked: the password was reset or changed
-/// elsewhere, the account disabled or removed, ...; or expired). The login that used
-/// it ends here too, like a revoked offline session (`reconnect`), and the login screen
-/// says why. A login opened since then, with another token, is left alone.
+/// elsewhere, the account disabled or removed, ...; or expired). A full session whose
+/// grant is still valid goes on offline and logs in again with its kept password
+/// (`Session::go_offline`, `reconnect`), which ends it if the user may no longer log in.
+/// Otherwise the login that used it ends here too, like a revoked offline session, and
+/// the login screen says why. A login opened since then, with another token, is left alone.
 fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
+    let offline = state
+        .session
+        .lock()
+        .unwrap()
+        .as_mut()
+        .filter(|session| session.token() == Some(token))
+        .and_then(|session| session.go_offline().then(|| session.info.clone()));
+    if let Some(info) = offline {
+        eprintln!("The server no longer accepts the session's token: logging in again");
+        let _ = app.emit(SESSION_EVENT, info);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { reconnect(app).await });
+        return;
+    }
+
     let session = {
         let mut guard = state.session.lock().unwrap();
         if guard.as_ref().and_then(Session::token) == Some(token) { guard.take() } else { None }
@@ -1085,14 +1107,19 @@ fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
         return;
     }
     eprintln!("Session ended: the server no longer accepts its token");
-    // The token ends with the grant at the latest: then it is the same logout as `end_expired_session`.
-    let reason = if session.as_ref().is_some_and(|s| s.access_left().is_zero()) {
-        auth::ACCESS_EXPIRED_ERROR
-    } else {
-        auth::SESSION_REJECTED_ERROR
-    };
     // Closes and locks the database. No logout call: the server already ended it.
-    drop((session, billing));
+    drop(billing);
+    // The token ends with the grant at the latest: then it is the same logout as `end_expired_session`.
+    let reason = match session {
+        Some(session) if session.access_left().is_zero() => {
+            auth::close_expired(&state.ctx, session);
+            auth::ACCESS_EXPIRED_ERROR
+        }
+        session => {
+            drop(session);
+            auth::SESSION_REJECTED_ERROR
+        }
+    };
     let _ = app.emit(SESSION_ENDED_EVENT, Message::new(reason));
 }
 
@@ -1122,9 +1149,7 @@ fn end_expired_session(app: &AppHandle) -> Option<std::time::Duration> {
         guard.take()?
     };
     eprintln!("Session ended: its offline grant expired");
-    // Closes and locks the database; its keys and any kept password are wiped on drop.
-    // No logout call: the server ends the token with the grant.
-    drop(session);
+    auth::close_expired(&state.ctx, session);
     let _ = app.emit(SESSION_ENDED_EVENT, Message::new(auth::ACCESS_EXPIRED_ERROR));
     None
 }
@@ -1251,9 +1276,54 @@ fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
             if online_session {
                 // Brings in what the clinic's other installations changed.
                 request_sync(app);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { renew_access(app).await });
             } else {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move { reconnect(app).await });
+            }
+        }
+    }
+}
+
+/// Gets the online session a new grant from the server before its own ends
+/// (`Session::renew_request`), so staying online never ends it by expiry.
+async fn renew_access(app: AppHandle) {
+    let state = app.state::<AuthState>();
+    // Never during a login, a reconnect or a database action: they write the vault too.
+    let Ok(_busy) = state.busy.try_lock() else {
+        return;
+    };
+    let request = state.session.lock().unwrap().as_mut().and_then(|s| Some((s.info.clone(), s.renew_request()?)));
+    let Some((user, token)) = request else {
+        return;
+    };
+
+    // Applied only to the session the request came from, and only if it is still open.
+    let still_open = |session: &Session| session.token() == Some(token.as_str());
+    match auth::renew_access(&state.ctx, &user, &token).await {
+        Ok(renewed) => {
+            let info = state.session.lock().unwrap().as_mut().filter(|s| still_open(s)).map(|session| {
+                session.apply_renewal(&renewed);
+                session.info.clone()
+            });
+            if let Some(info) = info {
+                let _ = app.emit(SESSION_EVENT, info);
+            }
+        }
+        Err(RenewError::Later(message)) => {
+            eprintln!("Access not renewed yet: {}", message.key);
+            check_server_error(&app, &state, &token, &message);
+        }
+        Err(RenewError::Revoked(message)) => {
+            eprintln!("Session ended by the server: {}", message.key);
+            let ended = {
+                let mut guard = state.session.lock().unwrap();
+                if guard.as_ref().is_some_and(still_open) { guard.take() } else { None }
+            };
+            if let Some(session) = ended {
+                drop(session); // locks the database
+                let _ = app.emit(SESSION_ENDED_EVENT, message);
             }
         }
     }
@@ -1314,7 +1384,7 @@ async fn reconnect(app: AppHandle) {
         let mut guard = state.session.lock().unwrap();
         match guard.as_mut() {
             Some(session) if session.is_waiting_for(&request) => Some(
-                auth::switch_online(&state.ctx, session, &login).map(|()| session.info.clone()),
+                auth::switch_online(&state.ctx, session, &login, &request).map(|()| session.info.clone()),
             ),
             _ => None,
         }

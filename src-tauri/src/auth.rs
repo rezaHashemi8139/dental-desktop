@@ -7,9 +7,14 @@
 //! the signed grant must be valid and not expired, and the clock must not have
 //! been turned back.
 //! Expiry: an open session, online or offline, ends once the grant it was opened
-//! with expires (`Session::access_left`, watched by lib.rs).
+//! with expires (`Session::access_left`, watched by lib.rs), and the user's vault
+//! entry is removed with it (`close_expired`). An online session gets a new grant from
+//! the server in its last hour (`renew_access`), so it ends only once the server is gone.
 //! Reconnecting: an offline session logs in online by itself once the server is
 //! back (see `reconnect_login` and `switch_online`), without closing the session.
+//! An online session whose token the server ends (it lasts 12 hours from login) goes
+//! offline and reconnects the same way (`Session::go_offline`), with the password kept
+//! encrypted in memory (`secure::ProtectedSecret`) except while the lock screen shows.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +31,7 @@ use crate::connectivity::ConnectivityStatus;
 use crate::message::Message;
 use crate::person;
 use crate::proto;
-use crate::secure::{self, KeyPair, KEY_LEN};
+use crate::secure::{self, KeyPair, ProtectedSecret, KEY_LEN};
 use crate::vault::{DatabaseKey, Installation, Vault, VaultEntry};
 use crate::{clock, localdb, setup};
 
@@ -96,13 +101,15 @@ pub struct Session {
     /// Version of the key `db` is encrypted with (as in DatabaseKey).
     key_version: u32,
     token: Option<Zeroizing<String>>,
-    /// Offline sessions only: the password, kept in memory (wiped on drop) so the
-    /// session can log in online by itself once the server is back. Cleared once
-    /// online, and when reconnecting is given up.
-    reconnect_password: Option<Zeroizing<String>>,
+    /// The password, encrypted in memory only (never written anywhere, wiped on drop),
+    /// so the session logs in online by itself: an offline one once the server is back,
+    /// an online one once the server ends its token. Cleared when reconnecting is given up.
+    password: Option<ProtectedSecret>,
     /// No reconnecting before this time (unix seconds): set while the server checks no
     /// password for the account (`ReconnectError::TooManyAttempts`).
     reconnect_not_before: i64,
+    /// No renewing the grant before this time (unix seconds): see `renew_request`.
+    renew_not_before: i64,
     /// Wrong account passwords in a row, given for sensitive actions (`verify_password`).
     wrong_passwords: u32,
     /// Changes whenever the data in `db` is replaced as a whole (restore, clearing),
@@ -122,9 +129,9 @@ pub struct Session {
 pub struct BillingSession {
     pub info: SessionInfo,
     token: Zeroizing<String>,
-    /// Kept in memory (wiped on drop), like an offline session's, so the clinic
-    /// opens as soon as the subscription is active, without typing it again.
-    password: Zeroizing<String>,
+    /// Kept encrypted in memory only, like a full session's, so the clinic opens as
+    /// soon as the subscription is active, without typing it again.
+    password: ProtectedSecret,
 }
 
 impl BillingSession {
@@ -133,8 +140,8 @@ impl BillingSession {
     }
 
     /// The credentials to log in again with (`login`).
-    pub fn resume_request(&self) -> (String, Zeroizing<String>) {
-        (self.info.username.clone(), self.password.clone())
+    pub fn resume_request(&self) -> Result<(String, Zeroizing<String>), Message> {
+        Ok((self.info.username.clone(), self.password.reveal().map_err(internal)?))
     }
 }
 
@@ -151,6 +158,12 @@ pub const MAX_WRONG_PASSWORDS: u32 = 3;
 /// Why a session ended, or an offline login was refused: the grant has expired, so
 /// logging in needs the server again.
 pub const ACCESS_EXPIRED_ERROR: &str = "auth.errors.offlineExpired";
+
+/// An online session asks the server for a new grant once less than this is left.
+const RENEW_BEFORE: Duration = Duration::from_secs(60 * 60);
+/// Seconds between attempts to renew: one that failed, or whose grant could not last
+/// longer (the paid time ends first), is not repeated at every connectivity check.
+const RENEW_RETRY_INTERVAL: i64 = 5 * 60;
 
 fn next_data_epoch() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -179,18 +192,33 @@ impl Session {
         Duration::from_secs(left.max(0) as u64)
     }
 
+    /// The token to renew the grant with (`renew_access`), if this is an online session
+    /// whose grant ends within `RENEW_BEFORE` and nothing was tried in the last
+    /// `RENEW_RETRY_INTERVAL`. Counts as an attempt.
+    pub fn renew_request(&mut self) -> Option<Zeroizing<String>> {
+        let token = self.token.clone()?;
+        let now = clock::now_unix();
+        if self.access_left() >= RENEW_BEFORE || now < self.renew_not_before {
+            return None;
+        }
+        self.renew_not_before = now + RENEW_RETRY_INTERVAL;
+        Some(token)
+    }
+
+    /// From here on the session ends with the renewed grant, timed from the server's time.
+    pub fn apply_renewal(&mut self, renewed: &RenewedAccess) {
+        self.info.offline_until = renewed.expires_at;
+        self.clock = renewed.clock;
+    }
+
     /// What reconnecting needs, if this is an offline session that can still reconnect
     /// (and not one waiting out the server's password-guessing limit).
     pub fn reconnect_request(&self) -> Option<ReconnectRequest> {
-        if clock::now_unix() < self.reconnect_not_before {
+        if self.token.is_some() || clock::now_unix() < self.reconnect_not_before {
             return None;
         }
-        let password = self.reconnect_password.as_ref()?;
-        Some(ReconnectRequest {
-            user_id: self.info.user_id.clone(),
-            username: self.info.username.clone(),
-            password: password.clone(),
-        })
+        let password = self.password.as_ref()?.reveal().inspect_err(|e| eprintln!("Kept password unreadable: {e}")).ok()?;
+        Some(ReconnectRequest { user_id: self.info.user_id.clone(), username: self.info.username.clone(), password })
     }
 
     /// Whether this is still the offline session `request` was made from.
@@ -199,7 +227,36 @@ impl Session {
     }
 
     pub fn stop_reconnecting(&mut self) {
-        self.reconnect_password = None;
+        self.password = None;
+    }
+
+    /// The lock screen: the kept password is wiped from memory until `unlock`.
+    pub fn lock(&mut self) {
+        self.info.locked = true;
+        self.password = None;
+    }
+
+    /// Opens the lock screen with `password`, already proven the user's own
+    /// (`verify_password`), and keeps it again for logging in by itself.
+    pub fn unlock(&mut self, password: &str) -> Result<(), Message> {
+        self.password = Some(ProtectedSecret::new(password).map_err(internal)?);
+        self.info.locked = false;
+        Ok(())
+    }
+
+    /// The server no longer accepts the session's token (it lasts 12 hours from login,
+    /// or it was revoked) while its grant is still valid: the session goes on offline
+    /// and logs in again with the kept password (`reconnect_request`), which also finds
+    /// out whether the user may still log in. A locked session waits offline for the
+    /// password it gets when unlocked. Returns false, changing nothing, when there is
+    /// no password to do that with.
+    pub fn go_offline(&mut self) -> bool {
+        if self.access_left().is_zero() || (self.password.is_none() && !self.info.locked) {
+            return false;
+        }
+        self.token = None;
+        self.info.online = false;
+        true
     }
 
     /// The server checks no password for this account now: the next try waits until
@@ -539,7 +596,7 @@ fn billing_session(response: proto::LoginResponse, password: &str) -> Result<Bil
             locked: false,
         },
         token: Zeroizing::new(response.session_token),
-        password: Zeroizing::new(password.to_owned()),
+        password: ProtectedSecret::new(password).map_err(internal)?,
     })
 }
 
@@ -731,6 +788,8 @@ async fn login_online(
     response: proto::LoginResponse,
 ) -> Result<Session, Message> {
     let login = open_login_response(ctx, installation, client_key, response)?;
+    // Kept to log in again once the server ends the token (`Session::go_offline`).
+    let kept_password = ProtectedSecret::new(password).map_err(internal)?;
 
     // Open (or create) the database and move it to the next key.
     let db = open_and_rotate(&ctx.database_path(), login.current.as_deref(), &login.next)?;
@@ -744,8 +803,9 @@ async fn login_online(
         db,
         key_version: login.new_version(),
         token: Some(login.token),
-        reconnect_password: None,
+        password: Some(kept_password),
         reconnect_not_before: 0,
+        renew_not_before: 0,
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
         clock: login.clock,
@@ -889,6 +949,8 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
         return Err(err(ACCESS_EXPIRED_ERROR));
     }
 
+    // Kept to log in online once the server is back (`Session::reconnect_request`).
+    let kept_password = ProtectedSecret::new(password).map_err(internal)?;
     let database_key = vault.database_key(&entry, &pair).map_err(internal)?;
     let db = localdb::open(&ctx.database_path(), &database_key.key).map_err(|_| err("auth.errors.databaseUnavailable"))?;
     let role = localdb::record_login(&db, &grant.user_id, &grant.username, &grant.full_name, localdb::ROLE_STAFF, now)
@@ -918,8 +980,9 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
         db,
         key_version: database_key.version,
         token: None,
-        reconnect_password: Some(Zeroizing::new(password.to_owned())),
+        password: Some(kept_password),
         reconnect_not_before: 0,
+        renew_not_before: 0,
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
         clock: session_clock,
@@ -993,8 +1056,10 @@ pub async fn reconnect_login(ctx: &Context, request: &ReconnectRequest) -> Resul
 
 /// Turns the open offline session into an online one, keeping its database
 /// connection open: the database is rekeyed in place to the server's next key.
-/// Call while holding the session; it does no network work.
-pub fn switch_online(ctx: &Context, session: &mut Session, login: &OnlineLogin) -> Result<(), Message> {
+/// Call while holding the session; it does no network work. The session keeps the
+/// password `request` logged in with, for the next time its token ends.
+pub fn switch_online(ctx: &Context, session: &mut Session, login: &OnlineLogin, request: &ReconnectRequest) -> Result<(), Message> {
+    let password = ProtectedSecret::new(&request.password).map_err(internal)?;
     if session.key_version == login.current_version {
         localdb::rekey(&session.db, &login.next).map_err(internal)?;
         // Prove the new key works before the server is told.
@@ -1013,7 +1078,7 @@ pub fn switch_online(ctx: &Context, session: &mut Session, login: &OnlineLogin) 
     session.info = SessionInfo { locked, ..login.session_info(role) };
     session.key_version = login.new_version();
     session.token = Some(login.token.clone());
-    session.reconnect_password = None;
+    session.password = Some(password);
     // From here on it ends with the new grant, timed from the server's time.
     session.clock = login.clock;
     Ok(())
@@ -1035,6 +1100,53 @@ pub async fn discard_login(ctx: &Context, login: OnlineLogin) {
     let _ = ctx.api.logout(&login.token).await;
 }
 
+/// A renewed grant (`renew_access`), for `Session::apply_renewal`.
+pub struct RenewedAccess {
+    expires_at: i64,
+    clock: clock::TrustedClock,
+}
+
+/// Why renewing the grant did not work.
+pub enum RenewError {
+    /// Tried again later (server unreachable, ...); the message is the server's refusal, if any.
+    Later(Message),
+    /// The server no longer lets this user in: the session must end.
+    Revoked(Message),
+}
+
+/// Asks the server for a new grant for an online session (`Session::renew_request`) and
+/// keeps it in the user's vault entry, so offline login lasts as long. The token and the
+/// database key stay the same.
+pub async fn renew_access(ctx: &Context, user: &SessionInfo, token: &str) -> Result<RenewedAccess, RenewError> {
+    let installation = Installation::load(&ctx.data_dir)
+        .map_err(|e| RenewError::Later(internal(e)))?
+        .ok_or_else(|| RenewError::Later(err("setup.errors.required")))?;
+    let response = match ctx.api.renew_access(token).await {
+        Ok(response) => response,
+        Err(ApiError::Network(_)) => return Err(RenewError::Later(err("auth.errors.serverUnreachable"))),
+        Err(ApiError::Server { code, reason }) if access_revoked(&reason) => {
+            if let Err(e) = revoke_offline_access(ctx, &installation, &user.username, &reason) {
+                eprintln!("Could not revoke offline access: {}", e.key);
+            }
+            return Err(RenewError::Revoked(server_error(&code, &reason)));
+        }
+        Err(ApiError::Server { code, reason }) => return Err(RenewError::Later(server_error(&code, &reason))),
+    };
+
+    let signed = response.offline_grant.ok_or_else(|| RenewError::Later(internal("renewal without grant")))?;
+    let grant = verify_grant(ctx, &signed, &installation.id).map_err(RenewError::Later)?;
+    if hex::encode(&grant.user_id) != user.user_id {
+        return Err(RenewError::Later(err("auth.errors.invalidGrant")));
+    }
+    let now = clock::now_unix().max(seconds(&response.server_time));
+    let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(|e| RenewError::Later(internal(e)))?;
+    vault.set_grant(&user.user_id, &signed);
+    vault.latest_seen = vault.latest_seen.max(now);
+    vault.save().map_err(|e| RenewError::Later(internal(e)))?;
+    clock::save_registry_last_seen(now);
+    Ok(RenewedAccess { expires_at: seconds(&grant.expires_at), clock: clock::TrustedClock::new(now) })
+}
+
 /// Ends a restricted session on the server.
 pub async fn logout_billing(ctx: &Context, session: BillingSession) {
     let _ = ctx.api.logout(session.token()).await;
@@ -1046,6 +1158,41 @@ pub async fn logout(ctx: &Context, session: Session) {
         let _ = ctx.api.logout(token).await;
     }
     drop(session); // closes the database; the token and password are wiped on drop
+}
+
+/// Ends a session whose grant has expired (`Session::access_left`): closes the database
+/// and removes the user's vault entry, so the database key sealed there is gone from
+/// this computer too and the next login needs the server. An entry that a later online
+/// login wrote (with a new grant) is kept. No logout call: the server ends the token
+/// with the grant.
+pub fn close_expired(ctx: &Context, session: Session) {
+    let now = session.clock.now_unix();
+    let username = session.info.username.clone();
+    drop(session); // closes the database; its key and any kept password are wiped on drop
+    if let Err(e) = forget_expired_user(ctx, &username, now) {
+        eprintln!("Could not remove the expired offline access: {}", e.key);
+    }
+}
+
+fn forget_expired_user(ctx: &Context, username: &str, now: i64) -> Result<(), Message> {
+    let Some(installation) = Installation::load(&ctx.data_dir).map_err(internal)? else {
+        return Ok(());
+    };
+    let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
+    if !vault.find(username).is_some_and(|entry| grant_expires_at(&vault, entry) <= now) {
+        return Ok(());
+    }
+    vault.remove_username(username);
+    vault.save().map_err(internal)
+}
+
+/// When the grant a vault entry holds expires (unix seconds); 0 for an unreadable one.
+fn grant_expires_at(vault: &Vault, entry: &VaultEntry) -> i64 {
+    vault
+        .grant(entry)
+        .ok()
+        .and_then(|signed| proto::OfflineGrant::decode(signed.grant.as_slice()).ok())
+        .map_or(0, |grant| seconds(&grant.expires_at))
 }
 
 /// Full flow against a running development server:
@@ -1168,7 +1315,7 @@ mod e2e {
             };
             let payment = crate::billing::create_payment(&online, billing.token(), &input).await.unwrap();
             assert_eq!(payment.status, crate::billing::PaymentStatus::Approved);
-            let (username, password) = billing.resume_request();
+            let (username, password) = billing.resume_request().unwrap();
             let Login::Full(session) = login(&online, &username, &password, true).await.unwrap() else {
                 panic!("still billing-only after a free plan was activated");
             };
@@ -1207,7 +1354,7 @@ mod e2e {
         assert_eq!(session.info.role, localdb::ROLE_MANAGER);
         // At least the shortest offline access the server allows (an hour).
         assert!(session.access_left() > Duration::from_secs(3000));
-        assert!(session.reconnect_request().is_none(), "online sessions keep no password");
+        assert!(session.reconnect_request().is_none(), "online sessions do not reconnect");
         // "Is it really you?" works right after an online login, against the vault.
         assert_eq!(verify_password(&online, &session.info, "wrong-password").unwrap_err().key, WRONG_PASSWORD);
         verify_password(&online, &session.info, password).unwrap();
@@ -1241,10 +1388,10 @@ mod e2e {
             Err(_) => panic!("reconnect login failed"),
         };
         assert!(session.is_waiting_for(&request));
-        switch_online(&online, &mut session, &reconnected).unwrap();
+        switch_online(&online, &mut session, &reconnected, &request).unwrap();
         finish_reconnect(&online, &installation, &reconnected, &request).await.unwrap();
         assert!(session.info.online && session.token().is_some());
-        assert!(session.reconnect_request().is_none(), "password wiped once online");
+        assert!(session.reconnect_request().is_none(), "online: nothing to reconnect");
         // The same connection keeps working after the rekey.
         localdb::record_login(&session.db, &[9; 16], "someone", "Some One", localdb::ROLE_STAFF, clock::now_unix()).unwrap();
         logout(&online, session).await;
@@ -1283,8 +1430,9 @@ mod e2e {
             db: Connection::open_in_memory().unwrap(),
             key_version: 1,
             token: None,
-            reconnect_password: None,
+            password: None,
             reconnect_not_before: 0,
+            renew_not_before: 0,
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(0),
@@ -1317,8 +1465,9 @@ mod e2e {
             db: Connection::open_in_memory().unwrap(),
             key_version: 1,
             token: None,
-            reconnect_password: Some(Zeroizing::new("Doctor-passw0rd".into())),
+            password: Some(ProtectedSecret::new("Doctor-passw0rd").unwrap()),
             reconnect_not_before: 0,
+            renew_not_before: 0,
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(0),
@@ -1326,7 +1475,7 @@ mod e2e {
         assert!(session.reconnect_request().is_some());
         session.wait_before_reconnecting();
         assert!(session.reconnect_request().is_none(), "no retry at every connectivity check");
-        assert!(session.reconnect_password.is_some(), "the password is kept for later");
+        assert!(session.password.is_some(), "the password is kept for later");
         session.reconnect_not_before = clock::now_unix() - 1;
         assert!(session.reconnect_request().is_some(), "tries again once the limit has passed");
     }
@@ -1349,8 +1498,9 @@ mod e2e {
             db: Connection::open_in_memory().unwrap(),
             key_version: 1,
             token: None,
-            reconnect_password: None,
+            password: None,
             reconnect_not_before: 0,
+            renew_not_before: 0,
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(clock::now_unix()),
@@ -1359,6 +1509,130 @@ mod e2e {
         // The server's time at login was later than the system clock (turned back).
         session.clock = clock::TrustedClock::new(clock::now_unix() + 3600);
         assert_eq!(session.access_left(), Duration::ZERO);
+
+        // Closing it removes the user's vault entry: the expired grant and the database key.
+        let ctx = context("expired");
+        let installation = Installation { id: [7; 16], secret: Zeroizing::new(vec![8; 32]) };
+        installation.save(&ctx.data_dir).unwrap();
+        let save_entry = |expires_at: i64| {
+            let grant = proto::OfflineGrant {
+                expires_at: Some(prost_types::Timestamp { seconds: expires_at, nanos: 0 }),
+                ..Default::default()
+            };
+            let signed = proto::SignedOfflineGrant { grant: grant.encode_to_vec(), signature: Vec::new() };
+            let key = DatabaseKey { version: 1, key: Zeroizing::new([9; KEY_LEN]) };
+            let mut vault = Vault::load(&ctx.data_dir, &installation.id).unwrap();
+            vault.upsert_user(&[1; 16], "doctor", "doctor-password", &signed, &key).unwrap();
+            vault.save().unwrap();
+        };
+        let has_entry = || Vault::load(&ctx.data_dir, &installation.id).unwrap().find("doctor").is_some();
+
+        save_entry(session.info.offline_until);
+        close_expired(&ctx, session);
+        assert!(!has_entry(), "the expired entry is removed");
+
+        // An entry a later online login renewed is kept.
+        let now = clock::now_unix();
+        save_entry(now + 3600);
+        forget_expired_user(&ctx, "doctor", now).unwrap();
+        assert!(has_entry(), "a renewed entry is kept");
+    }
+
+    #[test]
+    fn online_session_renews_in_its_last_hour() {
+        let now = clock::now_unix();
+        let mut session = Session {
+            info: SessionInfo {
+                user_id: hex::encode([1u8; 16]),
+                username: "doctor".into(),
+                full_name: "Dr. A".into(),
+                role: localdb::ROLE_MANAGER.into(),
+                is_admin: true,
+                is_owner: false,
+                online: true,
+                offline_until: now + 2 * 3600,
+                billing: None,
+                locked: false,
+            },
+            db: Connection::open_in_memory().unwrap(),
+            key_version: 1,
+            token: Some(Zeroizing::new("token".into())),
+            password: None,
+            reconnect_not_before: 0,
+            renew_not_before: 0,
+            wrong_passwords: 0,
+            data_epoch: next_data_epoch(),
+            clock: clock::TrustedClock::new(now),
+        };
+        assert!(session.renew_request().is_none(), "more than an hour left");
+
+        session.info.offline_until = now + 30 * 60;
+        assert_eq!(session.renew_request().as_deref().map(String::as_str), Some("token"));
+        assert!(session.renew_request().is_none(), "not again at every connectivity check");
+        session.renew_not_before = now - 1;
+        assert!(session.renew_request().is_some(), "tried again after the wait");
+
+        session.apply_renewal(&RenewedAccess { expires_at: now + 48 * 3600, clock: clock::TrustedClock::new(now) });
+        assert!(session.access_left() > Duration::from_secs(47 * 3600));
+        session.renew_not_before = 0;
+        assert!(session.renew_request().is_none(), "renewed");
+
+        session.token = None;
+        session.info.offline_until = now + 60;
+        assert!(session.renew_request().is_none(), "an offline session reconnects instead");
+    }
+
+    #[test]
+    fn rejected_token_goes_offline_to_log_in_again() {
+        let now = clock::now_unix();
+        let mut session = Session {
+            info: SessionInfo {
+                user_id: hex::encode([1u8; 16]),
+                username: "doctor".into(),
+                full_name: "Dr. A".into(),
+                role: localdb::ROLE_MANAGER.into(),
+                is_admin: true,
+                is_owner: false,
+                online: true,
+                offline_until: now + 36 * 3600,
+                billing: None,
+                locked: false,
+            },
+            db: Connection::open_in_memory().unwrap(),
+            key_version: 1,
+            token: Some(Zeroizing::new("token".into())),
+            password: None,
+            reconnect_not_before: 0,
+            renew_not_before: 0,
+            wrong_passwords: 0,
+            data_epoch: next_data_epoch(),
+            clock: clock::TrustedClock::new(now),
+        };
+        assert!(!session.go_offline(), "no password to log in again with");
+        assert!(session.token().is_some());
+
+        session.password = Some(ProtectedSecret::new("Doctor-passw0rd").unwrap());
+        assert!(session.reconnect_request().is_none(), "an online session does not reconnect");
+        assert!(session.go_offline());
+        assert!(session.token().is_none() && !session.info.online);
+        let request = session.reconnect_request().expect("logs in again with the kept password");
+        assert_eq!(request.password.as_str(), "Doctor-passw0rd");
+        assert!(session.is_waiting_for(&request));
+
+        // Locked: the password is wiped, and the session waits offline for the unlock.
+        session.token = Some(Zeroizing::new("token".into()));
+        session.info.online = true;
+        session.lock();
+        assert!(session.password.is_none(), "wiped by the lock screen");
+        assert!(session.go_offline());
+        assert!(session.reconnect_request().is_none(), "no password until unlocked");
+        session.unlock("Doctor-passw0rd").unwrap();
+        assert!(!session.info.locked);
+        assert_eq!(session.reconnect_request().unwrap().password.as_str(), "Doctor-passw0rd");
+
+        session.token = Some(Zeroizing::new("token".into()));
+        session.info.offline_until = now - 1;
+        assert!(!session.go_offline(), "the grant has expired: the session ends instead");
     }
 
     #[test]

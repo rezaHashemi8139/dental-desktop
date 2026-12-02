@@ -304,6 +304,85 @@ mod dpapi {
 
 pub use dpapi::{protect, unprotect};
 
+// ---------------------------------------------------------------------------
+// Secrets kept in memory only.
+
+/// A secret (the user's password) that is never written anywhere, kept encrypted in
+/// memory with a key Windows makes for this process and this boot (CryptProtectMemory):
+/// a memory or crash dump, the page file or the hibernation file shows no plain text,
+/// and once the app closes or the computer stops (even by a power cut) it can never be
+/// decrypted again. Wiped on drop (logout, app exit).
+pub struct ProtectedSecret(Zeroizing<Vec<u8>>);
+
+/// The secret's length in front of it, inside the encrypted blocks.
+const SECRET_LEN_PREFIX: usize = 4;
+
+impl ProtectedSecret {
+    pub fn new(secret: &str) -> Result<Self> {
+        let len = SECRET_LEN_PREFIX + secret.len();
+        let mut data = Zeroizing::new(vec![0u8; len.div_ceil(memory::BLOCK_SIZE) * memory::BLOCK_SIZE]);
+        data[..SECRET_LEN_PREFIX].copy_from_slice(&(secret.len() as u32).to_le_bytes());
+        data[SECRET_LEN_PREFIX..len].copy_from_slice(secret.as_bytes());
+        memory::protect(&mut data)?;
+        Ok(Self(data))
+    }
+
+    /// The secret in plain text, for as long as the returned copy lives.
+    pub fn reveal(&self) -> Result<Zeroizing<String>> {
+        let mut data = self.0.clone();
+        memory::unprotect(&mut data)?;
+        let len = u32::from_le_bytes(data[..SECRET_LEN_PREFIX].try_into().expect("prefix length")) as usize;
+        let secret = data
+            .get(SECRET_LEN_PREFIX..SECRET_LEN_PREFIX + len)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or(CryptoError("protected secret damaged"))?;
+        Ok(Zeroizing::new(secret.to_owned()))
+    }
+}
+
+#[cfg(windows)]
+mod memory {
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectMemory, CryptUnprotectMemory, CRYPTPROTECTMEMORY_BLOCK_SIZE, CRYPTPROTECTMEMORY_SAME_PROCESS,
+    };
+
+    use super::{CryptoError, Result};
+
+    pub const BLOCK_SIZE: usize = CRYPTPROTECTMEMORY_BLOCK_SIZE as usize;
+
+    /// Encrypts `data` (a multiple of BLOCK_SIZE) in place, for this process only.
+    pub fn protect(data: &mut [u8]) -> Result<()> {
+        let ok = unsafe { CryptProtectMemory(data.as_mut_ptr().cast(), data.len() as u32, CRYPTPROTECTMEMORY_SAME_PROCESS) };
+        if ok == 0 {
+            return Err(CryptoError("memory protection failed"));
+        }
+        Ok(())
+    }
+
+    pub fn unprotect(data: &mut [u8]) -> Result<()> {
+        let ok = unsafe { CryptUnprotectMemory(data.as_mut_ptr().cast(), data.len() as u32, CRYPTPROTECTMEMORY_SAME_PROCESS) };
+        if ok == 0 {
+            return Err(CryptoError("memory unprotection failed"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod memory {
+    use super::{CryptoError, Result};
+
+    pub const BLOCK_SIZE: usize = 16;
+
+    pub fn protect(_data: &mut [u8]) -> Result<()> {
+        Err(CryptoError("memory protection is only available on Windows"))
+    }
+
+    pub fn unprotect(_data: &mut [u8]) -> Result<()> {
+        Err(CryptoError("memory protection is only available on Windows"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,5 +488,16 @@ mod tests {
         let protected = protect(b"installation secret").unwrap();
         assert_ne!(protected.as_slice(), b"installation secret");
         assert_eq!(unprotect(&protected).unwrap().as_slice(), b"installation secret");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protected_secret_round_trip() {
+        for secret in ["", "Doctor-passw0rd", "a password of exactly 28 b..", "non-ASCII \u{2713} password"] {
+            let protected = ProtectedSecret::new(secret).unwrap();
+            assert_eq!(protected.0.len() % memory::BLOCK_SIZE, 0);
+            assert!(!protected.0.windows(secret.len().max(1)).any(|w| w == secret.as_bytes()), "stored in plain text");
+            assert_eq!(protected.reveal().unwrap().as_str(), secret);
+        }
     }
 }

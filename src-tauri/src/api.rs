@@ -215,6 +215,11 @@ impl Api {
             .await
     }
 
+    /// A new offline grant for the session, before the one it has expires. Same token and keys.
+    pub async fn renew_access(&self, token: &str) -> Result<proto::RenewAccessResponse, ApiError> {
+        self.call("AuthService", "RenewAccess", &proto::RenewAccessRequest {}, Some(token)).await
+    }
+
     /// The logged-in user's own account details. A restricted session may call it too.
     pub async fn get_profile(&self, token: &str) -> Result<proto::GetProfileResponse, ApiError> {
         self.call("AuthService", "GetProfile", &proto::GetProfileRequest {}, Some(token)).await
