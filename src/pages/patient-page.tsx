@@ -8,6 +8,7 @@ import {
   LoaderCircleIcon,
   PencilIcon,
   PlusIcon,
+  ReceiptIcon,
   ShieldAlertIcon,
   StethoscopeIcon,
   Trash2Icon,
@@ -32,6 +33,7 @@ import {
 import { listMedicalAlerts, removeMedicalAlert, type AlertSeverity, type MedicalAlert } from "@/lib/medical-alerts";
 import { deletePayment, listPayments, type Payment, type PaymentKind, type PaymentList } from "@/lib/payments";
 import { useSyncStatus } from "@/lib/sync";
+import { listTreatmentFees, type TreatmentFee, type TreatmentFeeList } from "@/lib/treatment-fees";
 import { cn } from "@/lib/utils";
 import { MedicalAlertDialog } from "@/components/medical-alert-dialog";
 import { PatientDialog } from "@/components/patient-dialog";
@@ -61,8 +63,9 @@ type Open =
 /**
  * /patients/$patientId: one patient's details, their medical alerts (shared with
  * every clinic, the most serious first), their treatments in this clinic
- * with their history in every clinic from the server, and the payments received
- * from them and refunded to them (on this computer only).
+ * with their history in every clinic from the server, and their debts (treatment
+ * fees) with the payments received from them and refunded to them (on this
+ * computer only).
  */
 export function PatientPage() {
   const { t } = useTranslation();
@@ -74,6 +77,7 @@ export function PatientPage() {
   const [treatments, setTreatments] = useState<Treatment[]>([]);
   const [alerts, setAlerts] = useState<MedicalAlert[]>([]);
   const [payments, setPayments] = useState<PaymentList | null>(null);
+  const [fees, setFees] = useState<TreatmentFeeList | null>(null);
   const [users, setUsers] = useState<LocalUser[]>([]);
   const [error, setError] = useState<RustMessage | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
@@ -82,17 +86,19 @@ export function PatientPage() {
 
   const load = useCallback(async () => {
     try {
-      const [found, list, people, paid, alertList] = await Promise.all([
+      const [found, list, people, paid, alertList, owed] = await Promise.all([
         getPatient(patientId),
         listTreatments(patientId),
         listLocalUsers(),
         listPayments(patientId),
         listMedicalAlerts(patientId),
+        listTreatmentFees(patientId),
       ]);
       setPatient(found);
       setTreatments(list);
       setAlerts(alertList);
       setPayments(paid);
+      setFees(owed);
       setUsers(people);
       setError(null);
     } catch (e) {
@@ -149,6 +155,10 @@ export function PatientPage() {
     const user = id ? users.find((candidate) => candidate.id === id) : undefined;
     return user ? user.fullName || user.username : null;
   };
+  // Financial entries: whoever recorded one, or a manager, may change it.
+  const canChange = (recordedBy: string) => recordedBy === session.userId || session.role === "manager";
+  const editedTreatment = open?.kind === "treatment" ? open.treatment : undefined;
+  const editedFee = editedTreatment ? fees?.fees.find((fee) => fee.treatmentId === editedTreatment.id) : undefined;
 
   return (
     <div className="flex w-full max-w-3xl flex-col gap-4">
@@ -187,6 +197,7 @@ export function PatientPage() {
                   key={treatment.id}
                   treatment={treatment}
                   performer={userName(treatment.performedBy)}
+                  recorder={userName(treatment.recordedBy)}
                   onEdit={() => setOpen({ kind: "treatment", treatment })}
                   onDelete={() => setOpen({ kind: "delete", treatment })}
                 />
@@ -196,11 +207,22 @@ export function PatientPage() {
         </CardContent>
       </Card>
 
+      {fees && payments && (
+        <DebtsCard
+          list={fees}
+          received={payments.balance}
+          onEdit={(fee) => {
+            const treatment = treatments.find((candidate) => candidate.id === fee.treatmentId);
+            if (treatment) setOpen({ kind: "treatment", treatment });
+          }}
+        />
+      )}
+
       {payments && (
         <PaymentsCard
           list={payments}
           userName={userName}
-          canChange={(payment) => payment.recordedBy === session.userId || session.role === "manager"}
+          canChange={(payment) => canChange(payment.recordedBy)}
           onAdd={(paymentKind) => setOpen({ kind: "payment", paymentKind })}
           onEdit={(payment) => setOpen({ kind: "payment", paymentKind: payment.kind, payment })}
           onDelete={(payment) => setOpen({ kind: "deletePayment", payment })}
@@ -228,9 +250,11 @@ export function PatientPage() {
         onOpenChange={(next) => !next && close()}
         patientId={patient.id}
         patientName={name}
-        treatment={open?.kind === "treatment" ? open.treatment : undefined}
+        treatment={editedTreatment}
+        fee={editedFee}
+        canChangeFee={!editedFee || canChange(editedFee.recordedBy)}
         users={users}
-        defaultPerformer={session.userId}
+        defaultPerformer={users.some((user) => user.id === session.userId && user.isDoctor) ? session.userId : ""}
         onSaved={() => {
           close();
           void load();
@@ -376,11 +400,14 @@ function PatientDetails({
 function TreatmentRow({
   treatment,
   performer,
+  recorder,
   onEdit,
   onDelete,
 }: {
   treatment: Treatment;
   performer: string | null;
+  /** Who recorded it, if known here. */
+  recorder: string | null;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -397,6 +424,10 @@ function TreatmentRow({
         <div className="text-xs text-muted-foreground">
           {formatDate(treatment.performedAt)}
           {performer && <span> · {t("treatments.performedBy", { name: performer })}</span>}
+        </div>
+        <div className="text-xs text-muted-foreground">
+          {t("treatments.recordedBy", { name: recorder ?? t("treatments.unknown") })} ·{" "}
+          {t("treatments.computer", { name: treatment.recordedInstallationName || t("treatments.unknown") })}
         </div>
         {treatment.notes && <p className="text-xs whitespace-pre-wrap text-muted-foreground">{treatment.notes}</p>}
       </div>
@@ -641,6 +672,81 @@ function DeleteTreatmentDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** What the patient owes: each treatment's fee, and what is left after their net payments. */
+function DebtsCard({
+  list,
+  received,
+  onEdit,
+}: {
+  list: TreatmentFeeList;
+  /** Net received from the patient (payments less refunds). */
+  received: number;
+  onEdit: (fee: TreatmentFee) => void;
+}) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const formatMoney = useFormatMoney();
+  const remaining = list.total - received;
+  const totals = [
+    { label: t("debts.totals.fees"), value: list.total, className: undefined },
+    { label: t("payments.totals.balance"), value: received, className: "text-emerald-700 dark:text-emerald-400" },
+    remaining < 0
+      ? { label: t("debts.totals.credit"), value: -remaining, className: "text-emerald-700 dark:text-emerald-400" }
+      : { label: t("debts.totals.remaining"), value: remaining, className: remaining > 0 ? "text-destructive" : undefined },
+  ];
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <ReceiptIcon className="size-4 text-muted-foreground" />
+          {t("debts.title")}
+        </CardTitle>
+        <CardDescription>{t("debts.description")}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <dl className="grid grid-cols-3 divide-x rounded-lg border bg-muted/30 rtl:divide-x-reverse">
+          {totals.map((total) => (
+            <div key={total.label} className="flex min-w-0 flex-col gap-1 p-3">
+              <dt className="text-xs text-muted-foreground">{total.label}</dt>
+              <dd className={cn("truncate text-sm font-semibold tabular-nums sm:text-base", total.className)}>
+                {formatMoney(total.value)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {list.fees.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("debts.empty")}</p>
+        ) : (
+          <ul className="flex flex-col divide-y rounded-lg border">
+            {list.fees.map((fee) => (
+              <li key={fee.treatmentId} className="flex items-start gap-3 p-3 text-sm">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{fee.procedure}</span>
+                    {fee.tooth && <Badge variant="secondary">{t("treatments.toothLabel", { tooth: fee.tooth })}</Badge>}
+                  </div>
+                  <div className="text-xs text-muted-foreground">{formatDate(fee.performedAt)}</div>
+                </div>
+                <span className="font-semibold tabular-nums">{formatMoney(fee.amount)}</span>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("debts.edit")}
+                  title={t("debts.edit")}
+                  onClick={() => onEdit(fee)}
+                >
+                  <PencilIcon />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

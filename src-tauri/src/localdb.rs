@@ -319,6 +319,22 @@ const MIGRATIONS: &[Migration] = &[
     CREATE INDEX medical_alerts_patient ON medical_alerts (patient_id);"),
     // 12: a patient's optional blood type, synced like their gender ('' for none; see patients.rs).
     Migration::Sql("ALTER TABLE patients ADD COLUMN blood_type TEXT NOT NULL DEFAULT '';"),
+    // 13: what a patient owes for each treatment (treatment_fees.rs). Financial: local only.
+    Migration::Sql("CREATE TABLE treatment_fees (
+        treatment_id BLOB PRIMARY KEY,    -- treatments.id: one fee per treatment
+        amount       REAL NOT NULL,       -- stored amount (src/i18n/currency.ts), always positive
+        recorded_by  BLOB NOT NULL,       -- server user id (users.id) of who set it
+        created_at   INTEGER NOT NULL,    -- unix milliseconds
+        updated_at   INTEGER NOT NULL     -- unix milliseconds
+    );"),
+    // 14: which users are doctors, who alone can be picked as having performed a treatment: a
+    // copy of their accounts' on the server, refreshed like their birth dates (auth.rs).
+    Migration::Sql("ALTER TABLE users ADD COLUMN is_doctor INTEGER NOT NULL DEFAULT 0;"),
+    // 15: who recorded each treatment and on which computer, synced (patients.rs, sync.rs).
+    // The server keeps the first values it receives and sends them back.
+    Migration::Sql("ALTER TABLE treatments ADD COLUMN recorded_by BLOB;  -- server user id; NULL if unknown
+    ALTER TABLE treatments ADD COLUMN recorded_installation_id BLOB;      -- set by the server; NULL until pulled
+    ALTER TABLE treatments ADD COLUMN recorded_installation_name TEXT NOT NULL DEFAULT '';  -- computer name; '' if unknown"),
 ];
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -395,7 +411,7 @@ pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts"]
 /// new table cannot be added without deciding whether it is synced.
 #[allow(dead_code)] // Read by the test that checks every table is classified.
 pub const LOCAL_ONLY_TABLES: &[&str] =
-    &["users", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings"];
+    &["users", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings", "treatment_fees"];
 
 /// The schema version this app writes: how many migrations it has.
 pub fn latest_schema_version() -> i64 {
@@ -451,42 +467,62 @@ pub struct LocalUser {
     pub full_name: String,
     /// Gregorian "YYYY-MM-DD", or empty if unknown.
     pub birth_date: String,
+    /// Only doctors can be picked as having performed a treatment.
+    pub is_doctor: bool,
 }
 
 /// Adds a user created from this computer (members.rs) before they ever log in
 /// here, so they can be picked at once (e.g. for working hours). A user already
-/// here keeps their role; only their names are refreshed.
-pub fn add_user(conn: &Connection, user_id: &[u8], username: &str, full_name: &str, now: i64) -> rusqlite::Result<()> {
+/// here keeps their role; only their names and doctor flag are refreshed.
+pub fn add_user(
+    conn: &Connection,
+    user_id: &[u8],
+    username: &str,
+    full_name: &str,
+    is_doctor: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO users (id, username, full_name, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (id) DO UPDATE SET username = ?2, full_name = ?3",
-        params![user_id, username, full_name, ROLE_STAFF, now],
+        "INSERT INTO users (id, username, full_name, role, is_doctor, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET username = ?2, full_name = ?3, is_doctor = ?5",
+        params![user_id, username, full_name, ROLE_STAFF, is_doctor, now],
     )?;
     Ok(())
 }
 
-/// Everyone who has logged in here (or was added from here), by name: who can
-/// be picked as having performed a treatment, and whose names treatments show.
+/// Everyone who has logged in here (or was added from here), by name: whose
+/// names treatments show, and, among the doctors, who can be picked as having
+/// performed one.
 pub fn list_users(conn: &Connection) -> rusqlite::Result<Vec<LocalUser>> {
     let mut statement =
-        conn.prepare("SELECT id, username, full_name, birth_date FROM users ORDER BY full_name, username")?;
+        conn.prepare("SELECT id, username, full_name, birth_date, is_doctor FROM users ORDER BY full_name, username")?;
     let rows = statement.query_map([], |row| {
         Ok(LocalUser {
             id: hex::encode(row.get::<_, Vec<u8>>(0)?),
             username: row.get(1)?,
             full_name: row.get(2)?,
             birth_date: row.get(3)?,
+            is_doctor: row.get(4)?,
         })
     })?;
     rows.collect()
 }
 
-/// Copies birth dates from the server (server user id, Gregorian "YYYY-MM-DD" or
-/// "") to the users already here; others are not added.
-pub fn set_birth_dates(conn: &Connection, birth_dates: &[(Vec<u8>, String)]) -> rusqlite::Result<()> {
-    let mut statement = conn.prepare("UPDATE users SET birth_date = ?2 WHERE id = ?1")?;
-    for (user_id, birth_date) in birth_dates {
-        statement.execute(params![user_id, birth_date])?;
+/// What the server says about a member's account, kept on the local users.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemberDetails {
+    /// Server user id (16 bytes).
+    pub user_id: Vec<u8>,
+    /// Gregorian "YYYY-MM-DD", or "".
+    pub birth_date: String,
+    pub is_doctor: bool,
+}
+
+/// Copies members' details from the server to the users already here; others are not added.
+pub fn set_member_details(conn: &Connection, members: &[MemberDetails]) -> rusqlite::Result<()> {
+    let mut statement = conn.prepare("UPDATE users SET birth_date = ?2, is_doctor = ?3 WHERE id = ?1")?;
+    for member in members {
+        statement.execute(params![member.user_id, member.birth_date, member.is_doctor])?;
     }
     Ok(())
 }
@@ -524,12 +560,14 @@ mod tests {
             username: "doctor".into(),
             full_name: "Dr. A".into(),
             birth_date: String::new(),
+            is_doctor: false,
         };
         assert_eq!(users, [doctor.clone()]);
 
-        // Birth dates are copied only to users already here.
-        set_birth_dates(&conn, &[(vec![7; 16], "1985-07-31".into()), (vec![8; 16], "1990-01-01".into())]).unwrap();
-        assert_eq!(list_users(&conn).unwrap(), [LocalUser { birth_date: "1985-07-31".into(), ..doctor }]);
+        // Members' details are copied only to users already here.
+        let details = |id: u8, birth_date: &str| MemberDetails { user_id: vec![id; 16], birth_date: birth_date.into(), is_doctor: true };
+        set_member_details(&conn, &[details(7, "1985-07-31"), details(8, "1990-01-01")]).unwrap();
+        assert_eq!(list_users(&conn).unwrap(), [LocalUser { birth_date: "1985-07-31".into(), is_doctor: true, ..doctor }]);
     }
 
     /// Reconnecting an offline session (auth::switch_online) rekeys the connection it keeps open.

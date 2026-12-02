@@ -5,6 +5,11 @@ use sysinfo::{CpuRefreshKind, Networks, System};
 use crate::proto::MachineInfo;
 use crate::secure::sha256;
 
+/// This computer's name (hostname); empty if unknown.
+pub fn computer_name() -> String {
+    System::host_name().unwrap_or_default()
+}
+
 pub fn machine_info() -> MachineInfo {
     let mut system = System::new().ok();
     if let Some(system) = system.as_mut() {
@@ -14,7 +19,7 @@ pub fn machine_info() -> MachineInfo {
 
     MachineInfo {
         machine_id_hash: machine_id_hash().to_vec(),
-        hostname: System::host_name().unwrap_or_default(),
+        hostname: computer_name(),
         os_name: System::long_os_version().or_else(|_| System::name()).unwrap_or_default(),
         os_version: System::os_version().unwrap_or_default(),
         cpu_model: system

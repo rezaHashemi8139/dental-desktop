@@ -15,6 +15,8 @@ export interface MemberInput extends PersonIdentityInput {
   username: string;
   /** The server makes them change it before their first login. */
   temporaryPassword: string;
+  /** Used only for a new account; an existing one keeps its own. */
+  isDoctor: boolean;
 }
 
 export interface CreatedMember {
@@ -27,6 +29,8 @@ export interface CreatedMember {
    * password, and the temporary password typed was not used.
    */
   created: boolean;
+  /** As asked for a new account; as it already was for an existing one. */
+  isDoctor: boolean;
 }
 
 /** Creates the account (or finds the person's existing one) and lets it log in to this clinic. */
@@ -43,9 +47,18 @@ export function setMemberBirthDate(userId: string, birthDate: string): Promise<s
 }
 
 /**
- * Copies the staff's birth dates from the server to this computer (online only;
- * offline it does nothing), so one set on another computer shows on the home calendar.
+ * Marks a staff member's account as a doctor or not: only doctors can be picked
+ * as having performed a treatment. Returns the flag as stored.
  */
-export function refreshBirthDates(): Promise<void> {
-  return invoke<void>("refresh_birth_dates");
+export function setMemberDoctor(userId: string, isDoctor: boolean): Promise<boolean> {
+  return invoke<boolean>("set_member_doctor", { userId, isDoctor });
+}
+
+/**
+ * Copies the staff's birth dates and doctor flags from the server to this
+ * computer (online only; offline it does nothing), so one set on another
+ * computer shows here too.
+ */
+export function refreshMemberDetails(): Promise<void> {
+  return invoke<void>("refresh_member_details");
 }

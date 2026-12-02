@@ -86,6 +86,10 @@ export interface Treatment {
   createdAt: number;
   updatedAt: number;
   syncState: SyncState;
+  /** User id of who recorded it; null if unknown (older treatments). */
+  recordedBy: string | null;
+  /** The computer it was recorded on; "" if unknown. */
+  recordedInstallationName: string;
 }
 
 /** A patient's history in every clinic, from the server. */
@@ -144,8 +148,12 @@ export function listTreatments(patientId: string): Promise<Treatment[]> {
   return invoke<Treatment[]>("list_treatments", { patientId });
 }
 
-export function saveTreatment(treatment: TreatmentInput, id?: string): Promise<Treatment> {
-  return invoke<Treatment>("save_treatment", { id: id ?? null, treatment });
+/**
+ * Adds a treatment, or updates one (`id`), with its `fee`: a stored amount, or
+ * null for none. The fee stays on this computer (src/lib/treatment-fees.ts).
+ */
+export function saveTreatment(treatment: TreatmentInput, fee: number | null, id?: string): Promise<Treatment> {
+  return invoke<Treatment>("save_treatment", { id: id ?? null, treatment, fee });
 }
 
 export function deleteTreatment(id: string): Promise<void> {
@@ -159,9 +167,11 @@ export interface LocalUser {
   fullName: string;
   /** Gregorian "YYYY-MM-DD", or "" if unknown: a copy of their account's, for birthdays on the home calendar. */
   birthDate: string;
+  /** A copy of their account's: only doctors can be picked as having performed a treatment. */
+  isDoctor: boolean;
 }
 
-/** Everyone who has logged in on this computer: who can be picked as having performed a treatment. */
+/** Everyone who has logged in on this computer: whose names treatments show, and the doctors among them. */
 export function listLocalUsers(): Promise<LocalUser[]> {
   return invoke<LocalUser[]>("list_local_users");
 }

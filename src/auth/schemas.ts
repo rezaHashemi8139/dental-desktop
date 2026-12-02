@@ -181,6 +181,11 @@ export const treatmentSchema = z.object({
   notes: z.string().trim(),
   /** A LocalUser id, or "" if not given. */
   performedBy: z.string(),
+  /** A stored amount from <MoneyInput>; null for no fee. */
+  fee: z
+    .number()
+    .nullable()
+    .refine((v) => v === null || v > 0, message("treatments.errors.invalidFee")),
 });
 export type TreatmentValues = z.infer<typeof treatmentSchema>;
 
@@ -320,6 +325,7 @@ export const memberSchema = z.object({
   email,
   username,
   temporaryPassword: newPassword,
+  isDoctor: z.boolean(),
 });
 export type MemberValues = z.infer<typeof memberSchema>;
 

@@ -8,20 +8,24 @@ import { localIsoDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
 import { saveTreatment, type LocalUser, type Treatment } from "@/lib/patients";
+import type { TreatmentFee } from "@/lib/treatment-fees";
 import { DateField } from "@/components/date-field";
 import { FormField } from "@/components/form-field";
+import { MoneyInput } from "@/components/money-input";
 import { SelectField } from "@/components/select-field";
 import { TextareaField } from "@/components/textarea-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 
 /** Select items cannot have an empty value: this one stands for "not given". */
 const NO_PERFORMER = "none";
 
 /**
- * Adds a treatment to a patient, or edits one (`treatment`). Saved on this
- * computer first and synced by Rust. Opened from the patient page.
+ * Adds a treatment to a patient, or edits one (`treatment`), with an optional
+ * fee that goes into the patient's debts. Saved on this computer first and
+ * synced by Rust; the fee never leaves this computer. Opened from the patient page.
  */
 export function TreatmentDialog({
   open,
@@ -29,6 +33,8 @@ export function TreatmentDialog({
   patientId,
   patientName,
   treatment,
+  fee,
+  canChangeFee,
   users,
   defaultPerformer,
   onSaved,
@@ -38,9 +44,13 @@ export function TreatmentDialog({
   patientId: string;
   patientName: string;
   treatment?: Treatment;
-  /** Who can be picked as having performed it. */
+  /** The fee of `treatment`, if it has one. */
+  fee?: TreatmentFee;
+  /** Whether the user logged in may change `fee`: whoever set it, or a manager. */
+  canChangeFee: boolean;
+  /** Everyone known here: the doctors among them can be picked as having performed it. */
   users: LocalUser[];
-  /** Picked for a new treatment: the user logged in. */
+  /** Picked for a new treatment: the user logged in if a doctor, otherwise "" (none). */
   defaultPerformer: string;
   onSaved: () => void;
 }) {
@@ -53,6 +63,8 @@ export function TreatmentDialog({
             patientId={patientId}
             patientName={patientName}
             treatment={treatment}
+            fee={fee}
+            canChangeFee={canChangeFee}
             users={users}
             defaultPerformer={defaultPerformer}
             onSaved={onSaved}
@@ -68,6 +80,8 @@ function TreatmentForm({
   patientId,
   patientName,
   treatment,
+  fee,
+  canChangeFee,
   users,
   defaultPerformer,
   onSaved,
@@ -76,6 +90,8 @@ function TreatmentForm({
   patientId: string;
   patientName: string;
   treatment?: Treatment;
+  fee?: TreatmentFee;
+  canChangeFee: boolean;
   users: LocalUser[];
   defaultPerformer: string;
   onSaved: () => void;
@@ -96,6 +112,7 @@ function TreatmentForm({
       procedure: treatment?.procedure ?? "",
       notes: treatment?.notes ?? "",
       performedBy: treatment ? (treatment.performedBy ?? "") : defaultPerformer,
+      fee: fee?.amount ?? null,
     },
   });
 
@@ -112,6 +129,7 @@ function TreatmentForm({
           procedure: values.procedure,
           notes: values.notes,
         },
+        values.fee,
         treatment?.id,
       );
       onSaved();
@@ -120,13 +138,16 @@ function TreatmentForm({
     }
   }
 
-  // Everyone who logged in here, plus whoever an older treatment names.
+  // The doctors, plus whoever the treatment already names (no longer a doctor, or not known here).
+  const doctors = users.filter((user) => user.isDoctor);
   const performers = [
     { value: NO_PERFORMER, label: t("treatments.performedByNone") },
-    ...users.map((user) => ({ value: user.id, label: user.fullName || user.username })),
+    ...doctors.map((user) => ({ value: user.id, label: user.fullName || user.username })),
   ];
-  if (treatment?.performedBy && !users.some((user) => user.id === treatment.performedBy)) {
-    performers.push({ value: treatment.performedBy, label: t("treatments.performedByUnknown") });
+  const named = treatment?.performedBy;
+  if (named && !doctors.some((user) => user.id === named)) {
+    const user = users.find((candidate) => candidate.id === named);
+    performers.push({ value: named, label: user ? user.fullName || user.username : t("treatments.performedByUnknown") });
   }
 
   return (
@@ -183,6 +204,34 @@ function TreatmentForm({
             />
           )}
         />
+      </div>
+      {doctors.length === 0 && <p className="-mt-2 text-xs text-muted-foreground">{t("treatments.hints.noDoctors")}</p>}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="treatment-fee" className="mb-1">
+          {t("treatments.fields.fee")}
+        </Label>
+        <Controller
+          control={control}
+          name="fee"
+          render={({ field, fieldState }) => (
+            <MoneyInput
+              id="treatment-fee"
+              ref={field.ref}
+              disabled={!canChangeFee}
+              aria-invalid={!!fieldState.error}
+              aria-describedby="treatment-fee-note"
+              value={field.value}
+              onChange={field.onChange}
+            />
+          )}
+        />
+        <p id="treatment-fee-note" className={errors.fee ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+          {errors.fee
+            ? fieldError(errors.fee)
+            : canChangeFee
+              ? t("treatments.hints.fee")
+              : t("payments.errors.notAllowed")}
+        </p>
       </div>
       <TextareaField
         id="treatment-notes"

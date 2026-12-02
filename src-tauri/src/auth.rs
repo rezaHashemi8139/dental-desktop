@@ -28,12 +28,13 @@ use zeroize::Zeroizing;
 
 use crate::api::{Api, ApiError};
 use crate::connectivity::ConnectivityStatus;
+use crate::localdb::MemberDetails;
 use crate::message::Message;
 use crate::person;
 use crate::proto;
 use crate::secure::{self, KeyPair, ProtectedSecret, KEY_LEN};
 use crate::vault::{DatabaseKey, Installation, Vault, VaultEntry};
-use crate::{clock, localdb, login_lockout, setup};
+use crate::{clock, localdb, login_lockout, members, setup};
 
 /// Public key of the server's grant-signing key (Ed25519, base64).
 /// Set DENTAL_SIGNING_PUBLIC_KEY at build time for production.
@@ -798,8 +799,8 @@ async fn login_online(
     // Open (or create) the database and move it to the next key.
     let db = open_and_rotate(&ctx.database_path(), login.current.as_deref(), &login.next)?;
     let role = login.record(&db)?;
-    let birth_dates = finish_online_login(ctx, installation, &login, password).await?;
-    save_birth_dates(&db, &birth_dates);
+    let members = finish_online_login(ctx, installation, &login, password).await?;
+    save_member_details(&db, &members);
 
     // The server's spelling of the username is used from here on.
     Ok(Session {
@@ -816,27 +817,24 @@ async fn login_online(
     })
 }
 
-/// Members' birth dates from the server's member list: (server user id, Gregorian
-/// "YYYY-MM-DD" or ""), for `save_birth_dates`. Empty when the list was not read.
-pub type BirthDates = Vec<(Vec<u8>, String)>;
-
-/// Copies the members' birth dates to the local users (birthdays on the home calendar).
-pub fn save_birth_dates(db: &Connection, birth_dates: &BirthDates) {
-    if let Err(e) = localdb::set_birth_dates(db, birth_dates) {
+/// Copies the members' details (birth dates for the home calendar, who is a
+/// doctor) to the local users. Nothing changes for an empty list (not read).
+pub fn save_member_details(db: &Connection, members: &[MemberDetails]) {
+    if let Err(e) = localdb::set_member_details(db, members) {
         // Copied again at the next login.
-        eprintln!("Birth dates not saved locally: {e}");
+        eprintln!("Member details not saved locally: {e}");
     }
 }
 
 /// After the database moved to the next key: keeps offline login working for this
 /// user and every other user of the vault, tells the server, and syncs who may log
-/// in. Returns the members' birth dates, for the caller to save in the database.
+/// in. Returns the members' details, for the caller to save in the database.
 async fn finish_online_login(
     ctx: &Context,
     installation: &Installation,
     login: &OnlineLogin,
     password: &str,
-) -> Result<BirthDates, Message> {
+) -> Result<Vec<MemberDetails>, Message> {
     let database_key = DatabaseKey { version: login.new_version(), key: login.next.clone() };
     let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
     vault.set_database_key(&database_key).map_err(internal)?;
@@ -855,30 +853,29 @@ async fn finish_online_login(
     Ok(sync_members(ctx, installation, &login.token).await)
 }
 
-/// The members' birth dates from the server, read again (the home calendar, so a
-/// birth date set elsewhere shows without logging in again). Any member may ask.
-pub async fn member_birth_dates(ctx: &Context, token: &str) -> Result<BirthDates, String> {
+/// The members' details from the server, read again, so a birth date or doctor
+/// flag set elsewhere shows without logging in again. Any member may ask.
+pub async fn member_details(ctx: &Context, token: &str) -> Result<Vec<MemberDetails>, String> {
     let members = ctx.api.list_members(token).await.map_err(|e| e.to_string())?.members;
-    Ok(members.iter().filter_map(|m| Some((m.user.as_ref()?.id.clone(), m.birth_date.clone()))).collect())
+    Ok(members.iter().filter_map(members::details).collect())
 }
 
 /// Drops the offline access of users who are no longer members of this
 /// installation, so a user removed on the server cannot keep logging in offline.
-/// Returns the members' birth dates.
-async fn sync_members(ctx: &Context, installation: &Installation, token: &str) -> BirthDates {
+/// Returns the members' details.
+async fn sync_members(ctx: &Context, installation: &Installation, token: &str) -> Vec<MemberDetails> {
     let members = match ctx.api.list_members(token).await {
         Ok(response) => response.members,
         Err(e) => {
             eprintln!("Member list not synced: {e}");
-            return BirthDates::new();
+            return Vec::new();
         }
     };
-    let birth_dates: BirthDates =
-        members.iter().filter_map(|m| Some((m.user.as_ref()?.id.clone(), m.birth_date.clone()))).collect();
-    let ids: Vec<String> = birth_dates.iter().map(|(id, _)| hex::encode(id)).collect();
+    let details: Vec<MemberDetails> = members.iter().filter_map(members::details).collect();
+    let ids: Vec<String> = details.iter().map(|member| hex::encode(&member.user_id)).collect();
     // The caller is a member, so an empty list is a broken answer: never empty the vault for it.
     if ids.is_empty() {
-        return birth_dates;
+        return details;
     }
     let result = Vault::load(&ctx.data_dir, &installation.id).and_then(|mut vault| {
         let removed = vault.retain_members(&ids);
@@ -891,7 +888,7 @@ async fn sync_members(ctx: &Context, installation: &Installation, token: &str) -
     if let Err(e) = result {
         eprintln!("Member list not synced: {e}");
     }
-    birth_dates
+    details
 }
 
 /// Opens the database with the current key and rekeys it to `next`, or creates it.
@@ -1089,13 +1086,13 @@ pub fn switch_online(ctx: &Context, session: &mut Session, login: &OnlineLogin, 
 }
 
 /// The local half of reconnecting, after `switch_online`: vault, key confirmation,
-/// members. Returns the members' birth dates, for `save_birth_dates`.
+/// members. Returns the members' details, for `save_member_details`.
 pub async fn finish_reconnect(
     ctx: &Context,
     installation: &Installation,
     login: &OnlineLogin,
     request: &ReconnectRequest,
-) -> Result<BirthDates, Message> {
+) -> Result<Vec<MemberDetails>, Message> {
     finish_online_login(ctx, installation, login, &request.password).await
 }
 

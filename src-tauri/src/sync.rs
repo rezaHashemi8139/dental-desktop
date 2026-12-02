@@ -157,6 +157,9 @@ fn treatment_to_proto(row: &Row) -> rusqlite::Result<(proto::Treatment, i64)> {
         notes: row.get(6)?,
         updated_at: Some(timestamp(updated_at)),
         deleted_at: row.get::<_, Option<i64>>(8)?.map(timestamp),
+        // The server keeps the first one it receives; the installation is its own to set.
+        recorded_by: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
+        ..Default::default()
     };
     Ok((treatment, updated_at))
 }
@@ -200,7 +203,8 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
 
     if sent.len() < BATCH {
         let mut statement = db.prepare(&format!(
-            "SELECT id, patient_id, performed_by, performed_at, tooth, procedure, notes, updated_at, deleted_at
+            "SELECT id, patient_id, performed_by, performed_at, tooth, procedure, notes, updated_at, deleted_at,
+                recorded_by
              FROM treatments WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
         ))?;
         for row in statement.query_map([(BATCH - sent.len()) as i64], treatment_to_proto)? {
@@ -316,24 +320,29 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
             ],
         )?;
     }
+    // Who recorded each treatment and where are the server's from now on (it keeps
+    // the first values it received); empty for treatments stored before it kept them.
     for treatment in &response.treatments {
-        let performed_by = (!treatment.performed_by.is_empty()).then_some(&treatment.performed_by);
+        let present = |bytes: &Vec<u8>| (!bytes.is_empty()).then(|| bytes.clone());
         tx.execute(
             &format!(
                 "INSERT INTO treatments (id, patient_id, performed_by, performed_at, tooth, procedure, notes,
-                    updated_at, deleted_at, created_at, sync_state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'synced')
+                    updated_at, deleted_at, created_at, sync_state, recorded_by, recorded_installation_id,
+                    recorded_installation_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'synced', ?11, ?12, ?13)
                  ON CONFLICT (id) DO UPDATE SET
                     patient_id = excluded.patient_id, performed_by = excluded.performed_by,
                     performed_at = excluded.performed_at, tooth = excluded.tooth, procedure = excluded.procedure,
                     notes = excluded.notes, updated_at = excluded.updated_at, deleted_at = excluded.deleted_at,
-                    sync_state = 'synced'
+                    sync_state = 'synced', recorded_by = excluded.recorded_by,
+                    recorded_installation_id = excluded.recorded_installation_id,
+                    recorded_installation_name = excluded.recorded_installation_name
                  WHERE NOT (treatments.{WAITING} AND treatments.updated_at > excluded.updated_at)"
             ),
             params![
                 treatment.id,
                 treatment.patient_id,
-                performed_by,
+                present(&treatment.performed_by),
                 millis(&treatment.performed_at).unwrap_or(0),
                 treatment.tooth,
                 treatment.procedure,
@@ -341,6 +350,9 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
                 millis(&treatment.updated_at).unwrap_or(0),
                 millis(&treatment.deleted_at),
                 now,
+                present(&treatment.recorded_by),
+                present(&treatment.recorded_installation_id),
+                treatment.recorded_installation_name,
             ],
         )?;
     }
@@ -679,7 +691,7 @@ mod tests {
             procedure: "Filling".into(),
             notes: String::new(),
         };
-        patients::save_treatment(&db, None, &treatment, 1000).unwrap();
+        patients::save_treatment(&db, None, &treatment, &patients::TEST_RECORDER, 1000).unwrap();
         assert_eq!(counts(&db).unwrap(), (2, 0));
 
         let first = outbox(&db).unwrap();
@@ -687,6 +699,10 @@ mod tests {
         let sent = &first.request.patients[0];
         assert_eq!(sent.identity.as_ref().unwrap().number, "0012345679");
         assert_eq!(millis(&sent.updated_at), Some(1000));
+        // Who recorded the treatment goes with it; where is for the server to say.
+        let sent = &first.request.treatments[0];
+        assert_eq!(hex::encode(&sent.recorded_by), patients::TEST_RECORDER.user_id);
+        assert!(sent.recorded_installation_id.is_empty() && sent.recorded_installation_name.is_empty());
 
         // Changed while the push was on its way: stays waiting.
         patients::save_patient(&db, Some(&saved.id), &patient("Sarah"), 1500).unwrap();
@@ -713,7 +729,7 @@ mod tests {
             procedure: "Cleaning".into(),
             notes: String::new(),
         };
-        patients::save_treatment(&db, None, &treatment, 1000).unwrap();
+        patients::save_treatment(&db, None, &treatment, &patients::TEST_RECORDER, 1000).unwrap();
 
         let sent = outbox(&db).unwrap();
         let ids = [sent.request.patients[0].id.clone(), sent.request.treatments[0].id.clone()];
@@ -806,6 +822,7 @@ mod tests {
             notes: String::new(),
             updated_at: Some(timestamp(5000)),
             deleted_at: Some(timestamp(5000)),
+            ..Default::default()
         };
         let with_treatment =
             proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false };
@@ -815,6 +832,56 @@ mod tests {
         resync_all(&db).unwrap();
         assert_eq!(cursor(&db).unwrap(), 0);
         assert_eq!(counts(&db).unwrap(), (2, 0), "everything is sent again after a restore");
+    }
+
+    /// The server's recorder and computer replace the local ones; empty ones (older treatments) become unknown.
+    #[test]
+    fn pull_keeps_who_recorded_a_treatment_and_where() {
+        let db = database("recorder");
+        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let input = TreatmentInput {
+            patient_id: saved.id.clone(),
+            performed_by: None,
+            performed_at: 900,
+            tooth: String::new(),
+            procedure: "Filling".into(),
+            notes: String::new(),
+        };
+        let local = patients::save_treatment(&db, None, &input, &patients::TEST_RECORDER, 1000).unwrap();
+        let pulled = |id: Vec<u8>, recorded_by: Vec<u8>, installation: &str| proto::Treatment {
+            id,
+            patient_id: patients::patient_id("0012345679").to_vec(),
+            performed_at: Some(timestamp(900)),
+            procedure: "Filling".into(),
+            updated_at: Some(timestamp(2000)),
+            recorded_by,
+            recorded_installation_id: if installation.is_empty() { vec![] } else { vec![9; 16] },
+            recorded_installation_name: installation.into(),
+            ..Default::default()
+        };
+        let response = proto::PullResponse {
+            patients: vec![],
+            treatments: vec![
+                pulled(hex::decode(&local.id).unwrap(), vec![7; 16], "RECEPTION"),
+                pulled(vec![2; 16], vec![], ""),
+            ],
+            medical_alerts: vec![],
+            revision: 3,
+            has_more: false,
+        };
+        apply_pull(&db, &response, 5).unwrap();
+
+        let treatments = patients::list_treatments(&db, &saved.id).unwrap();
+        let shown: Vec<(Option<String>, &str)> =
+            treatments.iter().map(|t| (t.recorded_by.clone(), t.recorded_installation_name.as_str())).collect();
+        assert!(shown.contains(&(Some(hex::encode([7; 16])), "RECEPTION")));
+        assert!(shown.contains(&(None, "")));
+        let installation: Option<Vec<u8>> = db
+            .query_row("SELECT recorded_installation_id FROM treatments WHERE id = ?1", [hex::decode(&local.id).unwrap()], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(installation, Some(vec![9; 16]));
     }
 
     #[test]

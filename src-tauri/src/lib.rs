@@ -25,6 +25,7 @@ mod secure;
 mod settings;
 mod setup;
 mod sync;
+mod treatment_fees;
 mod update;
 mod vault;
 mod work_hours;
@@ -194,16 +195,26 @@ fn list_treatments(state: State<'_, AuthState>, patient_id: String) -> Result<Ve
     with_session(&state, |session| patients::list_treatments(&session.db, &patient_id))
 }
 
-/// Adds (no `id`) or updates a treatment and syncs it.
+/// Adds (no `id`, recorded by the user logged in on this computer) or updates a
+/// treatment and syncs it. Its `fee` (None: no fee) stays on this computer
+/// (treatment_fees.rs); it is checked first, so a fee that cannot be set leaves
+/// the treatment unsaved.
 #[tauri::command]
 fn save_treatment(
     app: AppHandle,
     state: State<'_, AuthState>,
     id: Option<String>,
     treatment: patients::TreatmentInput,
+    fee: Option<f64>,
 ) -> Result<patients::TreatmentRecord, Message> {
+    let computer_name = device::computer_name();
     let saved = with_session(&state, |session| {
-        patients::save_treatment(&session.db, id.as_deref(), &treatment, clock::now_millis())
+        treatment_fees::check(&session.db, &session.info, id.as_deref(), fee)?;
+        let now = clock::now_millis();
+        let recorder = patients::Recorder { user_id: &session.info.user_id, computer_name: &computer_name };
+        let saved = patients::save_treatment(&session.db, id.as_deref(), &treatment, &recorder, now)?;
+        treatment_fees::set(&session.db, &session.info, &saved.id, fee, now)?;
+        Ok(saved)
     })?;
     request_sync(&app);
     Ok(saved)
@@ -217,22 +228,23 @@ fn list_local_users(state: State<'_, AuthState>) -> Result<Vec<localdb::LocalUse
     })
 }
 
-/// Copies the members' birth dates from the server to this computer's users (the
-/// home calendar's birthdays), so one set elsewhere shows without logging in again.
-/// Online sessions only; offline, or if the server does not answer, nothing changes.
+/// Copies the members' details from the server to this computer's users (the home
+/// calendar's birthdays, who is a doctor), so one set elsewhere shows without
+/// logging in again. Online sessions only; offline, or if the server does not
+/// answer, nothing changes.
 #[tauri::command]
-async fn refresh_birth_dates(state: State<'_, AuthState>) -> Result<(), Message> {
+async fn refresh_member_details(state: State<'_, AuthState>) -> Result<(), Message> {
     let Some(token) = with_session(&state, |session| Ok(session.token().map(str::to_owned)))? else {
         return Ok(());
     };
     let token = Zeroizing::new(token);
-    match auth::member_birth_dates(&state.ctx, &token).await {
-        Ok(birth_dates) => with_session(&state, |session| {
-            auth::save_birth_dates(&session.db, &birth_dates);
+    match auth::member_details(&state.ctx, &token).await {
+        Ok(members) => with_session(&state, |session| {
+            auth::save_member_details(&session.db, &members);
             Ok(())
         }),
         Err(e) => {
-            eprintln!("Birth dates not refreshed: {e}");
+            eprintln!("Member details not refreshed: {e}");
             Ok(())
         }
     }
@@ -395,6 +407,12 @@ fn delete_payment(state: State<'_, AuthState>, id: String) -> Result<(), Message
     with_session(&state, |session| payments::delete(&session.db, &session.info, &id))
 }
 
+/// A patient's debts: the fees of their treatments, with their total.
+#[tauri::command]
+fn list_treatment_fees(state: State<'_, AuthState>, patient_id: String) -> Result<treatment_fees::FeeList, Message> {
+    with_session(&state, |session| treatment_fees::list(&session.db, &patient_id))
+}
+
 /// Adds a user to the clinic on the server (members.rs), then to this computer's
 /// users at once, so their hours can be recorded before they ever log in here.
 #[tauri::command]
@@ -414,13 +432,35 @@ async fn create_member(
     // Already on the server: if the session closed meanwhile, the next login lists them anyway.
     let stored = with_session(&state, |session| {
         let id = hex::decode(&created.id).map_err(|e| Message::error("errors.unknown", e))?;
-        localdb::add_user(&session.db, &id, &created.username, &created.full_name, clock::now_unix())
+        localdb::add_user(&session.db, &id, &created.username, &created.full_name, created.is_doctor, clock::now_unix())
             .map_err(|e| Message::error("errors.unknown", e))
     });
     if let Err(e) = stored {
         eprintln!("User created, but not added to this computer's users: {} {:?}", e.key, e.params);
     }
     Ok(created)
+}
+
+/// The token of an online session of a clinic admin, for changing a member's
+/// account; otherwise the feature's `not_admin` or `needs_server` message.
+fn admin_token(state: &AuthState, not_admin: &str, needs_server: &str) -> Result<Zeroizing<String>, Message> {
+    with_session(state, |session| {
+        if !session.info.is_admin {
+            return Err(Message::new(not_admin));
+        }
+        session.token().map(|token| Zeroizing::new(token.to_owned())).ok_or_else(|| Message::new(needs_server))
+    })
+}
+
+/// Copies a member's account, as the server just stored it, to this computer's
+/// users. If the session closed meanwhile, the next login copies it anyway.
+fn save_changed_member(state: &AuthState, member: &localdb::MemberDetails) {
+    let saved = with_session(state, |session| {
+        localdb::set_member_details(&session.db, std::slice::from_ref(member)).map_err(|e| Message::error("errors.unknown", e))
+    });
+    if let Err(e) = saved {
+        eprintln!("Member changed, but not saved on this computer: {} {:?}", e.key, e.params);
+    }
 }
 
 /// Sets a staff member's birth date on their account (members.rs), then on this
@@ -433,24 +473,30 @@ async fn set_member_birth_date(
     user_id: String,
     birth_date: String,
 ) -> Result<String, Message> {
-    let token = Zeroizing::new(with_session(&state, |session| {
-        if !session.info.is_admin {
-            return Err(Message::new("members.birthDate.errors.notAdmin"));
-        }
-        session.token().map(str::to_owned).ok_or_else(|| Message::new("members.birthDate.errors.needsServer"))
-    })?);
+    let token = admin_token(&state, "members.birthDate.errors.notAdmin", "members.birthDate.errors.needsServer")?;
     let stored = members::set_birth_date(&state.ctx, &token, &user_id, &birth_date)
         .await
         .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
-    // Already on the server: if the session closed meanwhile, the next login copies it anyway.
-    let saved = with_session(&state, |session| {
-        let id = hex::decode(&user_id).map_err(|e| Message::error("errors.unknown", e))?;
-        localdb::set_birth_dates(&session.db, &[(id, stored.clone())]).map_err(|e| Message::error("errors.unknown", e))
-    });
-    if let Err(e) = saved {
-        eprintln!("Birth date set, but not saved on this computer: {} {:?}", e.key, e.params);
-    }
-    Ok(stored)
+    save_changed_member(&state, &stored);
+    Ok(stored.birth_date)
+}
+
+/// Marks a staff member's account as a doctor or not (members.rs), then this
+/// computer's copy at once: only doctors can be picked as having performed a
+/// treatment. Clinic admins, online. Returns the flag as stored.
+#[tauri::command]
+async fn set_member_doctor(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    user_id: String,
+    is_doctor: bool,
+) -> Result<bool, Message> {
+    let token = admin_token(&state, "members.doctor.errors.notAdmin", "members.doctor.errors.needsServer")?;
+    let stored = members::set_doctor(&state.ctx, &token, &user_id, is_doctor)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
+    save_changed_member(&state, &stored);
+    Ok(stored.is_doctor)
 }
 
 #[tauri::command]
@@ -1438,9 +1484,9 @@ async fn reconnect(app: AppHandle) {
         }
         Some(Ok(info)) => {
             match auth::finish_reconnect(&state.ctx, &installation, &login, &request).await {
-                Ok(birth_dates) => {
+                Ok(members) => {
                     if let Some(session) = state.session.lock().unwrap().as_ref() {
-                        auth::save_birth_dates(&session.db, &birth_dates);
+                        auth::save_member_details(&session.db, &members);
                     }
                 }
                 Err(message) => {
@@ -1550,7 +1596,7 @@ pub fn run() {
             remove_medical_alert,
             patient_history,
             list_local_users,
-            refresh_birth_dates,
+            refresh_member_details,
             clinic_settings,
             set_work_hours_enabled,
             list_work_hours,
@@ -1566,8 +1612,10 @@ pub fn run() {
             list_payments,
             save_payment,
             delete_payment,
+            list_treatment_fees,
             create_member,
             set_member_birth_date,
+            set_member_doctor,
             languages::get_language_catalog,
             languages::list_installed_languages,
             languages::install_language,

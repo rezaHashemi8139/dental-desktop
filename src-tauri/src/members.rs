@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
 use crate::auth::{server_error, Context};
+use crate::localdb::MemberDetails;
 use crate::message::Message;
 use crate::{patients, person, proto};
 
@@ -28,6 +29,9 @@ pub struct MemberInput {
     pub email: String,
     pub username: String,
     pub temporary_password: String,
+    /// Used only when a new account is made; an existing one keeps its own.
+    #[serde(default)]
+    pub is_doctor: bool,
 }
 
 /// The user who can now log in to the clinic.
@@ -42,6 +46,8 @@ pub struct CreatedMember {
     /// themselves): it keeps its own username and password, and the temporary
     /// password typed was not used.
     pub created: bool,
+    /// The account is a doctor: as asked for a new account, as it was for an existing one.
+    pub is_doctor: bool,
 }
 
 fn api_error(error: ApiError) -> Message {
@@ -61,6 +67,7 @@ pub async fn create(ctx: &Context, token: &str, input: &MemberInput) -> Result<C
         full_name: input.full_name.trim().to_owned(),
         phone: person::latin_digits(input.phone.trim()),
         email: input.email.trim().to_owned(),
+        is_doctor: input.is_doctor,
     };
     let response = ctx.api.create_user(token, &request).await.map_err(api_error)?;
     let user = response.user.ok_or_else(|| Message::error("errors.unknown", "create user response without user"))?;
@@ -71,17 +78,42 @@ pub async fn create(ctx: &Context, token: &str, input: &MemberInput) -> Result<C
         Err(ApiError::Server { reason, .. }) if reason == ALREADY_MEMBER => {}
         Err(e) => return Err(api_error(e)),
     }
-    Ok(CreatedMember { id: hex::encode(&user.id), username: user.username, full_name: user.full_name, created: response.created })
+    Ok(CreatedMember {
+        id: hex::encode(&user.id),
+        username: user.username,
+        full_name: user.full_name,
+        created: response.created,
+        is_doctor: response.is_doctor,
+    })
+}
+
+/// A member as the server lists them, as kept on the local users; None without an account.
+pub fn details(member: &proto::Member) -> Option<MemberDetails> {
+    Some(MemberDetails {
+        user_id: member.user.as_ref()?.id.clone(),
+        birth_date: member.birth_date.clone(),
+        is_doctor: member.is_doctor,
+    })
+}
+
+fn changed_member(member: Option<proto::Member>) -> Result<MemberDetails, Message> {
+    member.as_ref().and_then(details).ok_or_else(|| Message::error("errors.unknown", "response without member"))
 }
 
 /// Sets a member's birth date on their account (`user_id`: 32 hex digits), for
-/// birthdays on the home calendar. Returns the birth date as stored: Gregorian
-/// "YYYY-MM-DD", or empty when it was removed.
-pub async fn set_birth_date(ctx: &Context, token: &str, user_id: &str, birth_date: &str) -> Result<String, Message> {
+/// birthdays on the home calendar. Returns the member as stored.
+pub async fn set_birth_date(ctx: &Context, token: &str, user_id: &str, birth_date: &str) -> Result<MemberDetails, Message> {
     let user_id = hex::decode(user_id).map_err(|e| Message::error("errors.unknown", e))?;
     let request = proto::SetMemberBirthDateRequest { user_id, birth_date: patients::check_date(birth_date)? };
     let response = ctx.api.set_member_birth_date(token, &request).await.map_err(api_error)?;
-    let member =
-        response.member.ok_or_else(|| Message::error("errors.unknown", "birth date response without member"))?;
-    Ok(member.birth_date)
+    changed_member(response.member)
+}
+
+/// Marks a member's account as a doctor or not (`user_id`: 32 hex digits): only
+/// doctors can be picked as having performed a treatment. Returns the member as stored.
+pub async fn set_doctor(ctx: &Context, token: &str, user_id: &str, is_doctor: bool) -> Result<MemberDetails, Message> {
+    let user_id = hex::decode(user_id).map_err(|e| Message::error("errors.unknown", e))?;
+    let request = proto::SetMemberDoctorRequest { user_id, is_doctor };
+    let response = ctx.api.set_member_doctor(token, &request).await.map_err(api_error)?;
+    changed_member(response.member)
 }

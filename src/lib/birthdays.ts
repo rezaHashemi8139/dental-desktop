@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { fromGregorian, localIsoDate, useCalendar, type Calendar } from "@/i18n/calendar";
 import { useSession } from "@/auth/store";
-import { refreshBirthDates } from "@/lib/members";
+import { refreshMemberDetails } from "@/lib/members";
 import { useClock } from "@/lib/network-clock";
 import { listLocalUsers } from "@/lib/patients";
 
@@ -104,7 +104,7 @@ export function useBirthdayPeople(refresh = false): BirthdayPerson[] {
     // This computer's copy at once, then again with the server's latest.
     void loadPeople();
     if (refresh) {
-      refreshBirthDates().then(
+      refreshMemberDetails().then(
         // After a read still in progress, which would miss the new dates.
         () => (loading ?? Promise.resolve()).then(loadPeople),
         (e) => console.warn("Could not refresh the birth dates:", e),

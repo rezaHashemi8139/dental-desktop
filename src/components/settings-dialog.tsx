@@ -8,6 +8,7 @@ import { useConnectivity } from "@/auth/connectivity";
 import { isManager, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
+import { setMemberDoctor } from "@/lib/members";
 import { listLocalUsers, type LocalUser } from "@/lib/patients";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
@@ -18,6 +19,7 @@ import { MemberDialog } from "@/components/member-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 
 const CREATOR_NAME = "Reza Hashemi";
@@ -35,7 +37,8 @@ function openInBrowser(event: MouseEvent<HTMLAnchorElement>) {
  * Header gear button and the dialog with every setting except the theme, which
  * stays in the header. Shown only while logged in (src/pages/root-layout.tsx).
  * The currency is a manager's choice; a manager also turns the clinic's optional
- * parts on or off here, and a clinic admin adds users and sets their birth dates.
+ * parts on or off here, and a clinic admin adds users, marks the doctors among
+ * them and sets their birth dates.
  */
 export function SettingsDialog() {
   const { t } = useTranslation();
@@ -140,8 +143,8 @@ function ClinicSection() {
 }
 
 /**
- * The users of this computer, with their birth dates, and adding a new user:
- * clinic admins only, while the clinic is open. Both need the server.
+ * The users of this computer, whether each is a doctor, their birth dates, and
+ * adding a new user: clinic admins only, while the clinic is open. All need the server.
  */
 function UsersSection() {
   const { t } = useTranslation();
@@ -149,6 +152,8 @@ function UsersSection() {
   const usable = !!session?.isAdmin && !session.locked && !session.billing;
   const [users, setUsers] = useState<LocalUser[]>([]);
   const [error, setError] = useState<RustMessage | null>(null);
+  // The user whose doctor flag is being saved.
+  const [saving, setSaving] = useState<string | null>(null);
   const [open, setOpen] = useState<{ kind: "member" } | { kind: "birthDate"; user: LocalUser } | null>(null);
 
   const reload = () => {
@@ -165,14 +170,37 @@ function UsersSection() {
   }, [usable]);
   if (!usable) return null;
 
+  async function setDoctor(user: LocalUser, isDoctor: boolean) {
+    setSaving(user.id);
+    setError(null);
+    try {
+      await setMemberDoctor(user.id, isDoctor);
+      reload();
+    } catch (e) {
+      setError(toRustMessage(e));
+    } finally {
+      setSaving(null);
+    }
+  }
+
   return (
     <SettingsSection title={t("settings.users.title")}>
       {users.map((user) => (
         <SettingsRow key={user.id} label={user.fullName || user.username}>
-          <Button variant="outline" size="sm" onClick={() => setOpen({ kind: "birthDate", user })}>
-            <CakeIcon data-icon="inline-start" />
-            {t("members.birthDate.open")}
-          </Button>
+          <div className="flex shrink-0 items-center gap-3">
+            <Label className="text-xs font-normal text-muted-foreground">
+              <Switch
+                checked={user.isDoctor}
+                disabled={saving === user.id}
+                onCheckedChange={(checked) => setDoctor(user, checked)}
+              />
+              {t("members.doctor.label")}
+            </Label>
+            <Button variant="outline" size="sm" onClick={() => setOpen({ kind: "birthDate", user })}>
+              <CakeIcon data-icon="inline-start" />
+              {t("members.birthDate.open")}
+            </Button>
+          </div>
         </SettingsRow>
       ))}
       <div className="flex flex-col gap-2 py-2">

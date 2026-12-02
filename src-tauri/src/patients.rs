@@ -471,10 +471,14 @@ pub struct TreatmentRecord {
     pub created_at: i64,
     pub updated_at: i64,
     pub sync_state: String,
+    /// Server user id (hex) of who recorded it; None if unknown (older treatments).
+    pub recorded_by: Option<String>,
+    /// The computer it was recorded on; empty if unknown.
+    pub recorded_installation_name: String,
 }
 
-const TREATMENT_COLUMNS: &str =
-    "id, patient_id, performed_by, performed_at, tooth, procedure, notes, created_at, updated_at, sync_state";
+const TREATMENT_COLUMNS: &str = "id, patient_id, performed_by, performed_at, tooth, procedure, notes, created_at, \
+     updated_at, sync_state, recorded_by, recorded_installation_name";
 
 fn treatment_from_row(row: &Row) -> rusqlite::Result<TreatmentRecord> {
     Ok(TreatmentRecord {
@@ -488,8 +492,23 @@ fn treatment_from_row(row: &Row) -> rusqlite::Result<TreatmentRecord> {
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
         sync_state: row.get(9)?,
+        recorded_by: row.get::<_, Option<Vec<u8>>>(10)?.map(hex::encode),
+        recorded_installation_name: row.get(11)?,
     })
 }
+
+/// Who records a new treatment, and on which computer: kept with it for good
+/// (Treatment.recorded_by in dental-server/proto/dental/v1/patient.proto).
+pub struct Recorder<'a> {
+    /// Server user id (hex) of the user logged in.
+    pub user_id: &'a str,
+    /// This computer's name, until the server sends back the one it stored.
+    pub computer_name: &'a str,
+}
+
+#[cfg(test)]
+pub const TEST_RECORDER: Recorder<'static> =
+    Recorder { user_id: "07070707070707070707070707070707", computer_name: "FRONT-DESK" };
 
 fn get_treatment(db: &Connection, id: &[u8]) -> Result<Option<TreatmentRecord>, Message> {
     db.query_row(
@@ -501,8 +520,15 @@ fn get_treatment(db: &Connection, id: &[u8]) -> Result<Option<TreatmentRecord>, 
     .map_err(internal)
 }
 
-/// Saves a treatment (new without `id`) and marks the change for syncing.
-pub fn save_treatment(db: &Connection, id: Option<&str>, input: &TreatmentInput, now: i64) -> Result<TreatmentRecord, Message> {
+/// Saves a treatment (new without `id`, recorded by `recorder`) and marks the
+/// change for syncing. A change keeps who recorded it, and where.
+pub fn save_treatment(
+    db: &Connection,
+    id: Option<&str>,
+    input: &TreatmentInput,
+    recorder: &Recorder,
+    now: i64,
+) -> Result<TreatmentRecord, Message> {
     let patient = parse_id(&input.patient_id, "patients.errors.notFound")?;
     if get_patient(db, &patient)?.is_none() {
         return Err(err("patients.errors.notFound"));
@@ -545,11 +571,23 @@ pub fn save_treatment(db: &Connection, id: Option<&str>, input: &TreatmentInput,
             values,
         )
     } else {
+        let recorded_by = parse_id(recorder.user_id, "errors.unknown")?;
         tx.execute(
             "INSERT INTO treatments (id, patient_id, performed_by, performed_at, tooth, procedure, notes,
-                updated_at, created_at, sync_state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 'new')",
-            values,
+                updated_at, created_at, sync_state, recorded_by, recorded_installation_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 'new', ?9, ?10)",
+            params![
+                target,
+                patient,
+                performed_by,
+                input.performed_at,
+                tooth,
+                procedure,
+                notes,
+                updated_at,
+                recorded_by,
+                recorder.computer_name
+            ],
         )
     }
     .map_err(internal)?;
@@ -816,7 +854,7 @@ mod tests {
             procedure: "Filling".into(),
             notes: String::new(),
         };
-        save_treatment(&db, None, &treatment, 2).unwrap();
+        save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();
 
         // A typo fixed before syncing: new id, treatments follow.
         let fixed = save_patient(&db, Some(&saved.id), &input(OTHER), 3).unwrap();
@@ -841,18 +879,27 @@ mod tests {
             procedure: " ".into(),
             notes: String::new(),
         };
-        assert_eq!(save_treatment(&db, None, &treatment, 2).unwrap_err().key, "treatments.errors.procedureRequired");
+        assert_eq!(save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap_err().key, "treatments.errors.procedureRequired");
         treatment.procedure = "Root canal".into();
-        let saved = save_treatment(&db, None, &treatment, 2).unwrap();
+        let saved = save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();
         assert_eq!(saved.performed_by, Some(hex::encode([7u8; 16])));
+        assert_eq!(saved.recorded_by.as_deref(), Some(TEST_RECORDER.user_id));
+        assert_eq!(saved.recorded_installation_name, "FRONT-DESK");
+
+        // A change, by someone else on another computer, keeps who recorded it and where.
+        treatment.notes = "Second visit".into();
+        let elsewhere = Recorder { user_id: "08080808080808080808080808080808", computer_name: "ROOM-2" };
+        let changed = save_treatment(&db, Some(&saved.id), &treatment, &elsewhere, 3).unwrap();
+        assert_eq!(changed.recorded_by, saved.recorded_by);
+        assert_eq!(changed.recorded_installation_name, "FRONT-DESK");
 
         db.execute("UPDATE treatments SET sync_state = 'synced'", []).unwrap();
-        delete_treatment(&db, &saved.id, 3).unwrap();
+        delete_treatment(&db, &saved.id, 4).unwrap();
         assert!(list_treatments(&db, &patient.id).unwrap().is_empty());
         let (state, deleted): (String, Option<i64>) = db
             .query_row("SELECT sync_state, deleted_at FROM treatments", [], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap();
-        assert_eq!((state.as_str(), deleted), (SYNC_CHANGED, Some(3)));
-        assert_eq!(delete_treatment(&db, &saved.id, 4).unwrap_err().key, "treatments.errors.notFound");
+        assert_eq!((state.as_str(), deleted), (SYNC_CHANGED, Some(4)));
+        assert_eq!(delete_treatment(&db, &saved.id, 5).unwrap_err().key, "treatments.errors.notFound");
     }
 }

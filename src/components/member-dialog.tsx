@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { CircleCheckIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -19,6 +19,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 
 /**
  * Adds a user to the clinic: an account on the server (only this person's own
@@ -53,10 +55,19 @@ function MemberForm({ onCreated }: { onCreated: (member: CreatedMember) => void 
   const {
     register,
     handleSubmit,
+    control,
     formState: { errors, isSubmitting },
   } = useForm<MemberValues>({
     resolver: zodResolver(memberSchema),
-    defaultValues: { fullName: "", identityCode: "", phone: "", email: "", username: "", temporaryPassword: "" },
+    defaultValues: {
+      fullName: "",
+      identityCode: "",
+      phone: "",
+      email: "",
+      username: "",
+      temporaryPassword: "",
+      isDoctor: false,
+    },
   });
 
   // `values` are already checked and trimmed by the schema.
@@ -70,6 +81,7 @@ function MemberForm({ onCreated }: { onCreated: (member: CreatedMember) => void 
         email: values.email,
         username: values.username,
         temporaryPassword: values.temporaryPassword,
+        isDoctor: values.isDoctor,
       });
       setCreated({ member, temporaryPassword: values.temporaryPassword });
       onCreated(member);
@@ -180,6 +192,19 @@ function MemberForm({ onCreated }: { onCreated: (member: CreatedMember) => void 
         autoComplete="off"
         latin
         {...register("temporaryPassword")}
+      />
+      <Controller
+        control={control}
+        name="isDoctor"
+        render={({ field }) => (
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="member-is-doctor">{t("members.doctor.label")}</Label>
+              <p className="text-xs text-muted-foreground">{t("members.doctor.hint")}</p>
+            </div>
+            <Switch id="member-is-doctor" ref={field.ref} checked={field.value} onCheckedChange={field.onChange} />
+          </div>
+        )}
       />
 
       {error && (

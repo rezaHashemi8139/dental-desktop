@@ -18,7 +18,7 @@ use crate::secure;
 const MAX_NOTES_CHARS: usize = 1000;
 const MAX_REFERENCE_CHARS: usize = 64;
 /// Far above any real payment: anything larger is surely a typo.
-const MAX_AMOUNT: f64 = 1e15;
+pub const MAX_AMOUNT: f64 = 1e15;
 
 /// A payment received from the patient, or money paid back to them.
 pub const KIND_PAYMENT: &str = "payment";
@@ -131,9 +131,10 @@ fn check_reference(reference: &str) -> Result<String, Message> {
     }
 }
 
-/// Checks that the logged-in user may change `payment`: whoever recorded it, or a manager.
-fn check_change(session: &SessionInfo, payment: &PaymentRecord) -> Result<(), Message> {
-    if payment.recorded_by != session.user_id && session.role != ROLE_MANAGER {
+/// Checks that the logged-in user may change a financial entry recorded by
+/// `recorded_by` (hex): whoever recorded it, or a manager.
+pub fn check_change(session: &SessionInfo, recorded_by: &str) -> Result<(), Message> {
+    if recorded_by != session.user_id && session.role != ROLE_MANAGER {
         return Err(err("payments.errors.notAllowed"));
     }
     Ok(())
@@ -191,7 +192,7 @@ pub fn save(
         Some(hex_id) => {
             let target = parse_id(hex_id, "payments.errors.notFound")?;
             let existing = get(&tx, &target)?.ok_or_else(|| err("payments.errors.notFound"))?;
-            check_change(session, &existing)?;
+            check_change(session, &existing.recorded_by)?;
             // A payment stays with its patient and with whoever recorded it.
             if existing.patient_id != hex::encode(patient) {
                 return Err(err("payments.errors.notFound"));
@@ -229,7 +230,7 @@ pub fn list(db: &Connection, patient_id: &str) -> Result<PaymentList, Message> {
 pub fn delete(db: &Connection, session: &SessionInfo, id: &str) -> Result<(), Message> {
     let target = parse_id(id, "payments.errors.notFound")?;
     let existing = get(db, &target)?.ok_or_else(|| err("payments.errors.notFound"))?;
-    check_change(session, &existing)?;
+    check_change(session, &existing.recorded_by)?;
     db.execute("DELETE FROM patient_payments WHERE id = ?1", [target]).map_err(internal)?;
     Ok(())
 }
