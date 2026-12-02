@@ -54,6 +54,20 @@ pub fn is_plausible(now: i64, known_times: &[i64]) -> bool {
     now + TOLERANCE.as_secs() as i64 >= latest
 }
 
+/// Milliseconds since Windows started (time asleep included). Changing the system
+/// clock does not affect it. 0 elsewhere.
+pub fn uptime_ms() -> u64 {
+    #[cfg(windows)]
+    {
+        // SAFETY: takes no arguments and cannot fail.
+        unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 /// Newest modification time of files Windows writes to all the time.
 pub fn system_activity_time() -> i64 {
     #[cfg(windows)]

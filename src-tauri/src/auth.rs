@@ -33,7 +33,7 @@ use crate::person;
 use crate::proto;
 use crate::secure::{self, KeyPair, ProtectedSecret, KEY_LEN};
 use crate::vault::{DatabaseKey, Installation, Vault, VaultEntry};
-use crate::{clock, localdb, setup};
+use crate::{clock, localdb, login_lockout, setup};
 
 /// Public key of the server's grant-signing key (Ed25519, base64).
 /// Set DENTAL_SIGNING_PUBLIC_KEY at build time for production.
@@ -563,6 +563,10 @@ pub async fn login(ctx: &Context, username: &str, password: &str, online: bool) 
         // than logged in offline (its code, resource_exhausted, would otherwise count as
         // "server unavailable" below).
         Err(ApiError::Server { code, reason }) if reason == TOO_MANY_ATTEMPTS => Err(server_error(&code, &reason)),
+        // Too many wrong passwords on this computer: locked here too, as long as there.
+        Err(ApiError::Server { reason, .. }) if reason == login_lockout::SERVER_LOCKED => {
+            Err(login_lockout::locked_by_server(ctx, &installation).await)
+        }
         Err(ApiError::Server { code, .. }) if server_unavailable(&code) => {
             login_offline(ctx, &installation, username, password).map(Login::Full)
         }

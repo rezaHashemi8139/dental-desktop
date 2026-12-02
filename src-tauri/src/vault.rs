@@ -19,6 +19,7 @@ use prost::Message as _;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::login_lockout::LoginLockout;
 use crate::proto::{SealedBox, SignedOfflineGrant};
 use crate::secure::{self, KdfParams, KeyPair, KDF_PARAMS, KEY_LEN, LEGACY_KDF_PARAMS};
 
@@ -148,6 +149,9 @@ pub struct Vault {
     /// Latest time (unix seconds) this installation has seen; see clock.rs.
     pub latest_seen: i64,
     users: Vec<VaultEntry>,
+    /// Wrong passwords at the login screen, and the lock they led to (login_lockout.rs).
+    #[serde(default)]
+    pub login_lockout: LoginLockout,
 }
 
 /// A database key with its version, as stored in the vault.
@@ -165,7 +169,13 @@ impl Vault {
                 vault.path = path;
                 Ok(vault)
             }
-            _ => Ok(Self { path, installation_id: hex::encode(installation_id), latest_seen: 0, users: Vec::new() }),
+            _ => Ok(Self {
+                path,
+                installation_id: hex::encode(installation_id),
+                latest_seen: 0,
+                users: Vec::new(),
+                login_lockout: LoginLockout::default(),
+            }),
         }
     }
 

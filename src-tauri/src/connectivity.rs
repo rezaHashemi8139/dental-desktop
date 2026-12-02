@@ -13,7 +13,7 @@
 //! flooded with requests.
 
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -32,6 +32,8 @@ const RETRY_INTERVALS: &[Duration] = &[
 ];
 /// After a network change, wait this long for the network to settle (changes come in bursts).
 const NETWORK_CHANGE_DEBOUNCE: Duration = Duration::from_millis(1500);
+/// The server's time is used for this long after its health check answered (`server_now`).
+const SERVER_TIME_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 
 /// The event the frontend listens to; its payload is a `ConnectivityStatus`.
 pub const EVENT: &str = "connectivity";
@@ -84,6 +86,8 @@ struct Shared {
     /// The minimum app version the server's last answered health check asked for
     /// ("" = none); None until the server has answered once (update.rs).
     minimum_app_version: Option<String>,
+    /// The server's time (unix seconds) from its last answered health check, and when it came.
+    server_time: Option<(i64, Instant)>,
     /// Raised by every finished check, so a waiting caller can tell a fresh result.
     generation: u64,
     /// Set to ask the watcher thread for a check now (network change).
@@ -109,6 +113,7 @@ impl Watcher {
             shared: Mutex::new(Shared {
                 status: ConnectivityStatus { state: ConnectivityState::Checking, network: NetworkLevel::Unknown, checked_at: 0 },
                 minimum_app_version: None,
+                server_time: None,
                 generation: 0,
                 wake: false,
             }),
@@ -134,11 +139,14 @@ impl Watcher {
                 return shared.status;
             }
         }
-        let (status, minimum_app_version) = probe(&self.api).await;
+        let (status, answer) = probe(&self.api).await;
         let changed = {
             let mut shared = self.shared.lock().unwrap();
-            if minimum_app_version.is_some() {
-                shared.minimum_app_version = minimum_app_version;
+            if let Some(answer) = answer {
+                shared.minimum_app_version = Some(answer.minimum_app_version);
+                if answer.server_time > 0 {
+                    shared.server_time = Some((answer.server_time, Instant::now()));
+                }
             }
             let changed = shared.status.state != status.state;
             if changed {
@@ -158,6 +166,15 @@ impl Watcher {
     /// none), or None if the server has not answered yet.
     pub fn minimum_app_version(&self) -> Option<String> {
         self.shared.lock().unwrap().minimum_app_version.clone()
+    }
+
+    /// The server's time now (unix seconds), if its health check answered within
+    /// `SERVER_TIME_MAX_AGE`: its answer plus the time since, measured without the
+    /// system clock, so changing that clock does not change it.
+    pub fn server_now(&self) -> Option<i64> {
+        let (time, at) = self.shared.lock().unwrap().server_time?;
+        let age = at.elapsed();
+        (age <= SERVER_TIME_MAX_AGE).then(|| time + age.as_secs() as i64)
     }
 
     /// Asks the watcher thread to check soon (after the debounce delay).
@@ -211,12 +228,21 @@ impl Watcher {
     }
 }
 
-/// One check: the network hint, then the server's health check. Also returns the
-/// minimum app version the server asks for, if it answered.
-async fn probe(api: &Api) -> (ConnectivityStatus, Option<String>) {
+/// What the server's health check answered, besides whether it is ready.
+struct ServerAnswer {
+    minimum_app_version: String,
+    /// Unix seconds; 0 if not sent.
+    server_time: i64,
+}
+
+/// One check: the network hint, then the server's health check, with its answer if any.
+async fn probe(api: &Api) -> (ConnectivityStatus, Option<ServerAnswer>) {
     let network = network_level();
     let health = api.health().await;
-    let minimum_app_version = health.as_ref().ok().map(|h| h.minimum_app_version.clone());
+    let answer = health.as_ref().ok().map(|h| ServerAnswer {
+        minimum_app_version: h.minimum_app_version.clone(),
+        server_time: h.server_time.as_ref().map_or(0, |t| t.seconds),
+    });
     let state = match health {
         Ok(health) if health.database_ok => ConnectivityState::Online,
         Ok(_) => ConnectivityState::ServerUnavailable,
@@ -227,7 +253,7 @@ async fn probe(api: &Api) -> (ConnectivityStatus, Option<String>) {
         }
         Err(_) => ConnectivityState::ServerUnavailable,
     };
-    (ConnectivityStatus { state, network, checked_at: clock::now_unix() }, minimum_app_version)
+    (ConnectivityStatus { state, network, checked_at: clock::now_unix() }, answer)
 }
 
 #[cfg(windows)]

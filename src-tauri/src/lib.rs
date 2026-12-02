@@ -10,6 +10,7 @@ mod device;
 mod languages;
 mod localdb;
 mod lockdown;
+mod login_lockout;
 mod medical_alerts;
 mod members;
 mod message;
@@ -69,6 +70,8 @@ struct AuthState {
 
 /// The error for a call refused while the session is locked (`lock_session`).
 const LOCKED_ERROR: &str = "auth.errors.locked";
+/// A wrong password at the lock screen, with the tries left before the app locks as `{{left}}`.
+const UNLOCK_WRONG_PASSWORD: &str = "account.lock.wrongPassword";
 
 /// Runs `work` on the open session. For commands that read or change clinic data:
 /// refused while the session is locked.
@@ -628,12 +631,15 @@ async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, pa
     if state.updates.is_required() {
         return Err(Message::new(update::REQUIRED_ERROR));
     }
+    // Too many wrong passwords in a row lock the login screen, timed by the server's clock when known.
+    login_lockout::check(&state.ctx, state.watcher.server_now())?;
     // A new login replaces the previous one.
     end_sessions(&state).await;
 
     // The watcher decides online or offline; a stale "not online" is checked again first.
     let online = state.watcher.status().is_online() || state.watcher.refresh().await.is_online();
-    let login = auth::login(&state.ctx, &username, &password, online).await.inspect_err(|e| {
+    let login = auth::login(&state.ctx, &username, &password, online).await;
+    let login = login_lockout::record(&state.ctx, state.watcher.server_now(), login).inspect_err(|e| {
         if e.key == update::REQUIRED_ERROR {
             update_required_by_server(&app, &state);
         }
@@ -881,16 +887,29 @@ fn lock_session(state: State<'_, AuthState>) -> Result<SessionInfo, Message> {
 }
 
 /// Opens a locked login again with the user's own password, which is kept again; an
-/// offline session then logs in online at once if it can. Wrong ones count as for
-/// database actions: after `MAX_WRONG_PASSWORDS` in a row, it logs out.
+/// offline session then logs in online at once if it can. Wrong ones count toward the
+/// same lock as at the login screen (login_lockout.rs), which refuses unlocking while it lasts.
 #[tauri::command]
 async fn unlock_session(app: AppHandle, state: State<'_, AuthState>, password: String) -> Result<SessionInfo, Message> {
     let password = Zeroizing::new(password);
-    let info = with_account_password(&app, &state, &password, "unlocking", open_session, |session| {
+    login_lockout::check(&state.ctx, state.watcher.server_now())?;
+    let user = open_session(state.session.lock().unwrap().as_ref())?.info.clone();
+    // Slow (Argon2id): the session stays free meanwhile.
+    let checked = auth::verify_password(&state.ctx, &user, &password);
+    login_lockout::record(&state.ctx, state.watcher.server_now(), checked).map_err(|e| {
+        if e.key == auth::WRONG_PASSWORD { Message { key: UNLOCK_WRONG_PASSWORD.into(), ..e } } else { e }
+    })?;
+    let info = {
+        let mut guard = state.session.lock().unwrap();
+        // Not after a logout or another login in the meantime.
+        let session = guard
+            .as_mut()
+            .filter(|session| session.info.user_id == user.user_id)
+            .ok_or_else(|| Message::new("errors.notLoggedIn"))?;
         session.unlock(&password)?;
-        Ok(session.info.clone())
-    })
-    .await?;
+        session.right_password();
+        session.info.clone()
+    };
     if !info.online {
         tauri::async_runtime::spawn(async move { reconnect(app).await });
     }

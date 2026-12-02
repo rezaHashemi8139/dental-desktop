@@ -151,6 +151,15 @@ impl Api {
         self.call("InstallationService", "Deactivate", &proto::DeactivateRequest {}, Some(token)).await
     }
 
+    /// Until when the server refuses logins on an installation after too many wrong
+    /// passwords (login_lockout.rs). No session: proven with the installation secret.
+    pub async fn get_login_lockout(
+        &self,
+        request: &proto::GetLoginLockoutRequest,
+    ) -> Result<proto::GetLoginLockoutResponse, ApiError> {
+        self.call("InstallationService", "GetLoginLockout", request, None).await
+    }
+
     pub async fn sign_up(&self, request: &proto::SignUpRequest) -> Result<proto::SignUpResponse, ApiError> {
         self.call("AuthService", "SignUp", request, None).await
     }

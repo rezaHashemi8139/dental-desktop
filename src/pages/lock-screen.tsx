@@ -23,8 +23,8 @@ import { AUTH_CARD } from "./auth-layout";
  * Shown in place of the sidebar and the page while the session is locked (user
  * menu → Lock): the user's name is shown, only the password is asked for, and
  * another user can log in instead (which logs this one out). Rust keeps clinic
- * data closed until it is unlocked, and logs out after too many wrong passwords
- * (the app layout then goes to the login screen, which says why).
+ * data closed until it is unlocked, and refuses unlocking for a while after too
+ * many wrong passwords (src-tauri/src/login_lockout.rs), as at the login screen.
  */
 export function LockScreen({ session }: { session: Session }) {
   const { t } = useTranslation();

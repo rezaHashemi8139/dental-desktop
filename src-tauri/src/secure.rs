@@ -157,12 +157,13 @@ pub struct KdfParams {
     pub threads: u32,
 }
 
-/// Used for everything encrypted from now on (RFC 9106's 64 MiB option). Logging
-/// in happens rarely on a desktop, so this is well above the OWASP minimum
-/// (19 MiB, 2 passes): each password guess against a stolen vault costs about 5x
-/// more time and over 3x more memory. Measured: ~80 ms per login on a recent PC
-/// (legacy: ~15 ms); expect a few hundred ms on an old one.
-pub const KDF_PARAMS: KdfParams = KdfParams { memory_kib: 64 * 1024, time: 3, threads: 1 };
+/// Used for everything encrypted from now on. Logging in happens rarely on a
+/// desktop, so this is far above the OWASP minimum (19 MiB, 2 passes): each password
+/// guess against a stolen vault costs about 10x more time and over 6x more memory.
+/// Entries made with older settings move to these at their next login
+/// (`vault::Vault::upgrade_password_settings`). Measured: ~200 ms per login on a recent
+/// PC; expect up to a second on an old one.
+pub const KDF_PARAMS: KdfParams = KdfParams { memory_kib: 128 * 1024, time: 3, threads: 1 };
 
 /// What vault entries written before the settings were stored used.
 pub const LEGACY_KDF_PARAMS: KdfParams = KdfParams { memory_kib: 19 * 1024, time: 2, threads: 1 };
