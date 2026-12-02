@@ -171,7 +171,7 @@ mod tests {
     fn treatment(db: &Connection, patient_id: &str, procedure: &str, performed_at: i64) -> String {
         let input = TreatmentInput {
             patient_id: patient_id.into(),
-            performed_by: None,
+            performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at,
             tooth: "36".into(),
             procedure: procedure.into(),

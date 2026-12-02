@@ -4,6 +4,8 @@
 //! The local database is always the one the app works on, online or offline.
 //! Every synced record carries a `sync_state` (localdb.rs): a change marks it
 //! "new" or "changed", and here, whenever there is an online session:
+//! 0. Users a clinic admin added offline (member_queue.rs) go to the server first,
+//!    when the session is a clinic admin's.
 //! 1. Push: changed records go to the server in batches; each one the server took
 //!    becomes "synced" (unless it changed again meanwhile), each one it refused
 //!    becomes "rejected" and waits for a fix.
@@ -26,7 +28,7 @@ use crate::api::{Api, ApiError};
 use crate::auth::{self, Session};
 use crate::localdb::{SYNC_CHANGED, SYNC_NEW, SYNC_REJECTED, SYNC_SYNCED};
 use crate::message::Message;
-use crate::{clock, medical_alerts, patients, proto};
+use crate::{clock, medical_alerts, member_queue, members, patients, proto};
 
 /// The event the frontend listens to; its payload is a `SyncStatus`.
 pub const EVENT: &str = "sync";
@@ -417,10 +419,9 @@ pub fn resync_all(db: &Connection) -> rusqlite::Result<()> {
 // ---------------------------------------------------------------------------
 // Running
 
-/// Counts of records waiting to be sent, and refused by the server.
+/// Counts of records and users added offline waiting to be sent, and refused by the server.
 fn counts(db: &Connection) -> rusqlite::Result<(u32, u32)> {
-    let mut waiting = 0;
-    let mut rejected = 0;
+    let (mut waiting, mut rejected) = member_queue::counts(db)?;
     for table in crate::localdb::SYNCED_TABLES {
         let (w, r): (u32, u32) = db.query_row(
             &format!(
@@ -533,6 +534,35 @@ async fn run(api: &Api, session: &Mutex<Option<Session>>) -> Result<(), SyncErro
             _ => Ok(false),
         }
     };
+
+    // Users a clinic admin added offline (member_queue.rs): only an admin's session may send them.
+    if session.lock().unwrap().as_ref().is_some_and(|s| s.info.is_admin) {
+        for _ in 0..MAX_ROUNDS {
+            let next = Mutex::new(None);
+            let (token, epoch) = start(&|db| {
+                *next.lock().unwrap() = member_queue::next(db)?;
+                Ok(())
+            })?;
+            let Some((id, member)) = next.into_inner().unwrap() else {
+                break;
+            };
+            let result = match members::create_request(&member) {
+                Err(invalid) => Err(invalid),
+                Ok(request) => match members::create(api, &token, &request).await {
+                    Ok(created) => Ok(created),
+                    Err(e) if members::is_refusal(&e) => Err(members::api_error(e)),
+                    Err(e) => return Err(SyncError::api(e, &token)),
+                },
+            };
+            let applied = finish(epoch, &|db| match &result {
+                Ok(created) => member_queue::sent(db, &id, created, clock::now_unix()),
+                Err(refusal) => member_queue::refused(db, &id, refusal),
+            })?;
+            if !applied {
+                return Ok(());
+            }
+        }
+    }
 
     for _ in 0..MAX_ROUNDS {
         let pending = Mutex::new(None);
@@ -685,7 +715,7 @@ mod tests {
         let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
         let treatment = TreatmentInput {
             patient_id: saved.id.clone(),
-            performed_by: None,
+            performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at: 900,
             tooth: "36".into(),
             procedure: "Filling".into(),
@@ -723,7 +753,7 @@ mod tests {
         let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
         let treatment = TreatmentInput {
             patient_id: saved.id.clone(),
-            performed_by: None,
+            performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at: 900,
             tooth: String::new(),
             procedure: "Cleaning".into(),
@@ -841,7 +871,7 @@ mod tests {
         let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
         let input = TreatmentInput {
             patient_id: saved.id.clone(),
-            performed_by: None,
+            performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at: 900,
             tooth: String::new(),
             procedure: "Filling".into(),

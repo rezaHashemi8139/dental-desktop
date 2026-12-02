@@ -19,12 +19,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 
-/** Select items cannot have an empty value: this one stands for "not given". */
-const NO_PERFORMER = "none";
-
 /**
- * Adds a treatment to a patient, or edits one (`treatment`), with an optional
- * fee that goes into the patient's debts. Saved on this computer first and
+ * Adds a treatment to a patient, or edits one (`treatment`), with its treating
+ * doctor and an optional fee that goes into the patient's debts. Saved on this computer first and
  * synced by Rust; the fee never leaves this computer. Opened from the patient page.
  */
 export function TreatmentDialog({
@@ -48,9 +45,9 @@ export function TreatmentDialog({
   fee?: TreatmentFee;
   /** Whether the user logged in may change `fee`: whoever set it, or a manager. */
   canChangeFee: boolean;
-  /** Everyone known here: the doctors among them can be picked as having performed it. */
+  /** Everyone known here: one of the doctors among them must be picked as its treating doctor. */
   users: LocalUser[];
-  /** Picked for a new treatment: the user logged in if a doctor, otherwise "" (none). */
+  /** Picked for a new treatment: the user logged in if a doctor, otherwise "" (still to be picked). */
   defaultPerformer: string;
   onSaved: () => void;
 }) {
@@ -123,7 +120,7 @@ function TreatmentForm({
       await saveTreatment(
         {
           patientId,
-          performedBy: values.performedBy || null,
+          performedBy: values.performedBy,
           performedAt: performedAt(values.performedOn!, treatment?.performedAt),
           tooth: values.tooth,
           procedure: values.procedure,
@@ -140,10 +137,7 @@ function TreatmentForm({
 
   // The doctors, plus whoever the treatment already names (no longer a doctor, or not known here).
   const doctors = users.filter((user) => user.isDoctor);
-  const performers = [
-    { value: NO_PERFORMER, label: t("treatments.performedByNone") },
-    ...doctors.map((user) => ({ value: user.id, label: user.fullName || user.username })),
-  ];
+  const performers = doctors.map((user) => ({ value: user.id, label: user.fullName || user.username }));
   const named = treatment?.performedBy;
   if (named && !doctors.some((user) => user.id === named)) {
     const user = users.find((candidate) => candidate.id === named);
@@ -191,15 +185,15 @@ function TreatmentForm({
         <Controller
           control={control}
           name="performedBy"
-          render={({ field }) => (
+          render={({ field, fieldState }) => (
             <SelectField
               id="treatment-performed-by"
               label={t("treatments.fields.performedBy")}
               placeholder={t("treatments.performedByNone")}
-              error={null}
+              error={fieldError(fieldState.error)}
               options={performers}
-              value={field.value || NO_PERFORMER}
-              onValueChange={(value) => field.onChange(value === NO_PERFORMER ? "" : value)}
+              value={field.value}
+              onValueChange={field.onChange}
               triggerRef={field.ref}
             />
           )}

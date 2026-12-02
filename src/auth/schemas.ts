@@ -179,8 +179,8 @@ export const treatmentSchema = z.object({
   tooth: z.string().trim(),
   procedure: z.string().trim().min(1, message("treatments.errors.procedureRequired")),
   notes: z.string().trim(),
-  /** A LocalUser id, or "" if not given. */
-  performedBy: z.string(),
+  /** The LocalUser id of the treating doctor. */
+  performedBy: z.string().min(1, message("treatments.errors.performerRequired")),
   /** A stored amount from <MoneyInput>; null for no fee. */
   fee: z
     .number()
@@ -314,6 +314,7 @@ export type DayNoteValues = z.infer<typeof dayNoteSchema>;
 /** A new reminder on a day of the home calendar. */
 export const reminderSchema = z.object({
   text: requiredText,
+  private: z.boolean(),
 });
 export type ReminderValues = z.infer<typeof reminderSchema>;
 

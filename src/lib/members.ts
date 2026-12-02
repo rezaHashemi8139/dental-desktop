@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { PersonIdentityInput } from "@/auth/setup";
+import type { RustMessage } from "@/i18n/message";
 
 /**
  * Adding a user to the clinic (src-tauri/src/members.rs). Only the new user's
- * own details go to the server; it needs the server and a clinic admin.
- * Throws a RustMessage (src/i18n/message.ts) on failure.
+ * own details go to the server; needs a clinic admin. One added without the
+ * server waits on this computer (src-tauri/src/member_queue.rs) until a sync
+ * sends it. Throws a RustMessage (src/i18n/message.ts) on failure.
  */
 
 export interface MemberInput extends PersonIdentityInput {
@@ -33,9 +35,51 @@ export interface CreatedMember {
   isDoctor: boolean;
 }
 
-/** Creates the account (or finds the person's existing one) and lets it log in to this clinic. */
-export function createMember(member: MemberInput): Promise<CreatedMember> {
-  return invoke<CreatedMember>("create_member", { member });
+/** A user added without the server: they cannot log in until a sync sends them. */
+export interface PendingMember {
+  id: string;
+  fullName: string;
+  username: string;
+  /** Why the server refused them (they are not sent again); null while waiting. */
+  error: RustMessage | null;
+}
+
+/** What adding a user did. */
+export type AddedMember = ({ status: "created" } & CreatedMember) | ({ status: "queued" } & PendingMember);
+
+/** The account the server already has for an identification code. */
+export interface FoundMember {
+  /** Server user id, 32 hex digits. */
+  id: string;
+  username: string;
+  fullName: string;
+  isDoctor: boolean;
+}
+
+/**
+ * Creates the account (or finds the person's existing one) and lets it log in to
+ * this clinic; without the server, keeps it for the next sync.
+ */
+export function createMember(member: MemberInput): Promise<AddedMember> {
+  return invoke<AddedMember>("create_member", { member });
+}
+
+/** The account the server has for `identity`, null if none. Online sessions only. */
+export function findMember(identity: string): Promise<FoundMember | null> {
+  return invoke<FoundMember | null>("find_member", { identity });
+}
+
+/** Lets an account `findMember` returned log in to this clinic. Online sessions only. */
+export function addFoundMember(userId: string): Promise<CreatedMember> {
+  return invoke<CreatedMember>("add_found_member", { userId });
+}
+
+export function listPendingMembers(): Promise<PendingMember[]> {
+  return invoke<PendingMember[]>("list_pending_members");
+}
+
+export function deletePendingMember(id: string): Promise<void> {
+  return invoke<void>("delete_pending_member", { id });
 }
 
 /**

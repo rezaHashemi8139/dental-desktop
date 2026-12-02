@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { BellIcon, LoaderCircleIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { BellIcon, LoaderCircleIcon, LockIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { reminderSchema, type ReminderValues } from "@/auth/schemas";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
@@ -10,12 +10,14 @@ import { addReminder, deleteReminder, nextIsoDay, REMINDER_MAX_LENGTH, useRemind
 import { TextareaField } from "@/components/textarea-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 
 /**
- * The logged-in user's reminders of one day, opened from a day of the home
- * calendar: lists them, each can be deleted, and adds any number more.
- * Saved on this computer only (src/lib/reminders.ts).
+ * The reminders of one day the logged-in user can see, opened from a day of the
+ * home calendar: lists them, the user's own can be deleted, and adds any number
+ * more, private or shared. Saved on this computer only (src/lib/reminders.ts).
  */
 export function ReminderDialog({
   day,
@@ -45,17 +47,18 @@ function ReminderForm({ day, dayLabel, onClose }: { day: string; dayLabel: strin
   const [deleting, setDeleting] = useState<string | null>(null);
   const {
     register,
+    control,
     handleSubmit,
     reset,
     formState: { errors, isSubmitting },
-  } = useForm<ReminderValues>({ resolver: zodResolver(reminderSchema), defaultValues: { text: "" } });
+  } = useForm<ReminderValues>({ resolver: zodResolver(reminderSchema), defaultValues: { text: "", private: false } });
 
   async function submit(values: ReminderValues) {
     setError(null);
     try {
-      await addReminder(day, values.text);
-      // Ready for the next one.
-      reset({ text: "" });
+      await addReminder(day, values.text, values.private);
+      // Ready for the next one, kept private or shared as this one.
+      reset({ text: "", private: values.private });
     } catch (e) {
       setError(toRustMessage(e));
     }
@@ -86,17 +89,27 @@ function ReminderForm({ day, dayLabel, onClose }: { day: string; dayLabel: strin
             <li key={reminder.id} className="flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-sm">
               <BellIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
               <span className="min-w-0 flex-1 wrap-break-word whitespace-pre-line">{reminder.text}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("reminders.dialog.delete")}
-                title={t("reminders.dialog.delete")}
-                disabled={deleting !== null}
-                onClick={() => remove(reminder.id)}
-              >
-                {deleting === reminder.id ? <LoaderCircleIcon className="animate-spin" /> : <Trash2Icon />}
-              </Button>
+              {reminder.private && (
+                <LockIcon
+                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                  aria-label={t("reminders.dialog.private")}
+                >
+                  <title>{t("reminders.dialog.private")}</title>
+                </LockIcon>
+              )}
+              {reminder.mine && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("reminders.dialog.delete")}
+                  title={t("reminders.dialog.delete")}
+                  disabled={deleting !== null}
+                  onClick={() => remove(reminder.id)}
+                >
+                  {deleting === reminder.id ? <LoaderCircleIcon className="animate-spin" /> : <Trash2Icon />}
+                </Button>
+              )}
             </li>
           ))}
         </ul>
@@ -112,6 +125,24 @@ function ReminderForm({ day, dayLabel, onClose }: { day: string; dayLabel: strin
         rows={3}
         autoFocus
         {...register("text")}
+      />
+      <Controller
+        control={control}
+        name="private"
+        render={({ field }) => (
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="reminder-private"
+              ref={field.ref}
+              checked={field.value}
+              onCheckedChange={(checked) => field.onChange(checked === true)}
+            />
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="reminder-private">{t("reminders.dialog.private")}</Label>
+              <p className="text-xs text-muted-foreground">{t("reminders.dialog.privateHint")}</p>
+            </div>
+          </div>
+        )}
       />
       {error && (
         <Alert variant="destructive">

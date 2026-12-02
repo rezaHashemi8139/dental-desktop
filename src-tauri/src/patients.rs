@@ -533,9 +533,9 @@ pub fn save_treatment(
     if get_patient(db, &patient)?.is_none() {
         return Err(err("patients.errors.notFound"));
     }
-    let performed_by: Option<[u8; 16]> = match input.performed_by.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(hex_id) => Some(parse_id(hex_id, "treatments.errors.invalidPerformer")?),
+    let performed_by = match input.performed_by.as_deref().map(str::trim) {
+        None | Some("") => return Err(err("treatments.errors.performerRequired")),
+        Some(hex_id) => parse_id(hex_id, "treatments.errors.invalidPerformer")?,
     };
     let procedure = required(&input.procedure, MAX_PROCEDURE_CHARS, "treatments.errors.procedureRequired")?;
     let tooth = optional(&input.tooth, MAX_TOOTH_CHARS)?;
@@ -848,7 +848,7 @@ mod tests {
         let saved = save_patient(&db, None, &input(SARA), 1).unwrap();
         let treatment = TreatmentInput {
             patient_id: saved.id.clone(),
-            performed_by: None,
+            performed_by: Some(TEST_RECORDER.user_id.into()),
             performed_at: 5,
             tooth: "36".into(),
             procedure: "Filling".into(),
@@ -873,12 +873,14 @@ mod tests {
         let patient = save_patient(&db, None, &input(SARA), 1).unwrap();
         let mut treatment = TreatmentInput {
             patient_id: patient.id.clone(),
-            performed_by: Some(hex::encode([7u8; 16])),
+            performed_by: None,
             performed_at: 10,
             tooth: "36".into(),
             procedure: " ".into(),
             notes: String::new(),
         };
+        assert_eq!(save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap_err().key, "treatments.errors.performerRequired");
+        treatment.performed_by = Some(hex::encode([7u8; 16]));
         assert_eq!(save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap_err().key, "treatments.errors.procedureRequired");
         treatment.procedure = "Root canal".into();
         let saved = save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();

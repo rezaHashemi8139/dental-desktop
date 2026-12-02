@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { useSession } from "@/auth/store";
 
 /**
- * The logged-in user's reminders on days of the home calendar, any number a day
- * (src-tauri/src/reminders.rs). Personal and kept on this computer only.
- * Throws a RustMessage (src/i18n/message.ts) on failure.
+ * Reminders on days of the home calendar, any number a day (src-tauri/src/reminders.rs):
+ * a private one is seen only by who added it, any other by everyone who logs in on this
+ * computer. Kept on this computer only. Throws a RustMessage (src/i18n/message.ts) on failure.
  */
 export interface Reminder {
   id: string;
@@ -14,6 +14,10 @@ export interface Reminder {
   text: string;
   /** Unix milliseconds. */
   createdAt: number;
+  /** Seen only by who added it. */
+  private: boolean;
+  /** Added by the logged-in user, who alone can delete it. */
+  mine: boolean;
 }
 
 /** The most a reminder can hold (MAX_TEXT_CHARS in src-tauri/src/reminders.rs). */
@@ -38,8 +42,8 @@ export function listReminders(fromDay: string, toDay: string): Promise<Reminder[
   return invoke<Reminder[]>("list_reminders", { fromDay, toDay });
 }
 
-export async function addReminder(day: string, text: string): Promise<Reminder> {
-  const reminder = await invoke<Reminder>("add_reminder", { day, text });
+export async function addReminder(day: string, text: string, isPrivate: boolean): Promise<Reminder> {
+  const reminder = await invoke<Reminder>("add_reminder", { day, text, private: isPrivate });
   changed();
   return reminder;
 }

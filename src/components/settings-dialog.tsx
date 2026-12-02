@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
-import { CakeIcon, MonitorOffIcon, SettingsIcon, UserPlusIcon } from "lucide-react";
+import { CakeIcon, MonitorOffIcon, SettingsIcon, Trash2Icon, UserPlusIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useTranslation } from "react-i18next";
 // Kept up to date by `pnpm build` (scripts/build.mjs), together with tauri.conf.json and Cargo.toml.
@@ -8,8 +8,9 @@ import { useConnectivity } from "@/auth/connectivity";
 import { isManager, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
-import { setMemberDoctor } from "@/lib/members";
+import { deletePendingMember, listPendingMembers, setMemberDoctor, type PendingMember } from "@/lib/members";
 import { listLocalUsers, type LocalUser } from "@/lib/patients";
+import { useSyncStatus } from "@/lib/sync";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
 import { DeactivateInstallationDialog } from "@/components/deactivate-installation-dialog";
@@ -151,15 +152,20 @@ function UsersSection() {
   const session = useSession();
   const usable = !!session?.isAdmin && !session.locked && !session.billing;
   const [users, setUsers] = useState<LocalUser[]>([]);
+  // Users added without the server, until a sync sends them.
+  const [pending, setPending] = useState<PendingMember[]>([]);
   const [error, setError] = useState<RustMessage | null>(null);
-  // The user whose doctor flag is being saved.
+  // The user whose doctor flag is being saved, or the pending user being deleted.
   const [saving, setSaving] = useState<string | null>(null);
   const [open, setOpen] = useState<{ kind: "member" } | { kind: "birthDate"; user: LocalUser } | null>(null);
+  // A sync may send pending users, who then become users of this computer.
+  const sync = useSyncStatus();
 
   const reload = () => {
-    listLocalUsers().then(
-      (list) => {
+    Promise.all([listLocalUsers(), listPendingMembers()]).then(
+      ([list, waiting]) => {
         setUsers(list);
+        setPending(waiting);
         setError(null);
       },
       (e) => setError(toRustMessage(e)),
@@ -167,8 +173,21 @@ function UsersSection() {
   };
   useEffect(() => {
     if (usable) reload();
-  }, [usable]);
+  }, [usable, sync.pending, sync.rejected, sync.lastSyncedAt]);
   if (!usable) return null;
+
+  async function removePending(member: PendingMember) {
+    setSaving(member.id);
+    setError(null);
+    try {
+      await deletePendingMember(member.id);
+      reload();
+    } catch (e) {
+      setError(toRustMessage(e));
+    } finally {
+      setSaving(null);
+    }
+  }
 
   async function setDoctor(user: LocalUser, isDoctor: boolean) {
     setSaving(user.id);
@@ -201,6 +220,24 @@ function UsersSection() {
               {t("members.birthDate.open")}
             </Button>
           </div>
+        </SettingsRow>
+      ))}
+      {pending.map((member) => (
+        <SettingsRow
+          key={member.id}
+          label={member.fullName}
+          hint={member.error ? translateMessage(member.error) : t("members.pending.waiting")}
+        >
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("members.pending.delete")}
+            title={t("members.pending.delete")}
+            disabled={saving === member.id}
+            onClick={() => removePending(member)}
+          >
+            <Trash2Icon />
+          </Button>
         </SettingsRow>
       ))}
       <div className="flex flex-col gap-2 py-2">

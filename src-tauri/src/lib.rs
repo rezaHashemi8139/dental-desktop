@@ -12,6 +12,7 @@ mod localdb;
 mod lockdown;
 mod login_lockout;
 mod medical_alerts;
+mod member_queue;
 mod members;
 mod message;
 mod network_time;
@@ -361,7 +362,7 @@ fn delete_work_hours(state: State<'_, AuthState>, id: String) -> Result<(), Mess
 
 // --- Reminders on the home calendar (reminders.rs): local only, never synced -
 
-/// The logged-in user's reminders of the days in [from_day, to_day) ("YYYY-MM-DD").
+/// The reminders the logged-in user can see of the days in [from_day, to_day) ("YYYY-MM-DD").
 #[tauri::command]
 fn list_reminders(
     state: State<'_, AuthState>,
@@ -371,10 +372,15 @@ fn list_reminders(
     with_session(&state, |session| reminders::list(&session.db, &session.info, &from_day, &to_day))
 }
 
-/// Adds a reminder for the logged-in user on `day` ("YYYY-MM-DD").
+/// Adds a reminder by the logged-in user on `day` ("YYYY-MM-DD"); a `private` one only they see.
 #[tauri::command]
-fn add_reminder(state: State<'_, AuthState>, day: String, text: String) -> Result<reminders::Reminder, Message> {
-    with_session(&state, |session| reminders::add(&session.db, &session.info, &day, &text, clock::now_millis()))
+fn add_reminder(
+    state: State<'_, AuthState>,
+    day: String,
+    text: String,
+    private: bool,
+) -> Result<reminders::Reminder, Message> {
+    with_session(&state, |session| reminders::add(&session.db, &session.info, &day, &text, private, clock::now_millis()))
 }
 
 #[tauri::command]
@@ -415,30 +421,108 @@ fn list_treatment_fees(state: State<'_, AuthState>, patient_id: String) -> Resul
 
 /// Adds a user to the clinic on the server (members.rs), then to this computer's
 /// users at once, so their hours can be recorded before they ever log in here.
+/// Offline, or when the server cannot be reached, they wait on this computer
+/// (member_queue.rs) and the next sync with a clinic admin's session sends them.
 #[tauri::command]
 async fn create_member(
     app: AppHandle,
     state: State<'_, AuthState>,
     member: members::MemberInput,
-) -> Result<members::CreatedMember, Message> {
-    let token = Zeroizing::new(with_session(&state, |session| {
+) -> Result<members::AddedMember, Message> {
+    let token = with_session(&state, |session| {
         if !session.info.is_admin {
             return Err(Message::new("members.errors.notAdmin"));
         }
-        session.token().map(str::to_owned).ok_or_else(|| Message::new("members.errors.needsServer"))
-    })?);
-    let created =
-        members::create(&state.ctx, &token, &member).await.inspect_err(|e| check_server_error(&app, &state, &token, e))?;
-    // Already on the server: if the session closed meanwhile, the next login lists them anyway.
-    let stored = with_session(&state, |session| {
+        Ok(session.token().map(|token| Zeroizing::new(token.to_owned())))
+    })?;
+    let Some(token) = token else {
+        return queue_member(&app, &state, &member);
+    };
+    let request = members::create_request(&member)?;
+    let created = match members::create(&state.ctx.api, &token, &request).await {
+        Ok(created) => created,
+        Err(api::ApiError::Network(_)) => return queue_member(&app, &state, &member),
+        Err(e) => {
+            let message = members::api_error(e);
+            check_server_error(&app, &state, &token, &message);
+            return Err(message);
+        }
+    };
+    save_added_member(&state, &created);
+    Ok(members::AddedMember::Created(created))
+}
+
+/// Keeps a user added without the server until the next sync (member_queue.rs).
+fn queue_member(app: &AppHandle, state: &AuthState, member: &members::MemberInput) -> Result<members::AddedMember, Message> {
+    let queued = with_session(state, |session| member_queue::queue(&session.db, member, clock::now_millis()))?;
+    request_sync(app);
+    Ok(members::AddedMember::Queued(queued))
+}
+
+/// The account the server has for an identification code, so the person is added
+/// as they are; None if they have none yet. Online sessions of a clinic admin only.
+#[tauri::command]
+async fn find_member(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    identity: String,
+) -> Result<Option<members::FoundMember>, Message> {
+    let token = admin_token(&state, "members.errors.notAdmin", "members.errors.needsServer")?;
+    members::find(&state.ctx.api, &token, &identity).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// Gives an account `find_member` returned access to the clinic, then adds it to
+/// this computer's users. Online sessions of a clinic admin only.
+#[tauri::command]
+async fn add_found_member(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    user_id: String,
+) -> Result<members::CreatedMember, Message> {
+    let token = admin_token(&state, "members.errors.notAdmin", "members.errors.needsServer")?;
+    let added = members::add_found(&state.ctx.api, &token, &user_id)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
+    save_added_member(&state, &added);
+    Ok(added)
+}
+
+/// Users added without the server, waiting for a sync or refused by it. Clinic admins only.
+#[tauri::command]
+fn list_pending_members(state: State<'_, AuthState>) -> Result<Vec<member_queue::PendingMember>, Message> {
+    with_session(&state, |session| {
+        if !session.info.is_admin {
+            return Err(Message::new("members.errors.notAdmin"));
+        }
+        member_queue::list(&session.db)
+    })
+}
+
+/// Drops a user who was not sent to the server yet. Clinic admins only.
+#[tauri::command]
+fn delete_pending_member(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_session(&state, |session| {
+        if !session.info.is_admin {
+            return Err(Message::new("members.errors.notAdmin"));
+        }
+        member_queue::delete(&session.db, &id)
+    })?;
+    // The waiting and refused counts change.
+    let _ = app.emit(sync::EVENT, state.syncer.status(&state.session));
+    Ok(())
+}
+
+/// Copies a user just added on the server to this computer's users. If the session
+/// closed meanwhile, the next login lists them anyway.
+fn save_added_member(state: &AuthState, created: &members::CreatedMember) {
+    let stored = with_session(state, |session| {
         let id = hex::decode(&created.id).map_err(|e| Message::error("errors.unknown", e))?;
         localdb::add_user(&session.db, &id, &created.username, &created.full_name, created.is_doctor, clock::now_unix())
             .map_err(|e| Message::error("errors.unknown", e))
     });
     if let Err(e) = stored {
-        eprintln!("User created, but not added to this computer's users: {} {:?}", e.key, e.params);
+        eprintln!("User added, but not to this computer's users: {} {:?}", e.key, e.params);
     }
-    Ok(created)
 }
 
 /// The token of an online session of a clinic admin, for changing a member's
@@ -1614,6 +1698,10 @@ pub fn run() {
             delete_payment,
             list_treatment_fees,
             create_member,
+            find_member,
+            add_found_member,
+            list_pending_members,
+            delete_pending_member,
             set_member_birth_date,
             set_member_doctor,
             languages::get_language_catalog,

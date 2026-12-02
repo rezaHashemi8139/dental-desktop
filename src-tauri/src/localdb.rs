@@ -335,6 +335,22 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql("ALTER TABLE treatments ADD COLUMN recorded_by BLOB;  -- server user id; NULL if unknown
     ALTER TABLE treatments ADD COLUMN recorded_installation_id BLOB;      -- set by the server; NULL until pulled
     ALTER TABLE treatments ADD COLUMN recorded_installation_name TEXT NOT NULL DEFAULT '';  -- computer name; '' if unknown"),
+    // 16: shared reminders, seen by everyone who logs in here (reminders.rs). Earlier ones stay private.
+    Migration::Sql("ALTER TABLE reminders ADD COLUMN private INTEGER NOT NULL DEFAULT 1;"),
+    // 17: users a clinic admin added offline, until a sync sends them (member_queue.rs). Local only.
+    Migration::Sql("CREATE TABLE pending_members (
+        id                 BLOB PRIMARY KEY,      -- random, 16 bytes
+        identity           TEXT NOT NULL UNIQUE,  -- identification code, normalized (person.rs)
+        full_name          TEXT NOT NULL,
+        phone              TEXT NOT NULL,
+        email              TEXT NOT NULL,         -- '' for none
+        username           TEXT NOT NULL,
+        temporary_password TEXT NOT NULL,         -- kept only until sent: the row is deleted then
+        is_doctor          INTEGER NOT NULL,
+        error              TEXT NOT NULL DEFAULT '',    -- message key of the server's refusal; '' while waiting
+        error_params       TEXT NOT NULL DEFAULT '{}',  -- its values, a JSON object
+        created_at         INTEGER NOT NULL       -- unix milliseconds
+    );"),
 ];
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -403,7 +419,7 @@ pub const SYNC_REJECTED: &str = "rejected";
 pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
-/// sync bookkeeping, working hours, reminders, clinic settings, and **every financial table** (fees,
+/// sync bookkeeping, users added offline, working hours, reminders, clinic settings, and **every financial table** (fees,
 /// payments, balances, debts...). Financial data must never reach the server, so
 /// a financial table always goes here, never in SYNCED_TABLES.
 ///
@@ -411,7 +427,7 @@ pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts"]
 /// new table cannot be added without deciding whether it is synced.
 #[allow(dead_code)] // Read by the test that checks every table is classified.
 pub const LOCAL_ONLY_TABLES: &[&str] =
-    &["users", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings", "treatment_fees"];
+    &["users", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings", "treatment_fees", "pending_members"];
 
 /// The schema version this app writes: how many migrations it has.
 pub fn latest_schema_version() -> i64 {

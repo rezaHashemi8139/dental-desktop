@@ -190,6 +190,11 @@ impl Api {
         self.call("MemberService", "ListMembers", &proto::ListMembersRequest {}, Some(token)).await
     }
 
+    /// The account with an identification code; NOT_FOUND "user_not_found" if none. Clinic admins only.
+    pub async fn find_user(&self, token: &str, request: &proto::FindUserRequest) -> Result<proto::FindUserResponse, ApiError> {
+        self.call("MemberService", "FindUser", request, Some(token)).await
+    }
+
     /// An account for someone who has none, with a temporary password; returns the
     /// existing one if the identity already has an account. Clinic admins only.
     pub async fn create_user(

@@ -288,8 +288,8 @@ export function WorkHoursPage() {
         onOpenChange={(next) => !next && setOpen(null)}
         onCreated={(member) => {
           reloadUsers();
-          // Straight to the new user's hours.
-          setUserId(member.id);
+          // Straight to the new user's hours; one waiting for a sync has no hours yet.
+          if (member.status === "created") setUserId(member.id);
         }}
       />
     </Card>

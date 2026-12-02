@@ -389,7 +389,7 @@ pub(crate) fn server_error(code: &str, reason: &str) -> Message {
 }
 
 /// Server errors that mean "try offline" rather than "refuse".
-fn server_unavailable(code: &str) -> bool {
+pub(crate) fn server_unavailable(code: &str) -> bool {
     matches!(code, "unavailable" | "internal" | "unknown" | "deadline_exceeded" | "resource_exhausted")
 }
 

@@ -1,9 +1,11 @@
+import { useEffect, useState } from "react";
 import { getRouteApi } from "@tanstack/react-router";
-import { BadgeCheckIcon, CloudIcon, CloudOffIcon, GiftIcon, LoaderCircleIcon, LogOutIcon } from "lucide-react";
+import { BadgeCheckIcon, CloudIcon, CloudOffIcon, GiftIcon, LoaderCircleIcon, LogOutIcon, StethoscopeIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSession } from "@/auth/store";
 import { useLogout } from "@/auth/use-logout";
 import { useFormatDate } from "@/i18n/calendar";
+import { listLocalUsers } from "@/lib/patients";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,6 +13,23 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { ClockCard, HomeMonthEvents, SystemClockWarning, useHomeCalendar } from "@/components/home-clock";
 
 const homeRoute = getRouteApi("/app/home");
+
+/** Whether the user `userId` is marked as a treating doctor on this computer's copy of the staff. */
+function useIsDoctor(userId: string | undefined): boolean {
+  const [isDoctor, setIsDoctor] = useState(false);
+  useEffect(() => {
+    if (!userId) return;
+    let current = true;
+    listLocalUsers().then(
+      (users) => current && setIsDoctor(users.some((user) => user.id === userId && user.isDoctor)),
+      (e) => console.warn("Could not list the users:", e),
+    );
+    return () => {
+      current = false;
+    };
+  }, [userId]);
+  return isDoctor;
+}
 
 export function HomePage() {
   const { t } = useTranslation();
@@ -21,6 +40,7 @@ export function HomePage() {
   const formatDate = useFormatDate();
   const { logOut, busy } = useLogout();
   const home = useHomeCalendar();
+  const isDoctor = useIsDoctor(session?.userId);
   // The app layout leaves for /login when there is no session.
   if (!session) return null;
 
@@ -59,6 +79,12 @@ export function HomePage() {
                 <BadgeCheckIcon className="size-5 fill-sky-500 text-white" aria-label={t("home.admin")}>
                   <title>{t("home.admin")}</title>
                 </BadgeCheckIcon>
+              )}
+              {isDoctor && (
+                <Badge variant="outline">
+                  <StethoscopeIcon />
+                  {t("members.doctor.label")}
+                </Badge>
               )}
             </div>
             <div className="flex items-center gap-2">
