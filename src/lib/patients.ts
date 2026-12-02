@@ -106,6 +106,10 @@ export interface PatientHistory {
   medicalNotes: string;
   /** Newest first. */
   treatments: {
+    /** The treatment's id, as Treatment.id. */
+    id: string;
+    /** Recorded by this clinic: it is (or was, deleted but not synced yet) among listTreatments. */
+    thisClinic: boolean;
     performedAt: number;
     tooth: string;
     procedure: string;

@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
+import { ArrowRightIcon, LoaderCircleIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type { Session } from "@/auth/session";
+import { isManager } from "@/auth/store";
+import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import type { LocalUser, Patient } from "@/lib/patients";
+import { useSyncStatus } from "@/lib/sync";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+/**
+ * Pieces shared by the patient pages: src/pages/patient-page.tsx (details,
+ * alerts, recording treatments and payments), src/pages/patient-treatments-page.tsx
+ * (the treatment record) and src/pages/patient-finance-page.tsx (the financial record).
+ */
+
+/** Width and spacing of every patient page. */
+export const PATIENT_PAGE_CLASS = "flex w-full max-w-3xl flex-col gap-4";
+
+/**
+ * What a patient page shows, read with `load` (keep it stable with useCallback)
+ * and again after each sync: other computers may have changed it.
+ * `data` is undefined while loading.
+ */
+export function usePatientData<T>(load: () => Promise<T>) {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState<RustMessage | null>(null);
+  const { lastSyncedAt } = useSyncStatus();
+
+  const reload = useCallback(async () => {
+    try {
+      setData(await load());
+      setError(null);
+    } catch (e) {
+      setError(toRustMessage(e));
+    }
+  }, [load]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload, lastSyncedAt]);
+
+  return { data, error, reload };
+}
+
+/** The name shown for a user of this computer: null if they never logged in here. */
+export function userNameIn(users: LocalUser[]) {
+  return (id: string | null) => {
+    const user = id ? users.find((candidate) => candidate.id === id) : undefined;
+    return user ? user.fullName || user.username : null;
+  };
+}
+
+/** Financial entries: whoever recorded one, or a manager, may change it. */
+export function canChangeFinancial(session: Session, recordedBy: string) {
+  return recordedBy === session.userId || isManager(session);
+}
+
+/** The treating doctor picked for a new treatment: the user logged in if a doctor, otherwise none yet. */
+export function defaultPerformer(session: Session, users: LocalUser[]) {
+  return users.some((user) => user.id === session.userId && user.isDoctor) ? session.userId : "";
+}
+
+/** Back to the patient list, or, from one of a patient's records, back to the patient. */
+export function PatientBackLink({ patientId }: { patientId?: string }) {
+  const { t } = useTranslation();
+  const icon = <ArrowRightIcon data-icon="inline-start" className="ltr:rotate-180" />;
+  return (
+    <Button asChild variant="ghost" size="sm" className="self-start">
+      {patientId ? (
+        <Link to="/patients/$patientId" params={{ patientId }}>
+          {icon}
+          {t("patients.records.back")}
+        </Link>
+      ) : (
+        <Link to="/patients">
+          {icon}
+          {t("patients.back")}
+        </Link>
+      )}
+    </Button>
+  );
+}
+
+/** The top of one of a patient's records: which record, whose, and what can be added to it. */
+export function PatientRecordHeader({
+  icon,
+  title,
+  description,
+  patient,
+  actions,
+}: {
+  icon: ReactNode;
+  title: string;
+  description: string;
+  patient: Patient;
+  actions: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <CardTitle className="flex items-center gap-2">
+              {icon}
+              {title}
+            </CardTitle>
+            <CardDescription className="font-medium text-foreground">
+              {patient.firstName} {patient.lastName} · {t("patients.fields.identityCode")}:{" "}
+              <span dir="ltr">{patient.identity}</span>
+            </CardDescription>
+            <CardDescription>{description}</CardDescription>
+          </div>
+          <div className="flex flex-wrap gap-2">{actions}</div>
+        </div>
+      </CardHeader>
+    </Card>
+  );
+}
+
+/** What a patient page shows instead of the patient: an error, loading, or that there is no such patient. */
+export function PatientPageStatus({
+  backTo,
+  error,
+  loading,
+}: {
+  /** The patient, on one of their records; nothing on the patient's own page. */
+  backTo?: string;
+  error: RustMessage | null;
+  loading: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!error && loading) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+        <LoaderCircleIcon className="size-4 animate-spin" />
+        {t("patients.loading")}
+      </p>
+    );
+  }
+  return (
+    <div className={PATIENT_PAGE_CLASS}>
+      <PatientBackLink patientId={backTo} />
+      <Alert variant={error ? "destructive" : "default"}>
+        <AlertDescription>{error ? translateMessage(error) : t("patients.errors.notFound")}</AlertDescription>
+      </Alert>
+    </div>
+  );
+}

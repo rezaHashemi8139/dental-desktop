@@ -653,6 +653,10 @@ pub struct PatientHistory {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
+    /// The treatment's id (hex), as in TreatmentRecord.
+    pub id: String,
+    /// Recorded by this clinic: it is in the local database, even if deleted here and not synced yet.
+    pub this_clinic: bool,
     /// Unix milliseconds.
     pub performed_at: i64,
     pub tooth: String,
@@ -668,10 +672,11 @@ fn millis(timestamp: &Option<prost_types::Timestamp>) -> i64 {
     timestamp.as_ref().map_or(0, |t| t.seconds * 1000 + i64::from(t.nanos) / 1_000_000)
 }
 
-pub fn history_from_proto(response: crate::proto::GetPatientHistoryResponse) -> PatientHistory {
+pub fn history_from_proto(db: &Connection, response: crate::proto::GetPatientHistoryResponse) -> Result<PatientHistory, Message> {
     let patient = response.patient.unwrap_or_default();
     let identity = patient.identity.unwrap_or_default();
-    PatientHistory {
+    let mut local = db.prepare_cached("SELECT 1 FROM treatments WHERE id = ?1").map_err(internal)?;
+    Ok(PatientHistory {
         identity: identity.number,
         first_name: patient.first_name,
         last_name: patient.last_name,
@@ -691,7 +696,9 @@ pub fn history_from_proto(response: crate::proto::GetPatientHistoryResponse) -> 
             .into_iter()
             .map(|entry| {
                 let treatment = entry.treatment.unwrap_or_default();
-                HistoryEntry {
+                Ok(HistoryEntry {
+                    this_clinic: local.exists([&treatment.id]).map_err(internal)?,
+                    id: hex::encode(&treatment.id),
                     performed_at: millis(&treatment.performed_at),
                     tooth: treatment.tooth,
                     procedure: treatment.procedure,
@@ -699,10 +706,10 @@ pub fn history_from_proto(response: crate::proto::GetPatientHistoryResponse) -> 
                     clinic_name: entry.clinic_name,
                     clinic_city: entry.clinic_city,
                     performed_by_name: entry.performed_by_name,
-                }
+                })
             })
-            .collect(),
-    }
+            .collect::<Result<_, Message>>()?,
+    })
 }
 
 #[cfg(test)]
@@ -903,5 +910,39 @@ mod tests {
             .unwrap();
         assert_eq!((state.as_str(), deleted), (SYNC_CHANGED, Some(4)));
         assert_eq!(delete_treatment(&db, &saved.id, 5).unwrap_err().key, "treatments.errors.notFound");
+    }
+
+    #[test]
+    fn history_marks_this_clinics_treatments_even_when_deleted_here() {
+        let db = database("history");
+        let patient = save_patient(&db, None, &input(SARA), 1).unwrap();
+        let treatment = TreatmentInput {
+            patient_id: patient.id.clone(),
+            performed_by: Some(hex::encode([7u8; 16])),
+            performed_at: 10,
+            tooth: String::new(),
+            procedure: "Cleaning".into(),
+            notes: String::new(),
+        };
+        let kept = save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();
+        let deleted = save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();
+        delete_treatment(&db, &deleted.id, 3).unwrap();
+
+        let entry = |id: Vec<u8>| proto::TreatmentHistoryEntry {
+            treatment: Some(proto::Treatment { id, ..Default::default() }),
+            ..Default::default()
+        };
+        let other = [9u8; 16];
+        let response = proto::GetPatientHistoryResponse {
+            treatments: [hex::decode(&kept.id).unwrap(), hex::decode(&deleted.id).unwrap(), other.to_vec()]
+                .into_iter()
+                .map(entry)
+                .collect(),
+            ..Default::default()
+        };
+        let history = history_from_proto(&db, response).unwrap();
+        let marks: Vec<_> = history.treatments.iter().map(|entry| (entry.id.as_str(), entry.this_clinic)).collect();
+        let other = hex::encode(other);
+        assert_eq!(marks, [(kept.id.as_str(), true), (deleted.id.as_str(), true), (other.as_str(), false)]);
     }
 }

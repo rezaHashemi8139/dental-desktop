@@ -634,7 +634,7 @@ async fn patient_history(
         session.token().map(str::to_owned).ok_or_else(|| Message::new("patients.errors.historyNeedsServer"))
     })?;
     match state.ctx.api.patient_history(&token, request).await {
-        Ok(response) => Ok(patients::history_from_proto(response)),
+        Ok(response) => with_session(&state, |session| patients::history_from_proto(&session.db, response)),
         Err(api::ApiError::Network(e)) => Err(Message::error("errors.network", e)),
         Err(api::ApiError::Server { code, reason }) => {
             let error = auth::server_error(&code, &reason);

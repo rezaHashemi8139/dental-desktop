@@ -14,7 +14,9 @@ import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
 import { DatabasePage } from "@/pages/database-page";
 import { HomePage } from "@/pages/home-page";
+import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
+import { PatientTreatmentsPage } from "@/pages/patient-treatments-page";
 import { PatientsPage } from "@/pages/patients-page";
 import { SubscriptionPage } from "@/pages/subscription-page";
 import { WorkHoursPage, WorkHoursSection } from "@/pages/work-hours-page";
@@ -28,7 +30,9 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /register    ┘ then follows connectivity changes by itself
  * /home        ┐ "app" layout (sidebar): only when logged in; pages read the session with useSession()
  * /patients    │ the clinic's patients, searched by name or code
- * /patients/$patientId │ one patient: details, treatments, history in every clinic
+ * /patients/$patientId │ one patient: details, alerts, recording treatments and payments
+ * /patients/$patientId/treatments │ their treatment record: this clinic's and other clinics'
+ * /patients/$patientId/finance │ their financial record (this computer only): debts, payments, refunds
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic;
  *              │ both work-hours pages only while a manager has turned them on in Settings
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
@@ -124,6 +128,18 @@ const patientRoute = createRoute({
   component: PatientPage,
 });
 
+const patientTreatmentsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "patients/$patientId/treatments",
+  component: PatientTreatmentsPage,
+});
+
+const patientFinanceRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "patients/$patientId/finance",
+  component: PatientFinancePage,
+});
+
 // Working hours: only while a manager has turned them on in Settings (clinic settings).
 const workHoursSectionRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -169,6 +185,8 @@ const routeTree = rootRoute.addChildren([
     homeRoute,
     patientsRoute,
     patientRoute,
+    patientTreatmentsRoute,
+    patientFinanceRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
     databaseRoute,
     subscriptionRoute,
