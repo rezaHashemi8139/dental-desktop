@@ -622,6 +622,22 @@ async fn sign_up(state: State<'_, AuthState>, account: auth::SignUpInput) -> Res
     Ok(Message::new("auth.signUpSuccess"))
 }
 
+/// Seconds until logging in and unlocking work again after too many wrong passwords
+/// in a row (login_lockout.rs); 0 when they do.
+#[tauri::command]
+fn login_lockout_status(state: State<'_, AuthState>) -> i64 {
+    login_lockout::remaining(&state.ctx, state.watcher.server_now())
+}
+
+/// After a login or unlock failed: if it locked this computer (or found it locked),
+/// the frontend shows only the time left.
+fn emit_login_lockout(app: &AppHandle, state: &AuthState) {
+    let secs = login_lockout::remaining(&state.ctx, state.watcher.server_now());
+    if secs > 0 {
+        let _ = app.emit(login_lockout::EVENT, secs);
+    }
+}
+
 #[tauri::command]
 async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, password: String) -> Result<SessionInfo, Message> {
     let Ok(_busy) = state.busy.try_lock() else {
@@ -632,7 +648,7 @@ async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, pa
         return Err(Message::new(update::REQUIRED_ERROR));
     }
     // Too many wrong passwords in a row lock the login screen, timed by the server's clock when known.
-    login_lockout::check(&state.ctx, state.watcher.server_now())?;
+    login_lockout::check(&state.ctx, state.watcher.server_now()).inspect_err(|_| emit_login_lockout(&app, &state))?;
     // A new login replaces the previous one.
     end_sessions(&state).await;
 
@@ -640,6 +656,7 @@ async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, pa
     let online = state.watcher.status().is_online() || state.watcher.refresh().await.is_online();
     let login = auth::login(&state.ctx, &username, &password, online).await;
     let login = login_lockout::record(&state.ctx, state.watcher.server_now(), login).inspect_err(|e| {
+        emit_login_lockout(&app, &state);
         if e.key == update::REQUIRED_ERROR {
             update_required_by_server(&app, &state);
         }
@@ -892,11 +909,12 @@ fn lock_session(state: State<'_, AuthState>) -> Result<SessionInfo, Message> {
 #[tauri::command]
 async fn unlock_session(app: AppHandle, state: State<'_, AuthState>, password: String) -> Result<SessionInfo, Message> {
     let password = Zeroizing::new(password);
-    login_lockout::check(&state.ctx, state.watcher.server_now())?;
+    login_lockout::check(&state.ctx, state.watcher.server_now()).inspect_err(|_| emit_login_lockout(&app, &state))?;
     let user = open_session(state.session.lock().unwrap().as_ref())?.info.clone();
     // Slow (Argon2id): the session stays free meanwhile.
     let checked = auth::verify_password(&state.ctx, &user, &password);
     login_lockout::record(&state.ctx, state.watcher.server_now(), checked).map_err(|e| {
+        emit_login_lockout(&app, &state);
         if e.key == auth::WRONG_PASSWORD { Message { key: UNLOCK_WRONG_PASSWORD.into(), ..e } } else { e }
     })?;
     let info = {
@@ -1497,6 +1515,7 @@ pub fn run() {
             sign_up,
             change_password,
             login,
+            login_lockout_status,
             resume_login,
             logout,
             lock_session,

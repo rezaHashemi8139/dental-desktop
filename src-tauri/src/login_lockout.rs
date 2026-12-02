@@ -19,6 +19,9 @@ use crate::message::Message;
 use crate::proto;
 use crate::vault::{Installation, Vault};
 
+/// Sent when a lock starts or is found; the payload is the seconds left. The frontend
+/// then shows only the time left (src/lib/login-lockout.ts).
+pub const EVENT: &str = "login-lockout";
 pub const WRONG_PASSWORDS_BEFORE_LOCK: u32 = 10;
 const FIRST_LOCK_SECS: i64 = 5 * 60;
 const MAX_LOCK_SECS: i64 = 24 * 60 * 60;
@@ -29,6 +32,10 @@ pub const SERVER_LOCKED: &str = "installation_locked";
 const WRONG_PASSWORD_ERRORS: &[&str] = &["auth.errors.invalidCredentials", crate::auth::WRONG_PASSWORD];
 /// The login error while locked, with the minutes left as `{{minutes}}`.
 const LOCKED_ERROR: &str = "auth.errors.tooManyAttempts";
+/// From this many tries left, a wrong password warns of the lock to come.
+const WARN_WHEN_LEFT: u32 = 3;
+/// That warning: the tries left as `{{left}}`, the next lock's length as `{{minutes}}`.
+const LOCK_WARNING: &str = "auth.errors.lockWarning";
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoginLockout {
@@ -119,12 +126,14 @@ fn load(ctx: &Context) -> Option<Vault> {
     Vault::load(&ctx.data_dir, &installation.id).inspect_err(|e| eprintln!("Login lockout unreadable: {e}")).ok()
 }
 
+/// Seconds until logging in and unlocking work again on this computer; 0 when they do.
+pub fn remaining(ctx: &Context, server_now: Option<i64>) -> i64 {
+    load(ctx).map_or(0, |vault| vault.login_lockout.remaining(&Now::current(server_now)))
+}
+
 /// Refuses to log in while this computer is locked. Call before trying the password.
 pub fn check(ctx: &Context, server_now: Option<i64>) -> Result<(), Message> {
-    let Some(vault) = load(ctx) else {
-        return Ok(());
-    };
-    match vault.login_lockout.remaining(&Now::current(server_now)) {
+    match remaining(ctx, server_now) {
         0 => Ok(()),
         secs => Err(locked_error(secs)),
     }
@@ -132,7 +141,9 @@ pub fn check(ctx: &Context, server_now: Option<i64>) -> Result<(), Message> {
 
 /// Counts the result of a password given to log in or unlock: a success starts
 /// everything over, a wrong password counts toward a lock. Returns the result to show:
-/// a wrong password with the tries left before the lock as `{{left}}`, or the lock it started.
+/// a wrong password with the tries left before the lock as `{{left}}` (in its last
+/// `WARN_WHEN_LEFT` tries, a warning that also says how long the lock would last), or
+/// the lock it started.
 pub fn record<T>(ctx: &Context, server_now: Option<i64>, result: Result<T, Message>) -> Result<T, Message> {
     let wrong_password = match &result {
         Ok(_) => false,
@@ -151,10 +162,17 @@ pub fn record<T>(ctx: &Context, server_now: Option<i64>, result: Result<T, Messa
     if let Err(e) = vault.save() {
         eprintln!("Login lockout not saved: {e}");
     }
-    match vault.login_lockout.remaining(&now) {
-        0 => result.map_err(|e| e.with("left", WRONG_PASSWORDS_BEFORE_LOCK - vault.login_lockout.wrong_passwords)),
-        secs => Err(locked_error(secs)),
+    let lockout = &vault.login_lockout;
+    let secs = lockout.remaining(&now);
+    if secs > 0 {
+        return Err(locked_error(secs));
     }
+    let left = WRONG_PASSWORDS_BEFORE_LOCK - lockout.wrong_passwords;
+    if wrong_password && left <= WARN_WHEN_LEFT {
+        // Close to a lock: says how long the next one would last.
+        return Err(Message::new(LOCK_WARNING).with("left", left).with("minutes", lock_length(lockout.locks) / 60));
+    }
+    result.map_err(|e| e.with("left", left))
 }
 
 /// The server refuses logins on this installation (`SERVER_LOCKED`): asks it until
@@ -265,9 +283,15 @@ mod tests {
         Installation { id: [3; 16], secret: zeroize::Zeroizing::new(vec![4; 32]) }.save(&ctx.data_dir).unwrap();
         let wrong = || Err::<(), _>(Message::new(WRONG_PASSWORD_ERRORS[0]));
 
-        for left in (1..10).rev() {
+        for left in (4..10).rev() {
             let error = record(&ctx, None, wrong()).unwrap_err();
             assert_eq!((error.key.as_str(), &error.params["left"]), (WRONG_PASSWORD_ERRORS[0], &serde_json::json!(left)));
+        }
+        // The last three tries warn how long the lock would last.
+        for left in (1..4).rev() {
+            let error = record(&ctx, None, wrong()).unwrap_err();
+            assert_eq!(error.key, LOCK_WARNING);
+            assert_eq!((&error.params["left"], &error.params["minutes"]), (&serde_json::json!(left), &serde_json::json!(5)));
         }
         assert_eq!(record(&ctx, None, wrong()).unwrap_err().key, LOCKED_ERROR, "the tenth locks");
         let error = check(&ctx, None).unwrap_err();

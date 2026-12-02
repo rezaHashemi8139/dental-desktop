@@ -6,6 +6,7 @@ import { BirthdayConfetti } from "@/components/birthday-confetti";
 import { ConnectivityIndicator } from "@/components/connectivity-indicator";
 import { HeaderClock } from "@/components/header-clock";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { LoginLockoutScreen } from "@/components/login-lockout-screen";
 import { ReminderToast } from "@/components/reminder-toast";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { SyncIndicator } from "@/components/sync-indicator";
@@ -13,17 +14,22 @@ import { ThemeSwitcher } from "@/components/theme-switcher";
 import { TodayIndicators } from "@/components/today-indicators";
 import { UpdateButton } from "@/components/update-button";
 import { UpdateRequiredScreen } from "@/components/update-required-screen";
+import { useLoginLockoutEnd } from "@/lib/login-lockout";
 import { useUpdate } from "@/lib/update";
 
 /**
  * Header around every page; the pages fill the rest of the window. While this
  * version must be updated (a forced update), the update screen replaces every page.
+ * While logging in is locked after too many wrong passwords, only the time left is
+ * shown, in place of everything.
  */
 export function RootLayout() {
   const { t } = useTranslation();
   const { status: update } = useUpdate();
   const session = useSession();
+  const lockoutEnd = useLoginLockoutEnd();
   const loggedIn = !!session && !session.locked;
+  if (lockoutEnd !== null) return <LoginLockoutScreen endsAt={lockoutEnd} />;
   return (
     <div className="flex h-svh flex-col">
       <header className="flex items-center justify-between gap-4 border-b px-4 py-2">
