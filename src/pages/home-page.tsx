@@ -6,13 +6,10 @@ import {
   CloudIcon,
   CloudOffIcon,
   GiftIcon,
-  LoaderCircleIcon,
-  LogOutIcon,
   StethoscopeIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSession } from "@/auth/store";
-import { useLogout } from "@/auth/use-logout";
 import { atLocalTime, useFormatDate } from "@/i18n/calendar";
 import { useAppointments } from "@/lib/appointments";
 import { listLocalUsers, type LocalUser } from "@/lib/patients";
@@ -20,8 +17,7 @@ import { nextIsoDay } from "@/lib/reminders";
 import { AppointmentList } from "@/components/appointment-list";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ClockCard, HomeMonthEvents, SystemClockWarning, useHomeCalendar } from "@/components/home-clock";
 
 const homeRoute = getRouteApi("/app/home");
@@ -43,14 +39,17 @@ function useLocalUsers(userId: string | undefined): LocalUser[] {
   return users;
 }
 
-/** The clinic's appointments of the day picked on the home calendar (today unless another is picked). */
+/**
+ * The clinic's appointments of the day picked on the home calendar (today unless another is picked),
+ * as a section of the user card.
+ */
 function HomeAppointments({ day, today, users }: { day: string; today: string; users: LocalUser[] }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const range = useMemo(() => ({ from: atLocalTime(day, "00:00"), to: atLocalTime(nextIsoDay(day), "00:00") }), [day]);
   const appointments = useAppointments(range);
   return (
-    <Card className="w-full">
+    <>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <CalendarClockIcon className="size-5 text-muted-foreground" />
@@ -67,7 +66,7 @@ function HomeAppointments({ day, today, users }: { day: string; today: string; u
           <p className="text-sm text-muted-foreground">{t("appointments.emptyDay")}</p>
         )}
       </CardContent>
-    </Card>
+    </>
   );
 }
 
@@ -78,7 +77,6 @@ export function HomePage() {
   // Right after a first clinic started a free trial (src/pages/auth-layout.tsx).
   const { trialPlan, trialEndsAt } = homeRoute.useSearch();
   const formatDate = useFormatDate();
-  const { logOut, busy } = useLogout();
   const home = useHomeCalendar();
   const users = useLocalUsers(session?.userId);
   const isDoctor = users.some((user) => user.id === session?.userId && user.isDoctor);
@@ -94,14 +92,25 @@ export function HomePage() {
     <div className="flex w-full max-w-4xl flex-col gap-4">
       <SystemClockWarning />
       <div className="grid items-start gap-4 lg:grid-cols-2">
-        {/* The calendar first (the start side), the welcome card beside it. */}
+        {/* The calendar first (the start side); one card beside it: the user, then the day's appointments. */}
         <ClockCard home={home} />
-        <Card className="w-full">
+        <Card size="sm" className="w-full">
           <CardHeader>
-            <CardTitle>{t("home.welcome", { name: session.fullName || session.username })}</CardTitle>
-            <CardDescription>
-              <span dir="ltr">{session.username}</span>
-            </CardDescription>
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              {session.isAdmin && (
+                <BadgeCheckIcon className="size-5 fill-sky-500 text-white" aria-label={t("home.admin")}>
+                  <title>{t("home.admin")}</title>
+                </BadgeCheckIcon>
+              )}
+              {session.fullName || session.username}
+              <Badge variant="secondary">{role}</Badge>
+              {isDoctor && (
+                <Badge variant="outline">
+                  <StethoscopeIcon />
+                  {t("members.doctor.label")}
+                </Badge>
+              )}
+            </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 text-sm">
             {trialPlan && trialEndsAt && (
@@ -113,21 +122,6 @@ export function HomePage() {
                 </AlertDescription>
               </Alert>
             )}
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">{t("home.role")}:</span>
-              <Badge variant="secondary">{role}</Badge>
-              {session.isAdmin && (
-                <BadgeCheckIcon className="size-5 fill-sky-500 text-white" aria-label={t("home.admin")}>
-                  <title>{t("home.admin")}</title>
-                </BadgeCheckIcon>
-              )}
-              {isDoctor && (
-                <Badge variant="outline">
-                  <StethoscopeIcon />
-                  {t("members.doctor.label")}
-                </Badge>
-              )}
-            </div>
             <div className="flex items-center gap-2">
               {session.online ? (
                 <Badge>
@@ -143,15 +137,10 @@ export function HomePage() {
               <span className="text-muted-foreground">{t("home.offlineUntil", { date: offlineUntil })}</span>
             </div>
           </CardContent>
-          <CardFooter>
-            <Button variant="outline" onClick={logOut} disabled={busy}>
-              {busy ? <LoaderCircleIcon className="animate-spin" /> : <LogOutIcon data-icon="inline-start" />}
-              {t("home.logout")}
-            </Button>
-          </CardFooter>
+          <div className="border-t" />
+          <HomeAppointments day={home.picked.day ?? home.today} today={home.today} users={users} />
         </Card>
       </div>
-      <HomeAppointments day={home.picked.day ?? home.today} today={home.today} users={users} />
       {/* The month's occasions and birthdays: across the whole page, under both cards. */}
       <HomeMonthEvents home={home} />
     </div>

@@ -7,19 +7,22 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import { deleteAppointment, type Appointment } from "@/lib/appointments";
 import type { LocalUser } from "@/lib/patients";
 import { AppointmentDialog } from "@/components/appointment-dialog";
+import { PatientHealthTooltip } from "@/components/patient-health-tooltip";
 import { userNameIn } from "@/components/patient-parts";
 import { SyncBadge } from "@/components/sync-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 
 /** What is open over the list. */
 type Open = { kind: "edit" | "cancel"; appointment: Appointment };
 
 /**
- * Appointments, earliest first, each with its doctor and who booked it, to change
- * or cancel. "day": the appointments of one day, by time and patient (the home
- * page); "patient": one patient's, by date and time (the patient page).
+ * Appointments, earliest first, to change or cancel. "day": the appointments of
+ * one day, by patient and time only, the patient's blood type and alerts in a
+ * tooltip over their name (the home page); "patient": one patient's, by
+ * date and time, each with its doctor and who booked it (the patient page).
  */
 export function AppointmentList({
   appointments,
@@ -34,11 +37,14 @@ export function AppointmentList({
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const userName = userNameIn(users);
+  // The day view lists many appointments in a narrow card: one short line each, patient and time only.
+  const compact = view === "day";
+  const buttonSize = compact ? "icon-xs" : "icon-sm";
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
   const patientName = (appointment: Appointment) => appointment.patientName || t("treatments.unknown");
   const when = (appointment: Appointment) =>
-    formatDate(appointment.scheduledAt, view === "day" ? { timeStyle: "short" } : { dateStyle: "full", timeStyle: "short" });
+    formatDate(appointment.scheduledAt, compact ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "full", timeStyle: "short" });
 
   return (
     <>
@@ -46,34 +52,44 @@ export function AppointmentList({
         {appointments.map((appointment) => {
           const doctor = appointment.doctorId ? userName(appointment.doctorId) : null;
           return (
-            <li key={appointment.id} className="flex items-start gap-3 p-3 text-sm">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium tabular-nums">{when(appointment)}</span>
-                  {view === "day" && (
+            <li
+              key={appointment.id}
+              className={cn("flex gap-3 text-sm", compact ? "items-center px-3 py-0.5" : "items-start p-3")}
+            >
+              {compact ? (
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <PatientHealthTooltip patientId={appointment.patientId}>
                     <Link
                       to="/patients/$patientId"
                       params={{ patientId: appointment.patientId }}
-                      className="font-medium underline-offset-4 hover:underline"
+                      className="truncate font-medium underline-offset-4 hover:underline"
                     >
                       {patientName(appointment)}
                     </Link>
-                  )}
+                  </PatientHealthTooltip>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{when(appointment)}</span>
                   <SyncBadge state={appointment.syncState} />
                 </div>
-                <div className="text-xs text-muted-foreground">
-                  {t("appointments.doctor", {
-                    name: appointment.doctorId ? (doctor ?? t("treatments.performedByUnknown")) : t("appointments.noDoctor"),
-                  })}
-                  {" · "}
-                  {t("treatments.recordedBy", {
-                    name: (appointment.recordedBy && userName(appointment.recordedBy)) || t("treatments.unknown"),
-                  })}
+              ) : (
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium tabular-nums">{when(appointment)}</span>
+                    <SyncBadge state={appointment.syncState} />
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {t("appointments.doctor", {
+                      name: appointment.doctorId ? (doctor ?? t("treatments.performedByUnknown")) : t("appointments.noDoctor"),
+                    })}
+                    {" · "}
+                    {t("treatments.recordedBy", {
+                      name: (appointment.recordedBy && userName(appointment.recordedBy)) || t("treatments.unknown"),
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size={buttonSize}
                 aria-label={t("appointments.edit")}
                 title={t("appointments.edit")}
                 onClick={() => setOpen({ kind: "edit", appointment })}
@@ -82,7 +98,7 @@ export function AppointmentList({
               </Button>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size={buttonSize}
                 className="text-destructive"
                 aria-label={t("appointments.cancel")}
                 title={t("appointments.cancel")}
