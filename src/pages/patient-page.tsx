@@ -26,6 +26,7 @@ import { AppointmentList } from "@/components/appointment-list";
 import { MedicalAlertDialog } from "@/components/medical-alert-dialog";
 import { PatientDialog } from "@/components/patient-dialog";
 import {
+  defaultDoctor,
   defaultPerformer,
   PATIENT_PAGE_CLASS,
   PatientBackLink,
@@ -166,6 +167,7 @@ export function PatientPage() {
         patientId={patient.id}
         patientName={name}
         users={users}
+        defaultDoctor={defaultDoctor(session, users)}
         onSaved={close}
       />
       <PaymentDialog

@@ -33,6 +33,7 @@ export function AppointmentDialog({
   patientName,
   appointment,
   users,
+  defaultDoctor,
   onSaved,
 }: {
   open: boolean;
@@ -42,6 +43,8 @@ export function AppointmentDialog({
   appointment?: Appointment;
   /** Everyone known here: the doctors among them can be picked. */
   users: LocalUser[];
+  /** Picked for a new appointment: the user logged in if a doctor; "" or omitted leaves it without one. */
+  defaultDoctor?: string;
   onSaved: () => void;
 }) {
   return (
@@ -54,6 +57,7 @@ export function AppointmentDialog({
             patientName={patientName}
             appointment={appointment}
             users={users}
+            defaultDoctor={defaultDoctor}
             onSaved={onSaved}
             onCancel={() => onOpenChange(false)}
           />
@@ -68,6 +72,7 @@ function AppointmentForm({
   patientName,
   appointment,
   users,
+  defaultDoctor,
   onSaved,
   onCancel,
 }: {
@@ -75,6 +80,7 @@ function AppointmentForm({
   patientName: string;
   appointment?: Appointment;
   users: LocalUser[];
+  defaultDoctor?: string;
   onSaved: () => void;
   onCancel: () => void;
 }) {
@@ -92,7 +98,7 @@ function AppointmentForm({
     defaultValues: {
       scheduledOn: localIsoDate(scheduledAt),
       scheduledTime: localTimeOfDay(scheduledAt),
-      doctorId: appointment?.doctorId ?? NO_DOCTOR,
+      doctorId: (appointment ? appointment.doctorId : defaultDoctor) || NO_DOCTOR,
     },
   });
 

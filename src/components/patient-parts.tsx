@@ -64,6 +64,11 @@ export function defaultPerformer(session: Session, users: LocalUser[]) {
   return users.some((user) => user.id === session.userId && user.isDoctor) ? session.userId : "";
 }
 
+/** The doctor picked for a new appointment: the user logged in if a doctor, otherwise the first doctor listed. */
+export function defaultDoctor(session: Session, users: LocalUser[]) {
+  return defaultPerformer(session, users) || (users.find((user) => user.isDoctor)?.id ?? "");
+}
+
 /** Back to the patient list, or, from one of a patient's records, back to the patient. */
 export function PatientBackLink({ patientId }: { patientId?: string }) {
   const { t } = useTranslation();
