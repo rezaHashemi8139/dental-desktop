@@ -185,9 +185,56 @@ impl Api {
         self.call("AuthService", "ConfirmKeyRotation", &request, Some(token)).await
     }
 
-    /// Who may log in on the session's installation. Any member may call it.
-    pub async fn list_members(&self, token: &str) -> Result<proto::ListMembersResponse, ApiError> {
-        self.call("MemberService", "ListMembers", &proto::ListMembersRequest {}, Some(token)).await
+    /// Who may log in on the session's installation, and with `include_ended` also
+    /// those whose employment ended. Any member may call it.
+    pub async fn list_members(&self, token: &str, include_ended: bool) -> Result<proto::ListMembersResponse, ApiError> {
+        self.call("MemberService", "ListMembers", &proto::ListMembersRequest { include_ended }, Some(token)).await
+    }
+
+    /// The owner's clinics where an account works or worked. The clinic owner only.
+    pub async fn list_employee_clinics(
+        &self,
+        token: &str,
+        request: &proto::ListEmployeeClinicsRequest,
+    ) -> Result<proto::ListEmployeeClinicsResponse, ApiError> {
+        self.call("MemberService", "ListEmployeeClinics", request, Some(token)).await
+    }
+
+    /// Ends another member's employment, here or at several of the owner's clinics. The clinic owner only.
+    pub async fn end_employment(
+        &self,
+        token: &str,
+        request: &proto::EndEmploymentRequest,
+    ) -> Result<proto::EndEmploymentResponse, ApiError> {
+        self.call("MemberService", "EndEmployment", request, Some(token)).await
+    }
+
+    /// Ends the session user's own employment; their sessions in this clinic end with it.
+    pub async fn end_my_employment(
+        &self,
+        token: &str,
+        request: &proto::EndMyEmploymentRequest,
+    ) -> Result<proto::EndMyEmploymentResponse, ApiError> {
+        self.call("MemberService", "EndMyEmployment", request, Some(token)).await
+    }
+
+    /// Starts a new employment period for a member whose employment ended, here or at
+    /// several of the owner's clinics. The clinic owner only.
+    pub async fn restart_employment(
+        &self,
+        token: &str,
+        request: &proto::RestartEmploymentRequest,
+    ) -> Result<proto::RestartEmploymentResponse, ApiError> {
+        self.call("MemberService", "RestartEmployment", request, Some(token)).await
+    }
+
+    /// A member's employment events at this clinic, oldest first. Any member may call it.
+    pub async fn list_employment_history(
+        &self,
+        token: &str,
+        request: &proto::ListEmploymentHistoryRequest,
+    ) -> Result<proto::ListEmploymentHistoryResponse, ApiError> {
+        self.call("MemberService", "ListEmploymentHistory", request, Some(token)).await
     }
 
     /// The account with an identification code; NOT_FOUND "user_not_found" if none. Clinic admins only.

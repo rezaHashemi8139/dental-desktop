@@ -43,6 +43,9 @@ pub const FINANCE_MANAGE_ALL: &str = "finance.manageAll";
 pub const WORK_HOURS_OWN: &str = "workHours.own";
 pub const WORK_HOURS_VIEW_ALL: &str = "workHours.viewAll";
 pub const WORK_HOURS_MANAGE_ALL: &str = "workHours.manageAll";
+pub const EMPLOYEES_VIEW: &str = "employees.view";
+/// Ending and restarting employment. The server also requires the clinic owner.
+pub const EMPLOYEES_EMPLOYMENT: &str = "employees.employment";
 pub const EMPLOYEES_ADD: &str = "employees.add";
 pub const EMPLOYEES_EDIT: &str = "employees.edit";
 pub const ROLES_MANAGE: &str = "employees.roles";
@@ -85,6 +88,8 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(WORK_HOURS_OWN, &[]),
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
+    permission(EMPLOYEES_VIEW, &[]),
+    permission(EMPLOYEES_EMPLOYMENT, &[EMPLOYEES_VIEW]),
     permission(EMPLOYEES_ADD, &[]),
     permission(EMPLOYEES_EDIT, &[]),
     permission(ROLES_MANAGE, &[]),

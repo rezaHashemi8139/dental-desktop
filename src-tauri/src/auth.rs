@@ -384,6 +384,11 @@ pub(crate) fn server_error(code: &str, reason: &str) -> Message {
         "not_admin" => err("members.errors.notAdmin"),
         "user_not_found" => err("members.errors.userNotFound"),
         "already_member" => err("members.errors.alreadyMember"),
+        EMPLOYMENT_ENDED => err("auth.errors.employmentEnded"),
+        "employment_restart_required" => err("members.errors.restartRequired"),
+        "employment_already_ended" => err("employees.errors.alreadyEnded"),
+        "employment_active" => err("employees.errors.alreadyActive"),
+        "cannot_remove_owner" => err("employees.errors.owner"),
         crate::api::UPDATE_REQUIRED => err(crate::update::REQUIRED_ERROR),
         crate::api::UNAUTHENTICATED => err(SESSION_REJECTED_ERROR),
         TOO_MANY_ATTEMPTS => err("auth.errors.tooManyAttempts").with("minutes", TOO_MANY_ATTEMPTS_WAIT / 60),
@@ -396,13 +401,18 @@ pub(crate) fn server_unavailable(code: &str) -> bool {
     matches!(code, "unavailable" | "internal" | "unknown" | "deadline_exceeded" | "resource_exhausted")
 }
 
+/// The server's reason when the user's employment at this clinic has ended (members
+/// whose employment ended stay listed on the server, but cannot log in).
+const EMPLOYMENT_ENDED: &str = "employment_ended";
+
 /// Server refusals that end the user's access to this installation, offline included:
-/// no longer a member, account or computer blocked, or the clinic's subscription
-/// no longer covers it.
+/// no longer a member or employed here, account or computer blocked, or the clinic's
+/// subscription no longer covers it.
 fn access_revoked(reason: &str) -> bool {
     matches!(
         reason,
         "not_a_member"
+            | EMPLOYMENT_ENDED
             | "user_disabled"
             | "installation_revoked"
             | "no_clinic"
@@ -649,6 +659,17 @@ fn forget_outdated_password(ctx: &Context, installation: &Installation, username
     forget_offline_user(ctx, installation, username)
 }
 
+/// Removes the vault entry of the user `user_id` (32 hex digits), e.g. once their
+/// employment here ended: they can no longer log in offline on this computer.
+pub fn forget_offline_member(ctx: &Context, user_id: &str) -> Result<(), Message> {
+    let Some(installation) = Installation::load(&ctx.data_dir).map_err(internal)? else {
+        return Ok(());
+    };
+    let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
+    vault.remove_user(user_id);
+    vault.save().map_err(internal)
+}
+
 /// Removes a user's vault entry: they can no longer log in offline on this computer.
 fn forget_offline_user(ctx: &Context, installation: &Installation, username: &str) -> Result<(), Message> {
     let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
@@ -871,7 +892,7 @@ async fn finish_online_login(
 /// The members' details from the server, read again, so a birth date or doctor
 /// flag set elsewhere shows without logging in again. Any member may ask.
 pub async fn member_details(ctx: &Context, token: &str) -> Result<Vec<MemberDetails>, String> {
-    let members = ctx.api.list_members(token).await.map_err(|e| e.to_string())?.members;
+    let members = ctx.api.list_members(token, false).await.map_err(|e| e.to_string())?.members;
     Ok(members.iter().filter_map(members::details).collect())
 }
 
@@ -879,7 +900,7 @@ pub async fn member_details(ctx: &Context, token: &str) -> Result<Vec<MemberDeta
 /// installation, so a user removed on the server cannot keep logging in offline.
 /// Returns the members' details.
 async fn sync_members(ctx: &Context, installation: &Installation, token: &str) -> Vec<MemberDetails> {
-    let members = match ctx.api.list_members(token).await {
+    let members = match ctx.api.list_members(token, false).await {
         Ok(response) => response.members,
         Err(e) => {
             eprintln!("Member list not synced: {e}");

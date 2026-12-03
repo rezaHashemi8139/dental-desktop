@@ -84,7 +84,7 @@ export function PatientsPage() {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <div className="relative">
-          <SearchIcon className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="pointer-events-none absolute inset-s-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             className="ps-8"
             type="search"

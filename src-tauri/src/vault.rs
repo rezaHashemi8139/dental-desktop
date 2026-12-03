@@ -191,6 +191,11 @@ impl Vault {
         self.users.retain(|entry| !entry.username.eq_ignore_ascii_case(username));
     }
 
+    /// Removes the entry of the user whose (hex) id is `user_id`.
+    pub fn remove_user(&mut self, user_id: &str) {
+        self.users.retain(|entry| entry.user_id != user_id);
+    }
+
     /// Whether anyone has logged in online here, so can log in offline.
     pub fn has_users(&self) -> bool {
         !self.users.is_empty()

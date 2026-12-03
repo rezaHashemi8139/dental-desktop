@@ -7,6 +7,7 @@ import {
   HouseIcon,
   ShieldCheckIcon,
   UsersIcon,
+  UsersRoundIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -37,6 +38,9 @@ export function AppSidebar() {
         {workHours && <SidebarLink to="/work-hours" exact icon={ClockIcon} label={t("nav.workHours")} />}
         {workHours && (
           <SidebarLink to="/work-hours/report" icon={FileChartColumnIcon} label={t("nav.workHoursReport")} />
+        )}
+        {can(session, "employees.view") && (
+          <SidebarLink to="/employees" icon={UsersRoundIcon} label={t("nav.employees")} />
         )}
         {can(session, "employees.roles") && <SidebarLink to="/roles" icon={ShieldCheckIcon} label={t("nav.roles")} />}
         {canAny(session, DATABASE_PERMISSIONS) && (

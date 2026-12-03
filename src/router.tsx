@@ -14,6 +14,7 @@ import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
 import { DatabasePage } from "@/pages/database-page";
+import { EmployeesPage } from "@/pages/employees-page";
 import { HomePage } from "@/pages/home-page";
 import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
@@ -40,6 +41,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  *              │ both work-hours pages only while they are turned on in Settings
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
  * /database    │ backups and clearing the clinic database
+ * /employees   │ everyone who works or worked at the clinic: employment status, history, ending and restarting
  * /roles       │ roles, their permissions, and who has which
  * /subscription┘ the owner's subscription; the only page of a restricted (billing-only) login
  *
@@ -186,6 +188,13 @@ const databaseRoute = createRoute({
   component: DatabasePage,
 });
 
+const employeesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "employees",
+  beforeLoad: requireAny("employees.view"),
+  component: EmployeesPage,
+});
+
 const rolesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "roles",
@@ -210,6 +219,7 @@ const routeTree = rootRoute.addChildren([
     patientFinanceRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
     databaseRoute,
+    employeesRoute,
     rolesRoute,
     subscriptionRoute,
   ]),

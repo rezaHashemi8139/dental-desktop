@@ -5,6 +5,7 @@ import { IDENTITY_CODE_PATTERN, LICENSE_NUMBER_PATTERN, PHONE_PATTERN, POSTAL_CO
 import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
 import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
+import { MAX_EMPLOYMENT_REASON } from "@/lib/employment";
 import { BLOOD_TYPES } from "@/lib/patients";
 import {
   PAYMENT_KINDS,
@@ -386,3 +387,13 @@ export const roleSchema = z.object({
   description: z.string().trim(),
 });
 export type RoleValues = z.infer<typeof roleSchema>;
+
+// --- Employment (src/components/end-employment-dialog.tsx, end-my-employment-dialog.tsx) ---
+
+const employmentReason = z.string().trim().max(MAX_EMPLOYMENT_REASON, message("employees.validation.reasonTooLong"));
+
+export const endEmploymentSchema = z.object({ reason: employmentReason });
+export type EndEmploymentValues = z.infer<typeof endEmploymentSchema>;
+
+export const endMyEmploymentSchema = z.object({ reason: employmentReason, accountPassword: required });
+export type EndMyEmploymentValues = z.infer<typeof endMyEmploymentSchema>;

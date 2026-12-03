@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { ChevronsUpDownIcon, LoaderCircleIcon, LockIcon, LogOutIcon, UserPenIcon } from "lucide-react";
+import { ChevronsUpDownIcon, LoaderCircleIcon, LockIcon, LogOutIcon, UserPenIcon, UserXIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { lockSession, type Session } from "@/auth/session";
 import { setSession } from "@/auth/store";
 import { useLogout } from "@/auth/use-logout";
 import { useTodayBirthdays } from "@/lib/birthdays";
+import { EndMyEmploymentDialog } from "@/components/end-my-employment-dialog";
 import { ColorfulPartyHat } from "@/components/party-hat-icon";
 import { ProfileDialog } from "@/components/profile-dialog";
 import { Button } from "@/components/ui/button";
@@ -28,14 +29,15 @@ import { cn } from "@/lib/utils";
 
 /**
  * The logged-in user, at the bottom of the sidebar. Opens a menu to edit the
- * profile, lock the app (the lock screen, src/pages/lock-screen.tsx) or log out,
- * after confirming. A restricted (billing-only) login cannot be locked: it has no
+ * profile, lock the app (the lock screen, src/pages/lock-screen.tsx), end one's
+ * own employment at the clinic (not the owner) or log out, after confirming. A restricted (billing-only) login cannot be locked: it has no
  * clinic data to protect.
  */
 export function UserMenu({ session }: { session: Session }) {
   const { t } = useTranslation();
   const [profileOpen, setProfileOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
   const birthday = useTodayBirthdays().mine;
 
   async function lock() {
@@ -79,6 +81,13 @@ export function UserMenu({ session }: { session: Session }) {
               {t("account.menu.lock")}
             </DropdownMenuItem>
           )}
+          {/* Anyone but the clinic owner may leave the clinic. Online only: only then is the owner known. */}
+          {session.online && !session.billing && !session.isOwner && (
+            <DropdownMenuItem variant="destructive" onSelect={() => setLeaveOpen(true)}>
+              <UserXIcon />
+              {t("account.menu.endMyEmployment")}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setLogoutOpen(true)}>
             <LogOutIcon />
@@ -88,6 +97,7 @@ export function UserMenu({ session }: { session: Session }) {
       </DropdownMenu>
 
       <ProfileDialog open={profileOpen} onOpenChange={setProfileOpen} />
+      <EndMyEmploymentDialog open={leaveOpen} onOpenChange={setLeaveOpen} />
       <LogoutDialog open={logoutOpen} onOpenChange={setLogoutOpen} />
     </>
   );

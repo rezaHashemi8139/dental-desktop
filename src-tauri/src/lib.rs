@@ -9,6 +9,7 @@ mod caps_lock;
 mod clock;
 mod connectivity;
 mod device;
+mod employment;
 mod languages;
 mod localdb;
 mod lockdown;
@@ -622,6 +623,138 @@ async fn set_member_doctor(
         .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     save_changed_member(&state, &stored);
     Ok(stored.is_doctor)
+}
+
+// --- Employment (employment.rs): kept on the server, which enforces it ---------
+
+/// The token of an online session that passes `check`; otherwise `employees.errors.needsServer`.
+fn employment_token(state: &AuthState, check: fn(&SessionInfo) -> Result<(), Message>) -> Result<Zeroizing<String>, Message> {
+    with_session(state, |session| {
+        check(&session.info)?;
+        session
+            .token()
+            .map(|token| Zeroizing::new(token.to_owned()))
+            .ok_or_else(|| Message::new("employees.errors.needsServer"))
+    })
+}
+
+/// Everyone who works or worked at the clinic, with their employment status. Online only.
+#[tauri::command]
+async fn list_employees(app: AppHandle, state: State<'_, AuthState>) -> Result<Vec<employment::Employee>, Message> {
+    let token = employment_token(&state, employment::check_view)?;
+    employment::list(&state.ctx.api, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// An employee's employment periods at the clinic, oldest first. Online only.
+#[tauri::command]
+async fn employment_history(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    user_id: String,
+) -> Result<Vec<employment::Period>, Message> {
+    let token = employment_token(&state, employment::check_view)?;
+    employment::history(&state.ctx.api, &token, &user_id)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// The owner's clinics where an employee works or worked, this one first: where
+/// their employment can be ended or restarted at once (the clinic owner, online).
+#[tauri::command]
+async fn employee_clinics(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    user_id: String,
+) -> Result<Vec<employment::EmployeeClinic>, Message> {
+    let token = employment_token(&state, employment::check_manage)?;
+    employment::clinics(&state.ctx.api, &token, &user_id)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// Ends an employee's employment at the owner's clinics `clinic_ids` (32 hex digits
+/// each; none: this clinic only), all or none (the clinic owner, online). The server
+/// refuses them at once on every computer of those clinics. When this clinic is one
+/// of them, their offline access on this computer goes too; other computers drop it
+/// at their next online login.
+#[tauri::command]
+async fn end_employment(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    user_id: String,
+    clinic_ids: Vec<String>,
+    reason: String,
+) -> Result<employment::Employee, Message> {
+    let token = employment_token(&state, employment::check_manage)?;
+    let employee = employment::end(&state.ctx.api, &token, &user_id, &clinic_ids, &reason)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
+    if employee.status == employment::EmploymentStatus::Ended {
+        if let Err(e) = auth::forget_offline_member(&state.ctx, &employee.user_id) {
+            eprintln!("Employment ended, but offline access not removed here: {} {:?}", e.key, e.params);
+        }
+    }
+    Ok(employee)
+}
+
+/// Starts a new employment period for an employee at the owner's clinics
+/// `clinic_ids` where it ended (none: this clinic only), all or none (the clinic
+/// owner, online): they can log in again on any computer of those clinics.
+#[tauri::command]
+async fn restart_employment(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    user_id: String,
+    clinic_ids: Vec<String>,
+) -> Result<employment::Employee, Message> {
+    let token = employment_token(&state, employment::check_manage)?;
+    employment::restart(&state.ctx.api, &token, &user_id, &clinic_ids)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// An unlocked online session of an employee other than the clinic owner.
+fn unlocked_online_employee(session: Option<&Session>) -> Result<&Session, Message> {
+    let session = open_session(session)?;
+    if session.info.locked {
+        return Err(Message::new(LOCKED_ERROR));
+    }
+    employment::check_leave(&session.info)?;
+    if session.token().is_none() {
+        return Err(Message::new("employees.errors.needsServer"));
+    }
+    Ok(session)
+}
+
+/// Ends the logged-in employee's own employment (not the owner, online), once they
+/// proved it is them with their account password. Their session ends with it, and
+/// their offline access on this computer.
+#[tauri::command]
+async fn end_my_employment(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    account_password: String,
+    reason: String,
+) -> Result<(), Message> {
+    let account_password = Zeroizing::new(account_password);
+    let Ok(_busy) = state.busy.try_lock() else {
+        return Err(Message::new("auth.errors.busy"));
+    };
+    let (token, user_id) =
+        with_account_password(&app, &state, &account_password, "ending own employment", unlocked_online_employee, |session| {
+            let token = session.token().expect("checked by unlocked_online_employee");
+            Ok((Zeroizing::new(token.to_owned()), session.info.user_id.clone()))
+        })
+        .await?;
+    employment::end_mine(&state.ctx.api, &token, &reason)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
+    // Closes the database. No logout call: the server already ended the session.
+    drop(state.session.lock().unwrap().take());
+    if let Err(e) = auth::forget_offline_member(&state.ctx, &user_id) {
+        eprintln!("Employment ended, but offline access not removed here: {} {:?}", e.key, e.params);
+    }
+    Ok(())
 }
 
 // --- Roles and permissions (roles.rs): local only, never synced ---------------
@@ -1824,6 +1957,12 @@ pub fn run() {
             delete_pending_member,
             set_member_birth_date,
             set_member_doctor,
+            list_employees,
+            employment_history,
+            employee_clinics,
+            end_employment,
+            restart_employment,
+            end_my_employment,
             permission_catalog,
             list_roles,
             save_role,
