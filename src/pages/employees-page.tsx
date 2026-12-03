@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { HistoryIcon, LoaderCircleIcon, UserCheckIcon, UsersRoundIcon, UserXIcon } from "lucide-react";
+import { HistoryIcon, LoaderCircleIcon, UserCheckIcon, UserPlusIcon, UsersRoundIcon, UserXIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
@@ -8,6 +8,7 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import { listEmployees, type Employee } from "@/lib/employment";
 import { EmploymentHistoryDialog } from "@/components/employment-history-dialog";
 import { EndEmploymentDialog } from "@/components/end-employment-dialog";
+import { MemberDialog } from "@/components/member-dialog";
 import { RestartEmploymentDialog } from "@/components/restart-employment-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -22,7 +23,8 @@ type Open = { kind: "history" | "end" | "restart"; employee: Employee };
  * keeps and enforces employment), with their status, when their current or latest
  * employment started and when it ended. Each has their history; the clinic owner
  * can end an active employee's employment or restart an ended one's (Rust and the
- * server check it again). Needs the server: loaded again when it comes back.
+ * server check it again). Those allowed may add a new colleague. Needs the server:
+ * loaded again when it comes back.
  */
 export function EmployeesPage() {
   const { t } = useTranslation();
@@ -32,6 +34,7 @@ export function EmployeesPage() {
   const [employees, setEmployees] = useState<Employee[] | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -60,11 +63,21 @@ export function EmployeesPage() {
   return (
     <Card className="w-full max-w-5xl">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <UsersRoundIcon className="size-5 text-muted-foreground" />
-          {t("employees.title")}
-        </CardTitle>
-        <CardDescription>{t("employees.description")}</CardDescription>
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <CardTitle className="flex items-center gap-2">
+              <UsersRoundIcon className="size-5 text-muted-foreground" />
+              {t("employees.title")}
+            </CardTitle>
+            <CardDescription>{t("employees.description")}</CardDescription>
+          </div>
+          {can(session, "employees.add") && (
+            <Button size="sm" onClick={() => setAdding(true)}>
+              <UserPlusIcon data-icon="inline-start" />
+              {t("members.add")}
+            </Button>
+          )}
+        </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {error && (
@@ -151,6 +164,7 @@ export function EmployeesPage() {
       <EmploymentHistoryDialog employee={dialogFor("history")} onOpenChange={close} />
       <EndEmploymentDialog employee={dialogFor("end")} onOpenChange={close} onEnded={changed} />
       <RestartEmploymentDialog employee={dialogFor("restart")} onOpenChange={close} onRestarted={changed} />
+      <MemberDialog open={adding} onOpenChange={setAdding} onCreated={() => void load()} />
     </Card>
   );
 }

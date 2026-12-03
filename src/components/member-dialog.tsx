@@ -47,7 +47,7 @@ function lookupKey(code: string): string {
  * (only their own details go to the server, with no username or password): they
  * can log in once they sign up with the same code. Without the server, the user
  * waits on this computer until a sync sends them. Any clinic member may add one.
- * Opened from Settings and the work hours page.
+ * Opened from Settings, the work hours page and the employees page.
  */
 export function MemberDialog({
   open,
