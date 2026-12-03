@@ -21,7 +21,7 @@ import {
   type Role,
 } from "@/lib/roles";
 import { RoleAccessDialog, useRoleName } from "@/components/role-access";
-import { RoleEditorDialog, type RoleDraft } from "@/components/role-editor-dialog";
+import { NEW_ROLE, RoleEditorDialog, type RoleDraft } from "@/components/role-editor-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,7 +39,7 @@ interface RolesData {
 
 /** What is open over the page. */
 type Open =
-  | { kind: "edit"; draft: RoleDraft }
+  | { kind: "edit"; draft: RoleDraft | typeof NEW_ROLE }
   | { kind: "access"; title: string; description: string; permissions: Permission[] }
   | { kind: "delete"; role: Role };
 
@@ -97,7 +97,7 @@ export function RolesPage() {
           </div>
           <Button
             disabled={!data}
-            onClick={() => setOpen({ kind: "edit", draft: { id: null, name: "", description: "", permissions: [] } })}
+            onClick={() => setOpen({ kind: "edit", draft: NEW_ROLE })}
           >
             <PlusIcon data-icon="inline-start" />
             {t("roles.list.add")}
@@ -178,7 +178,6 @@ export function RolesPage() {
             onOpenChange={(next) => !next && close()}
             draft={open?.kind === "edit" ? open.draft : null}
             catalog={data.catalog}
-            roles={data.roles}
             onSaved={saved}
           />
           <RoleAccessDialog

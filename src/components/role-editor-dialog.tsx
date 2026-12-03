@@ -1,7 +1,18 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowRightIcon, LoaderCircleIcon, SearchIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  CalculatorIcon,
+  ConciergeBellIcon,
+  FilePlusIcon,
+  HandHelpingIcon,
+  LoaderCircleIcon,
+  SearchIcon,
+  StethoscopeIcon,
+  UsersIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { roleSchema, type RoleValues } from "@/auth/schemas";
 import { useSession } from "@/auth/store";
@@ -17,11 +28,10 @@ import {
   type Permission,
   type PermissionCatalog,
   type PermissionInfo,
-  type Role,
+  type RoleTemplate,
 } from "@/lib/roles";
 import { FormField } from "@/components/form-field";
-import { RoleAccessSummary, useRoleName } from "@/components/role-access";
-import { SelectField } from "@/components/select-field";
+import { RoleAccessSummary } from "@/components/role-access";
 import { TextareaField } from "@/components/textarea-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -39,14 +49,23 @@ export interface RoleDraft {
   permissions: Permission[];
 }
 
-/** The "start from" choice of a new role: nothing, a template ("template:<key>") or a role to copy ("role:<id>"). */
-type StartFrom = "scratch" | `template:${string}` | `role:${string}`;
+/** What the editor opens with: a draft, or `NEW_ROLE` to first pick what a new role starts from. */
+export const NEW_ROLE = "new";
+
+const TEMPLATE_ICONS: Record<RoleTemplate["key"], LucideIcon> = {
+  doctor: StethoscopeIcon,
+  assistant: HandHelpingIcon,
+  receptionist: ConciergeBellIcon,
+  accountant: CalculatorIcon,
+  staff: UsersIcon,
+};
 
 /**
- * Creates or edits a role in two steps: its name, description and permissions,
- * grouped by part of the app with a switch per group and a search; then a review
- * of what it will and will not allow, before it is saved. Picking a permission
- * also picks the ones it needs. Only permissions the user has can be given.
+ * Creates or edits a role. A new one first picks a ready-made role or an empty
+ * one; then come its name, description and permissions, grouped by part of the
+ * app with a switch per group and a search; then a review of what it will and
+ * will not allow, before it is saved. Picking a permission also picks the ones it
+ * needs. Only permissions the user has can be given.
  * Opened from the roles page (src/pages/roles-page.tsx).
  */
 export function RoleEditorDialog({
@@ -54,56 +73,150 @@ export function RoleEditorDialog({
   onOpenChange,
   draft,
   catalog,
-  roles,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  draft: RoleDraft | null;
+  draft: RoleDraft | typeof NEW_ROLE | null;
   catalog: PermissionCatalog;
-  /** Every role, to start a new one from. */
-  roles: Role[];
   onSaved: () => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-2xl">
-        {/* A new form each time the dialog opens. */}
-        {open && draft && (
-          <RoleForm draft={draft} catalog={catalog} roles={roles} onSaved={onSaved} onCancel={() => onOpenChange(false)} />
-        )}
+        {/* A new editor each time the dialog opens. */}
+        {open && draft && <RoleEditor draft={draft} catalog={catalog} onSaved={onSaved} onCancel={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RoleEditor({
+  draft,
+  catalog,
+  onSaved,
+  onCancel,
+}: {
+  draft: RoleDraft | typeof NEW_ROLE;
+  catalog: PermissionCatalog;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const [picked, setPicked] = useState(draft === NEW_ROLE ? null : draft);
+  if (!picked) return <RoleStartPicker catalog={catalog} onPick={setPicked} onCancel={onCancel} />;
+  return <RoleForm draft={picked} catalog={catalog} onSaved={onSaved} onCancel={onCancel} />;
+}
+
+/** The first step of a new role: a ready-made role to start from, or an empty one. */
+function RoleStartPicker({
+  catalog,
+  onPick,
+  onCancel,
+}: {
+  catalog: PermissionCatalog;
+  onPick: (draft: RoleDraft) => void;
+  onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const session = useSession();
+  if (!session) return null;
+
+  const total = catalog.permissions.length;
+  const templates = catalog.templates.map((template) => ({
+    template,
+    name: t(`roles.templates.${template.key}.name`),
+    description: t(`roles.templates.${template.key}.description`),
+    // Only what the user may give; what that needs comes along.
+    permissions: grant(catalog, [], template.permissions.filter((key) => session.permissions.includes(key))),
+  }));
+
+  return (
+    <div className="flex flex-col gap-4">
+      <DialogHeader>
+        <DialogTitle>{t("roles.editor.addTitle")}</DialogTitle>
+        <DialogDescription>{t("roles.editor.pickDescription")}</DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {templates.map(({ template, name, description, permissions }) => (
+          <StartChoice
+            key={template.key}
+            icon={TEMPLATE_ICONS[template.key]}
+            title={name}
+            description={description}
+            count={t("roles.summary.count", { count: permissions.length, total })}
+            onClick={() => onPick({ id: null, name, description, permissions })}
+          />
+        ))}
+        <StartChoice
+          icon={FilePlusIcon}
+          title={t("roles.editor.fromScratch")}
+          description={t("roles.editor.fromScratchHint")}
+          onClick={() => onPick({ id: null, name: "", description: "", permissions: [] })}
+        />
+      </div>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel}>
+          {t("roles.editor.cancel")}
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+/** One card of the start picker. */
+function StartChoice({
+  icon: Icon,
+  title,
+  description,
+  count,
+  onClick,
+}: {
+  icon: LucideIcon;
+  title: string;
+  description: string;
+  /** How many permissions it starts with; none for an empty role. */
+  count?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="flex items-start gap-3 rounded-lg border p-3 text-start transition-colors outline-none hover:border-primary/50 hover:bg-muted/50 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+      onClick={onClick}
+    >
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+        <Icon className="size-5" />
+      </span>
+      <span className="flex min-w-0 flex-col gap-1">
+        <span className="text-sm font-medium">{title}</span>
+        <span className="text-xs text-muted-foreground">{description}</span>
+        {count && <span className="text-xs text-muted-foreground tabular-nums">{count}</span>}
+      </span>
+    </button>
   );
 }
 
 function RoleForm({
   draft,
   catalog,
-  roles,
   onSaved,
   onCancel,
 }: {
   draft: RoleDraft;
   catalog: PermissionCatalog;
-  roles: Role[];
   onSaved: () => void;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
   const session = useSession();
-  const roleName = useRoleName();
   const [permissions, setPermissions] = useState(draft.permissions);
   const [query, setQuery] = useState("");
-  const [start, setStart] = useState<StartFrom | "">("");
   const [reviewing, setReviewing] = useState<RoleValues | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<RustMessage | null>(null);
   const {
     register,
     handleSubmit,
-    getValues,
-    setValue,
     formState: { errors },
   } = useForm<RoleValues>({
     resolver: zodResolver(roleSchema),
@@ -128,32 +241,6 @@ function RoleForm({
     const keys = items.map(({ key }) => key).filter(mine);
     setPermissions((current) => (on ? grant(catalog, current, keys) : revoke(catalog, current, keys)));
   };
-
-  const startOptions = [
-    { value: "scratch", label: t("roles.editor.fromScratch") },
-    ...catalog.templates.map((template) => ({
-      value: `template:${template.key}`,
-      label: t("roles.editor.fromTemplate", { name: t(`roles.templates.${template.key}.name`) }),
-    })),
-    ...roles.map((role) => ({ value: `role:${role.id}`, label: t("roles.editor.fromRole", { name: roleName(role) }) })),
-  ];
-
-  function startFrom(value: StartFrom) {
-    setStart(value);
-    const [kind, key] = value.split(/:(.*)/);
-    const template = kind === "template" ? catalog.templates.find((candidate) => candidate.key === key) : undefined;
-    const role = kind === "role" ? roles.find((candidate) => candidate.id === key) : undefined;
-    const source = template?.permissions ?? role?.permissions ?? [];
-    // Only what the user may give; what that needs comes along.
-    setPermissions(grant(catalog, [], source.filter(mine)));
-    if (!getValues("name").trim()) {
-      const name = template ? t(`roles.templates.${template.key}.name`) : role ? t("roles.editor.copyName", { name: roleName(role) }) : "";
-      setValue("name", name.slice(0, ROLE_NAME_MAX));
-    }
-    if (template && !getValues("description").trim()) {
-      setValue("description", t(`roles.templates.${template.key}.description`));
-    }
-  }
 
   async function save(values: RoleValues) {
     setSaving(true);
@@ -217,17 +304,6 @@ function RoleForm({
         rows={2}
         {...register("description")}
       />
-      {!draft.id && (
-        <SelectField
-          id="role-start"
-          label={t("roles.fields.startFrom")}
-          placeholder={t("roles.editor.fromScratch")}
-          error={null}
-          options={startOptions}
-          value={start}
-          onValueChange={(value) => startFrom(value as StartFrom)}
-        />
-      )}
 
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
