@@ -12,7 +12,7 @@ import {
   WalletIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSession } from "@/auth/store";
+import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
@@ -93,16 +93,18 @@ export function PatientFinancePage() {
         description={t("payments.localOnly")}
         patient={patient}
         actions={
-          <>
-            <Button variant="outline" onClick={() => setOpen({ kind: "payment", paymentKind: "refund" })}>
-              <Undo2Icon data-icon="inline-start" />
-              {t("payments.addRefund")}
-            </Button>
-            <Button onClick={() => setOpen({ kind: "payment", paymentKind: "payment" })}>
-              <PlusIcon data-icon="inline-start" />
-              {t("payments.add")}
-            </Button>
-          </>
+          can(session, "finance.record") && (
+            <>
+              <Button variant="outline" onClick={() => setOpen({ kind: "payment", paymentKind: "refund" })}>
+                <Undo2Icon data-icon="inline-start" />
+                {t("payments.addRefund")}
+              </Button>
+              <Button onClick={() => setOpen({ kind: "payment", paymentKind: "payment" })}>
+                <PlusIcon data-icon="inline-start" />
+                {t("payments.add")}
+              </Button>
+            </>
+          )
         }
       />
 
@@ -110,10 +112,14 @@ export function PatientFinancePage() {
         list={fees}
         received={payments.balance}
         userName={userName}
-        onEdit={(fee) => {
-          const treatment = treatments.find((candidate) => candidate.id === fee.treatmentId);
-          if (treatment) setOpen({ kind: "fee", treatment });
-        }}
+        onEdit={
+          can(session, "treatments.edit")
+            ? (fee) => {
+                const treatment = treatments.find((candidate) => candidate.id === fee.treatmentId);
+                if (treatment) setOpen({ kind: "fee", treatment });
+              }
+            : undefined
+        }
       />
 
       <PaymentsCard
@@ -161,7 +167,8 @@ function DebtsCard({
   /** Net received from the patient (payments less refunds). */
   received: number;
   userName: (id: string | null) => string | null;
-  onEdit: (fee: TreatmentFee) => void;
+  /** Absent when the role may not edit treatments, which their fees are part of. */
+  onEdit?: (fee: TreatmentFee) => void;
 }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
@@ -212,15 +219,17 @@ function DebtsCard({
                   </div>
                 </div>
                 <span className="font-semibold tabular-nums">{formatMoney(fee.amount)}</span>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("debts.edit")}
-                  title={t("debts.edit")}
-                  onClick={() => onEdit(fee)}
-                >
-                  <PencilIcon />
-                </Button>
+                {onEdit && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("debts.edit")}
+                    title={t("debts.edit")}
+                    onClick={() => onEdit(fee)}
+                  >
+                    <PencilIcon />
+                  </Button>
+                )}
               </li>
             ))}
           </ul>

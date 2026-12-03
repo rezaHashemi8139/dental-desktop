@@ -3,8 +3,9 @@
 //!
 //! Financial data: kept in the local database only (localdb::LOCAL_ONLY_TABLES),
 //! never sent to the server, while the treatment itself syncs. A deleted
-//! treatment's fee is no longer listed. Anyone can set a fee; only whoever set
-//! it, or a manager, can change or remove it (as with payments).
+//! treatment's fee is no longer listed. Who may set a fee depends on their role
+//! (roles.rs); only whoever set it, or a role allowed to manage all financial
+//! records, can change or remove it (as with payments).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
@@ -61,7 +62,8 @@ fn from_row(row: &Row) -> rusqlite::Result<FeeRecord> {
 
 /// Checks that `fee` (None: no fee) may become the fee of the treatment
 /// `treatment_id` (None: a treatment not saved yet). Changing or removing a fee
-/// is for whoever set it, or a manager; giving the same one again is not a change.
+/// is for whoever set it, or a role allowed to manage them all; giving the same one
+/// again is not a change.
 pub fn check(db: &Connection, session: &SessionInfo, treatment_id: Option<&str>, fee: Option<f64>) -> Result<(), Message> {
     if fee.is_some_and(|amount| !(amount.is_finite() && amount > 0.0 && amount <= MAX_AMOUNT)) {
         return Err(Message::new("treatments.errors.invalidFee"));
@@ -144,6 +146,7 @@ mod tests {
             username: format!("user{user}"),
             full_name: String::new(),
             role: role.into(),
+            permissions: crate::roles::test_permissions(role),
             is_admin: false,
             is_owner: false,
             online: false,

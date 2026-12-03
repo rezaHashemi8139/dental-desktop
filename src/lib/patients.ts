@@ -173,6 +173,8 @@ export interface LocalUser {
   birthDate: string;
   /** A copy of their account's: only doctors can be picked as having performed a treatment. */
   isDoctor: boolean;
+  /** Their role on this computer (src/lib/roles.ts). */
+  role: string;
 }
 
 /** Everyone who has logged in on this computer: whose names treatments show, and the doctors among them. */

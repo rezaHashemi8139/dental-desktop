@@ -2,8 +2,8 @@
 //! per day.
 //!
 //! Kept in the local database only (localdb::LOCAL_ONLY_TABLES): never sent to
-//! the server. Everyone can see everyone's hours, but changes only their own; a
-//! manager can change anyone's.
+//! the server. What a user may see and change depends on their role (roles.rs):
+//! their own hours, everyone's, or changing everyone's too.
 //!
 //! A user may come and go any number of times a day, but in order: an entry is
 //! recorded first, then only its exit. Until the exit is in, no new entry can be
@@ -14,8 +14,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::SessionInfo;
-use crate::localdb::ROLE_MANAGER;
 use crate::message::Message;
+use crate::roles::{self, WORK_HOURS_MANAGE_ALL, WORK_HOURS_OWN, WORK_HOURS_VIEW_ALL};
 use crate::secure;
 
 const MAX_NOTES_CHARS: usize = 1000;
@@ -137,14 +137,27 @@ fn known_user(db: &Connection, user: &str) -> Result<[u8; 16], Message> {
     Ok(user)
 }
 
-/// Checks that the logged-in user may change `user`'s hours and notes: their own,
-/// or anyone's for a manager.
+/// Checks that the logged-in user may change `user`'s hours and notes: their own if
+/// their role lets them record them, anyone's if it lets them manage everyone's.
 fn check_change(db: &Connection, session: &SessionInfo, user: &str) -> Result<[u8; 16], Message> {
     let user = known_user(db, user)?;
-    if hex::encode(user) != session.user_id && session.role != ROLE_MANAGER {
+    if hex::encode(user) == session.user_id {
+        roles::require(session, WORK_HOURS_OWN)?;
+    } else if !roles::can(session, WORK_HOURS_MANAGE_ALL) {
         return Err(err("workHours.errors.notAllowed"));
     }
     Ok(user)
+}
+
+/// Checks that the logged-in user may see `user`'s hours and notes (32 hex digits):
+/// their own if their role lets them record them, anyone's if it lets them see everyone's.
+pub fn check_view(session: &SessionInfo, user: &str) -> Result<(), Message> {
+    let own = user == session.user_id && roles::can(session, WORK_HOURS_OWN);
+    if own || roles::can(session, WORK_HOURS_VIEW_ALL) {
+        Ok(())
+    } else {
+        Err(err("roles.errors.denied"))
+    }
 }
 
 /// `user`'s entries that started in [from, to) (unix milliseconds), their open
@@ -472,6 +485,7 @@ mod tests {
             username: String::new(),
             full_name: String::new(),
             role: role.into(),
+            permissions: crate::roles::test_permissions(role),
             is_admin: false,
             is_owner: false,
             online: false,
@@ -683,6 +697,33 @@ mod tests {
         assert_eq!(key("2026-1-5"), "workHours.errors.invalidDay");
         assert_eq!(key("2026-13-01"), "workHours.errors.invalidDay");
         assert_eq!(key("۲۰۲۶-01-05"), "workHours.errors.invalidDay");
+    }
+
+    /// What a user may see and change follows their role's permissions.
+    #[test]
+    fn hours_follow_the_role() {
+        let db = database("roles");
+        let with = |permissions: &[&str]| SessionInfo {
+            permissions: permissions.iter().map(|p| p.to_string()).collect(),
+            ..session(2, ROLE_STAFF)
+        };
+        let doctor = hex::encode([1u8; 16]);
+
+        let nothing = with(&[]);
+        assert_eq!(check_view(&nothing, &nothing.user_id).unwrap_err().key, "roles.errors.denied");
+        let own = entry(2, NOW - 2 * HOUR, Some(NOW - HOUR));
+        assert_eq!(save(&db, &nothing, None, &own, NOW).unwrap_err().key, "roles.errors.denied");
+
+        let own_only = with(&[WORK_HOURS_OWN]);
+        check_view(&own_only, &own_only.user_id).unwrap();
+        assert_eq!(check_view(&own_only, &doctor).unwrap_err().key, "roles.errors.denied");
+        save(&db, &own_only, None, &own, NOW).unwrap();
+
+        let viewer = with(&[WORK_HOURS_VIEW_ALL]);
+        check_view(&viewer, &doctor).unwrap();
+        let theirs = entry(1, NOW - 4 * HOUR, Some(NOW - 3 * HOUR));
+        assert_eq!(save(&db, &viewer, None, &theirs, NOW).unwrap_err().key, "workHours.errors.notAllowed");
+        save(&db, &with(&[WORK_HOURS_VIEW_ALL, WORK_HOURS_MANAGE_ALL]), None, &theirs, NOW).unwrap();
     }
 
     #[test]

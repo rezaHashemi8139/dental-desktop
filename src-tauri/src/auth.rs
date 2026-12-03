@@ -34,7 +34,7 @@ use crate::person;
 use crate::proto;
 use crate::secure::{self, KeyPair, ProtectedSecret, KEY_LEN};
 use crate::vault::{DatabaseKey, Installation, Vault, VaultEntry};
-use crate::{clock, localdb, login_lockout, members, setup};
+use crate::{clock, localdb, login_lockout, members, roles, setup};
 
 /// Public key of the server's grant-signing key (Ed25519, base64).
 /// Set DENTAL_SIGNING_PUBLIC_KEY at build time for production.
@@ -73,8 +73,11 @@ pub struct SessionInfo {
     pub user_id: String,
     pub username: String,
     pub full_name: String,
-    /// Local role (manager, staff, ...), stored in the local database.
+    /// Local role (manager, staff, or one the clinic made), stored in the local database.
     pub role: String,
+    /// What the role lets the user do, read at login (roles.rs): commands check it,
+    /// the frontend hides the rest. Nobody can change their own role, so it stays true.
+    pub permissions: Vec<String>,
     pub is_admin: bool,
     /// Owns the clinic, so can buy its subscription (billing.rs). Only known
     /// online: false for an offline session until it reconnects.
@@ -593,6 +596,8 @@ fn billing_session(response: proto::LoginResponse, password: &str) -> Result<Bil
             full_name: user.full_name,
             // No local database to read a role from; only the owner gets here.
             role: localdb::ROLE_MANAGER.to_owned(),
+            // The clinic is closed: only the subscription calls work.
+            permissions: Vec::new(),
             is_admin: response.is_admin,
             is_owner: response.is_owner,
             online: true,
@@ -720,12 +725,13 @@ impl OnlineLogin {
         self.current_version + 1
     }
 
-    fn session_info(&self, role: String) -> SessionInfo {
+    fn session_info(&self, (role, permissions): (String, Vec<String>)) -> SessionInfo {
         SessionInfo {
             user_id: hex::encode(&self.user.id),
             username: self.user.username.clone(),
             full_name: self.user.full_name.clone(),
             role,
+            permissions,
             is_admin: self.is_admin,
             is_owner: self.is_owner,
             online: true,
@@ -735,11 +741,20 @@ impl OnlineLogin {
         }
     }
 
-    /// Records the login in the local database and returns the user's role there.
-    fn record(&self, db: &Connection) -> Result<String, Message> {
+    /// Records the login in the local database and returns the user's role there,
+    /// with its permissions. The owner is always a manager, even if someone changed
+    /// their role.
+    fn record(&self, db: &Connection) -> Result<(String, Vec<String>), Message> {
         let default_role = if self.is_owner { localdb::ROLE_MANAGER } else { localdb::ROLE_STAFF };
-        localdb::record_login(db, &self.user.id, &self.user.username, &self.user.full_name, default_role, self.now)
-            .map_err(internal)
+        let mut role =
+            localdb::record_login(db, &self.user.id, &self.user.username, &self.user.full_name, default_role, self.now)
+                .map_err(internal)?;
+        if self.is_owner && role != localdb::ROLE_MANAGER {
+            localdb::set_role(db, &self.user.id, localdb::ROLE_MANAGER).map_err(internal)?;
+            role = localdb::ROLE_MANAGER.to_owned();
+        }
+        let permissions = roles::permissions_of(db, &role)?;
+        Ok((role, permissions))
     }
 }
 
@@ -798,13 +813,13 @@ async fn login_online(
 
     // Open (or create) the database and move it to the next key.
     let db = open_and_rotate(&ctx.database_path(), login.current.as_deref(), &login.next)?;
-    let role = login.record(&db)?;
+    let access = login.record(&db)?;
     let members = finish_online_login(ctx, installation, &login, password).await?;
     save_member_details(&db, &members);
 
     // The server's spelling of the username is used from here on.
     Ok(Session {
-        info: login.session_info(role),
+        info: login.session_info(access),
         db,
         key_version: login.new_version(),
         token: Some(login.token),
@@ -956,6 +971,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
     let db = localdb::open(&ctx.database_path(), &database_key.key).map_err(|_| err("auth.errors.databaseUnavailable"))?;
     let role = localdb::record_login(&db, &grant.user_id, &grant.username, &grant.full_name, localdb::ROLE_STAFF, now)
         .map_err(internal)?;
+    let permissions = roles::permissions_of(&db, &role)?;
 
     // Entries from before the stronger password settings are upgraded on first use.
     if let Err(e) = vault.upgrade_password_settings(&entry.user_id, password, &pair) {
@@ -971,6 +987,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
             username: grant.username,
             full_name: grant.full_name,
             role,
+            permissions,
             is_admin: grant.is_admin,
             is_owner: false,
             online: false,
@@ -1073,10 +1090,10 @@ pub fn switch_online(ctx: &Context, session: &mut Session, login: &OnlineLogin, 
         )));
     }
 
-    let role = login.record(&session.db)?;
+    let access = login.record(&session.db)?;
     // Reconnecting never unlocks: the lock screen stays until the password is given.
     let locked = session.info.locked;
-    session.info = SessionInfo { locked, ..login.session_info(role) };
+    session.info = SessionInfo { locked, ..login.session_info(access) };
     session.key_version = login.new_version();
     session.token = Some(login.token.clone());
     session.password = Some(password);
@@ -1421,6 +1438,7 @@ mod e2e {
                 username: "doctor".into(),
                 full_name: "Dr. A".into(),
                 role: localdb::ROLE_MANAGER.into(),
+                permissions: crate::roles::all(),
                 is_admin: true,
                 is_owner: true,
                 online: true,
@@ -1456,6 +1474,7 @@ mod e2e {
                 username: "doctor".into(),
                 full_name: "Dr. A".into(),
                 role: localdb::ROLE_MANAGER.into(),
+                permissions: crate::roles::all(),
                 is_admin: true,
                 is_owner: false,
                 online: false,
@@ -1489,6 +1508,7 @@ mod e2e {
                 username: "doctor".into(),
                 full_name: "Dr. A".into(),
                 role: localdb::ROLE_MANAGER.into(),
+                permissions: crate::roles::all(),
                 is_admin: true,
                 is_owner: false,
                 online: false,
@@ -1548,6 +1568,7 @@ mod e2e {
                 username: "doctor".into(),
                 full_name: "Dr. A".into(),
                 role: localdb::ROLE_MANAGER.into(),
+                permissions: crate::roles::all(),
                 is_admin: true,
                 is_owner: false,
                 online: true,
@@ -1592,6 +1613,7 @@ mod e2e {
                 username: "doctor".into(),
                 full_name: "Dr. A".into(),
                 role: localdb::ROLE_MANAGER.into(),
+                permissions: crate::roles::all(),
                 is_admin: true,
                 is_owner: false,
                 online: true,

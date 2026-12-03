@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { RustMessage } from "@/i18n/message";
+import type { Permission } from "@/lib/roles";
 import type { PersonIdentityInput } from "./setup";
 
 /** The logged-in user (see SessionInfo in src-tauri/src/auth.rs). */
@@ -7,8 +8,10 @@ export interface Session {
   userId: string;
   username: string;
   fullName: string;
-  /** Local role, stored in the clinic database: "manager", "staff", ... */
+  /** Local role, stored in the clinic database: "manager", "staff", or one the clinic made. */
   role: string;
+  /** What the role lets the user do (src/lib/roles.ts), read at login. */
+  permissions: Permission[];
   isAdmin: boolean;
   /** Owns the clinic, so can buy its subscription. Only known online: false offline. */
   isOwner: boolean;

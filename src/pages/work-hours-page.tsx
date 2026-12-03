@@ -12,7 +12,7 @@ import {
   UserPlusIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSession } from "@/auth/store";
+import { can, useSession } from "@/auth/store";
 import { localIsoDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useClinicSettings } from "@/lib/clinic-settings";
@@ -33,6 +33,7 @@ import { MemberBirthDateDialog } from "@/components/member-birth-date-dialog";
 import { MemberDialog } from "@/components/member-dialog";
 import { WorkHoursDialog } from "@/components/work-hours-dialog";
 import {
+  canChangeHours,
   DayBadge,
   EntryChipContent,
   entryChipClass,
@@ -76,10 +77,10 @@ export function WorkHoursSection() {
  * at midnight (each day keeps its own hours).
  *
  * Everything here stays on this computer: it is never sent to the server.
- * Everyone sees everyone's hours but changes only their own; a manager can change
- * anyone's (src-tauri/src/work_hours.rs checks it again). Anyone can also
- * add a new user here (as in Settings), which does go to the server (only that
- * user's own details).
+ * Who sees and changes whose hours depends on their role (`canChangeHours`;
+ * src-tauri/src/work_hours.rs checks it again). A role may also allow adding a
+ * new user here (as in Settings), which does go to the server (only that user's
+ * own details).
  */
 export function WorkHoursPage() {
   const { t } = useTranslation();
@@ -95,9 +96,7 @@ export function WorkHoursPage() {
   const today = localIsoDate(now);
   const firstDay = addDays(today, 1 - RECENT_DAYS);
 
-  const isManager = session?.role === "manager";
-  // Whether the hours shown may be changed here: one's own, or anyone's for a manager.
-  const canChange = isManager || userId === session?.userId;
+  const canChange = !!session && canChangeHours(session, userId);
 
   const load = useCallback(async () => {
     if (!userId) return;
@@ -156,10 +155,12 @@ export function WorkHoursPage() {
                 {t("workHours.openReport")}
               </Link>
             </Button>
-            <Button size="sm" onClick={() => setOpen({ kind: "member" })}>
-              <UserPlusIcon data-icon="inline-start" />
-              {t("members.add")}
-            </Button>
+            {can(session, "employees.add") && (
+              <Button size="sm" onClick={() => setOpen({ kind: "member" })}>
+                <UserPlusIcon data-icon="inline-start" />
+                {t("members.add")}
+              </Button>
+            )}
           </div>
         </div>
       </CardHeader>
@@ -176,7 +177,7 @@ export function WorkHoursPage() {
           <div className="flex flex-wrap items-center gap-2">
             <UserSelect users={users} value={userId} onChange={setUserId} />
             {/* Their birthday shows on the home calendar. */}
-            {session.isAdmin && users.some((user) => user.id === userId) && (
+            {session.isAdmin && can(session, "employees.edit") && users.some((user) => user.id === userId) && (
               <Button variant="outline" onClick={() => setOpen({ kind: "birthDate" })}>
                 <CakeIcon data-icon="inline-start" />
                 {t("members.birthDate.open")}

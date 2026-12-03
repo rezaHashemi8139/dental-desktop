@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { CalendarXIcon, LoaderCircleIcon, PencilIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { deleteAppointment, type Appointment } from "@/lib/appointments";
@@ -19,7 +20,7 @@ import { cn } from "@/lib/utils";
 type Open = { kind: "edit" | "cancel"; appointment: Appointment };
 
 /**
- * Appointments, earliest first, to change or cancel. "day": the appointments of
+ * Appointments, earliest first, to change or cancel as the role allows. "day": the appointments of
  * one day, by patient and time only, the patient's blood type and alerts in a
  * tooltip over their name (the home page); "patient": one patient's, by
  * date and time, each with its doctor and who booked it (the patient page).
@@ -35,6 +36,7 @@ export function AppointmentList({
   view: "day" | "patient";
 }) {
   const { t } = useTranslation();
+  const session = useSession();
   const formatDate = useFormatDate();
   const userName = userNameIn(users);
   // The day view lists many appointments in a narrow card: one short line each, patient and time only.
@@ -87,25 +89,29 @@ export function AppointmentList({
                   </div>
                 </div>
               )}
-              <Button
-                variant="ghost"
-                size={buttonSize}
-                aria-label={t("appointments.edit")}
-                title={t("appointments.edit")}
-                onClick={() => setOpen({ kind: "edit", appointment })}
-              >
-                <PencilIcon />
-              </Button>
-              <Button
-                variant="ghost"
-                size={buttonSize}
-                className="text-destructive"
-                aria-label={t("appointments.cancel")}
-                title={t("appointments.cancel")}
-                onClick={() => setOpen({ kind: "cancel", appointment })}
-              >
-                <CalendarXIcon />
-              </Button>
+              {can(session, "appointments.edit") && (
+                <Button
+                  variant="ghost"
+                  size={buttonSize}
+                  aria-label={t("appointments.edit")}
+                  title={t("appointments.edit")}
+                  onClick={() => setOpen({ kind: "edit", appointment })}
+                >
+                  <PencilIcon />
+                </Button>
+              )}
+              {can(session, "appointments.cancel") && (
+                <Button
+                  variant="ghost"
+                  size={buttonSize}
+                  className="text-destructive"
+                  aria-label={t("appointments.cancel")}
+                  title={t("appointments.cancel")}
+                  onClick={() => setOpen({ kind: "cancel", appointment })}
+                >
+                  <CalendarXIcon />
+                </Button>
+              )}
             </li>
           );
         })}

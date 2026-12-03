@@ -30,7 +30,8 @@ pub fn check_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Roles stored locally. Permissions per role come later; the owner starts as manager.
+/// The built-in roles (roles.rs): the manager may do everything and the owner starts
+/// as one; every other new user gets the staff role.
 pub const ROLE_MANAGER: &str = "manager";
 pub const ROLE_STAFF: &str = "staff";
 
@@ -374,7 +375,26 @@ const MIGRATIONS: &[Migration] = &[
     // with. Users added offline may carry a birth date (members.rs).
     Migration::Sql("ALTER TABLE users DROP COLUMN claim_code;
     ALTER TABLE pending_members ADD COLUMN birth_date TEXT NOT NULL DEFAULT '';  -- Gregorian YYYY-MM-DD; '' for none"),
+    // 21: the roles users.role names, each a set of permissions (roles.rs). Local only.
+    Migration::Code(roles_table),
 ];
+
+/// Migration 21: the roles table, with the built-in staff role that every user but
+/// the manager had so far, allowed what staff could do then. The manager's role is
+/// not stored: it has every permission.
+fn roles_table(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE roles (
+            id          TEXT PRIMARY KEY,     -- 'staff', or random 16 bytes in hex
+            name        TEXT NOT NULL,        -- '' for the staff role until renamed
+            description TEXT NOT NULL DEFAULT '',
+            permissions TEXT NOT NULL,        -- JSON array of permission keys (roles::PERMISSIONS)
+            created_at  INTEGER NOT NULL,     -- unix milliseconds
+            updated_at  INTEGER NOT NULL      -- unix milliseconds
+        );",
+    )?;
+    crate::roles::insert_staff_role(db)
+}
 
 /// Migration 6: the users' notes per day of working hours. An early build's
 /// migration 4 gave each entry its own notes instead; that column goes, and the
@@ -450,7 +470,7 @@ pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts",
 /// new table cannot be added without deciding whether it is synced.
 #[allow(dead_code)] // Read by the test that checks every table is classified.
 pub const LOCAL_ONLY_TABLES: &[&str] =
-    &["users", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings", "treatment_fees", "pending_members"];
+    &["users", "roles", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings", "treatment_fees", "pending_members"];
 
 /// The schema version this app writes: how many migrations it has.
 pub fn latest_schema_version() -> i64 {
@@ -508,6 +528,14 @@ pub struct LocalUser {
     pub birth_date: String,
     /// Only doctors can be picked as having performed a treatment.
     pub is_doctor: bool,
+    /// Their role here (roles.rs).
+    pub role: String,
+}
+
+/// Gives the user `user_id` the role `role` (roles.rs checks who may).
+pub fn set_role(conn: &Connection, user_id: &[u8], role: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE users SET role = ?2 WHERE id = ?1", params![user_id, role])?;
+    Ok(())
 }
 
 /// Adds a user created from this computer (members.rs) before they ever log in
@@ -534,7 +562,7 @@ pub fn add_user(
 /// performed one.
 pub fn list_users(conn: &Connection) -> rusqlite::Result<Vec<LocalUser>> {
     let mut statement =
-        conn.prepare("SELECT id, username, full_name, birth_date, is_doctor FROM users ORDER BY full_name, username")?;
+        conn.prepare("SELECT id, username, full_name, birth_date, is_doctor, role FROM users ORDER BY full_name, username")?;
     let rows = statement.query_map([], |row| {
         Ok(LocalUser {
             id: hex::encode(row.get::<_, Vec<u8>>(0)?),
@@ -542,6 +570,7 @@ pub fn list_users(conn: &Connection) -> rusqlite::Result<Vec<LocalUser>> {
             full_name: row.get(2)?,
             birth_date: row.get(3)?,
             is_doctor: row.get(4)?,
+            role: row.get(5)?,
         })
     })?;
     rows.collect()
@@ -606,6 +635,7 @@ mod tests {
             full_name: "Dr. A".into(),
             birth_date: String::new(),
             is_doctor: false,
+            role: ROLE_MANAGER.into(),
         };
         assert_eq!(users, [doctor.clone()]);
 

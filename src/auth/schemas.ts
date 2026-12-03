@@ -379,3 +379,10 @@ export const patientPaymentSchema = z.object({
 /** As the form holds them (the date may be null while being typed). */
 export type PatientPaymentFormValues = z.input<typeof patientPaymentSchema>;
 export type PatientPaymentValues = z.infer<typeof patientPaymentSchema>;
+
+/** A role's name and description; its permissions are picked beside the form (src/components/role-editor-dialog.tsx). */
+export const roleSchema = z.object({
+  name: requiredText,
+  description: z.string().trim(),
+});
+export type RoleValues = z.infer<typeof roleSchema>;

@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { ArrowRightIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Session } from "@/auth/session";
-import { isManager } from "@/auth/store";
+import { can } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import type { LocalUser, Patient } from "@/lib/patients";
 import { useSyncStatus } from "@/lib/sync";
@@ -54,9 +54,9 @@ export function userNameIn(users: LocalUser[]) {
   };
 }
 
-/** Financial entries: whoever recorded one, or a manager, may change it. */
+/** Financial entries: whoever recorded one, or a role that manages them all, may change it. */
 export function canChangeFinancial(session: Session, recordedBy: string) {
-  return recordedBy === session.userId || isManager(session);
+  return can(session, "finance.record") && (recordedBy === session.userId || can(session, "finance.manageAll"));
 }
 
 /** The treating doctor picked for a new treatment: the user logged in if a doctor, otherwise none yet. */

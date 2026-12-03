@@ -5,38 +5,41 @@ import {
   DatabaseIcon,
   FileChartColumnIcon,
   HouseIcon,
+  ShieldCheckIcon,
   UsersIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { isManager, useSession } from "@/auth/store";
+import { can, canAny, useSession } from "@/auth/store";
 import { useClinicSettings } from "@/lib/clinic-settings";
+import { DATABASE_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
 import { UserMenu } from "@/components/user-menu";
 import { Button } from "@/components/ui/button";
 
 /**
  * Side navigation of the logged-in pages (src/router.tsx). Link marks the
  * current page with data-status="active" (a link also stays active on the pages
- * below it, unless `exact`). Working hours show only while a manager has turned
- * them on in Settings, and the database page only to managers. The clinic owner
- * also has the subscription page; a restricted login has nothing else. The logged-in user
+ * below it, unless `exact`). Each page shows only if the user's role opens it (the
+ * router checks the same), and working hours only while turned on in Settings. The
+ * clinic owner also has the subscription page; a restricted login has nothing else. The logged-in user
  * and their menu are at the bottom.
  */
 export function AppSidebar() {
   const { t } = useTranslation();
   const session = useSession();
   const restricted = !!session?.billing;
-  const workHours = !restricted && !!useClinicSettings()?.workHoursEnabled;
+  const workHours = !!useClinicSettings()?.workHoursEnabled && canAny(session, WORK_HOURS_PERMISSIONS);
   return (
     <aside className="flex w-60 shrink-0 flex-col overflow-y-auto border-e bg-muted/40 p-3">
       <nav aria-label={t("nav.label")} className="flex flex-col gap-1">
         {!restricted && <SidebarLink to="/home" icon={HouseIcon} label={t("nav.home")} />}
-        {!restricted && <SidebarLink to="/patients" icon={UsersIcon} label={t("nav.patients")} />}
+        {can(session, "patients.view") && <SidebarLink to="/patients" icon={UsersIcon} label={t("nav.patients")} />}
         {workHours && <SidebarLink to="/work-hours" exact icon={ClockIcon} label={t("nav.workHours")} />}
         {workHours && (
           <SidebarLink to="/work-hours/report" icon={FileChartColumnIcon} label={t("nav.workHoursReport")} />
         )}
-        {!restricted && isManager(session) && (
+        {can(session, "employees.roles") && <SidebarLink to="/roles" icon={ShieldCheckIcon} label={t("nav.roles")} />}
+        {canAny(session, DATABASE_PERMISSIONS) && (
           <SidebarLink to="/database" icon={DatabaseIcon} label={t("nav.database")} />
         )}
         {session?.isOwner && <SidebarLink to="/subscription" icon={CreditCardIcon} label={t("nav.subscription")} />}

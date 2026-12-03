@@ -980,6 +980,7 @@ mod tests {
             username: "doctor".into(),
             full_name: "Dr. A".into(),
             role: localdb::ROLE_MANAGER.into(),
+            permissions: crate::roles::test_permissions(localdb::ROLE_MANAGER),
             is_admin: false,
             is_owner: false,
             online: true,

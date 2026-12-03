@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { ParseKeys } from "i18next";
 import { listen } from "@tauri-apps/api/event";
 import type { RustMessage } from "@/i18n/message";
+import type { Permission } from "@/lib/roles";
 import { switchUser } from "@/lib/user-preferences";
 import { currentSession, type Session } from "./session";
 
@@ -28,11 +29,16 @@ export function getSession(): Session | null {
 }
 
 /**
- * Whether the user has the local manager role (ROLE_MANAGER in src-tauri/src/localdb.rs):
- * database actions and clinic settings are theirs alone (Rust checks it again).
+ * Whether the user's role lets them do `permission` (src/lib/roles.ts), so the app
+ * shows it. Rust checks it again.
  */
-export function isManager(session: Session | null): boolean {
-  return session?.role === "manager";
+export function can(session: Session | null, permission: Permission): boolean {
+  return !!session?.permissions.includes(permission);
+}
+
+/** Whether the user's role has at least one of `permissions`, e.g. to show a page with several actions. */
+export function canAny(session: Session | null, permissions: Permission[]): boolean {
+  return permissions.some((permission) => can(session, permission));
 }
 
 export function setSession(next: Session | null) {

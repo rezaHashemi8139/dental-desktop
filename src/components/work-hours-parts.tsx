@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSession } from "@/auth/store";
+import type { Session } from "@/auth/session";
+import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
@@ -35,7 +36,7 @@ export function useWorkHoursFormat() {
   return { number, duration, time, range, longDay, formatDate };
 }
 
-/** This computer's users, and the name to show for one of them. */
+/** The users of this computer whose hours the logged-in user may see, and the name to show for any user. */
 export function useWorkHoursUsers(onError: (error: RustMessage) => void) {
   const session = useSession();
   const [users, setUsers] = useState<LocalUser[]>([]);
@@ -47,7 +48,16 @@ export function useWorkHoursUsers(onError: (error: RustMessage) => void) {
     const user = users.find((u) => u.id === id);
     return user ? user.fullName || user.username : id === session?.userId ? session.fullName : "";
   };
-  return { users, userName, reload };
+  const visible = can(session, "workHours.viewAll") ? users : users.filter((user) => user.id === session?.userId);
+  return { users: visible, userName, reload };
+}
+
+/**
+ * Whether the logged-in user may change `userId`'s hours: their own if their role
+ * records them, anyone's if it manages everyone's (src-tauri/src/work_hours.rs checks it again).
+ */
+export function canChangeHours(session: Session, userId: string): boolean {
+  return can(session, userId === session.userId ? "workHours.own" : "workHours.manageAll");
 }
 
 /** The value of `UserSelect` that stands for everyone. */

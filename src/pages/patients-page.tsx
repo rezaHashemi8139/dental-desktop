@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, LoaderCircleIcon, SearchIcon, UserPlusIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { can, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { BLOOD_TYPE_SYMBOLS, listPatients, PATIENT_PAGE_SIZE, type PatientPage } from "@/lib/patients";
 import { useSyncStatus } from "@/lib/sync";
@@ -31,6 +32,7 @@ export function PatientsPage() {
   const [list, setList] = useState<(PatientPage & { page: number }) | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
   const [adding, setAdding] = useState(false);
+  const session = useSession();
   // Read again after each sync: other computers may have added or changed patients.
   const { lastSyncedAt } = useSyncStatus();
   // The query last searched: only typing waits before searching, turning a page does not.
@@ -72,10 +74,12 @@ export function PatientsPage() {
             <CardTitle>{t("patients.title")}</CardTitle>
             <CardDescription>{t("patients.description")}</CardDescription>
           </div>
-          <Button onClick={() => setAdding(true)}>
-            <UserPlusIcon data-icon="inline-start" />
-            {t("patients.add")}
-          </Button>
+          {can(session, "patients.create") && (
+            <Button onClick={() => setAdding(true)}>
+              <UserPlusIcon data-icon="inline-start" />
+              {t("patients.add")}
+            </Button>
+          )}
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">

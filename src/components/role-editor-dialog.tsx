@@ -1,0 +1,334 @@
+import { useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { ArrowRightIcon, LoaderCircleIcon, SearchIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { roleSchema, type RoleValues } from "@/auth/schemas";
+import { useSession } from "@/auth/store";
+import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import { fieldError } from "@/lib/form";
+import {
+  grant,
+  permissionGroups,
+  revoke,
+  ROLE_DESCRIPTION_MAX,
+  ROLE_NAME_MAX,
+  saveRole,
+  type Permission,
+  type PermissionCatalog,
+  type PermissionInfo,
+  type Role,
+} from "@/lib/roles";
+import { FormField } from "@/components/form-field";
+import { RoleAccessSummary, useRoleName } from "@/components/role-access";
+import { SelectField } from "@/components/select-field";
+import { TextareaField } from "@/components/textarea-field";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+
+/** What the editor opens with: a role to change (`id`), or a new one (`id` null), maybe a copy of another. */
+export interface RoleDraft {
+  id: string | null;
+  name: string;
+  description: string;
+  permissions: Permission[];
+}
+
+/** The "start from" choice of a new role: nothing, a template ("template:<key>") or a role to copy ("role:<id>"). */
+type StartFrom = "scratch" | `template:${string}` | `role:${string}`;
+
+/**
+ * Creates or edits a role in two steps: its name, description and permissions,
+ * grouped by part of the app with a switch per group and a search; then a review
+ * of what it will and will not allow, before it is saved. Picking a permission
+ * also picks the ones it needs. Only permissions the user has can be given.
+ * Opened from the roles page (src/pages/roles-page.tsx).
+ */
+export function RoleEditorDialog({
+  open,
+  onOpenChange,
+  draft,
+  catalog,
+  roles,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  draft: RoleDraft | null;
+  catalog: PermissionCatalog;
+  /** Every role, to start a new one from. */
+  roles: Role[];
+  onSaved: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-2xl">
+        {/* A new form each time the dialog opens. */}
+        {open && draft && (
+          <RoleForm draft={draft} catalog={catalog} roles={roles} onSaved={onSaved} onCancel={() => onOpenChange(false)} />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RoleForm({
+  draft,
+  catalog,
+  roles,
+  onSaved,
+  onCancel,
+}: {
+  draft: RoleDraft;
+  catalog: PermissionCatalog;
+  roles: Role[];
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const session = useSession();
+  const roleName = useRoleName();
+  const [permissions, setPermissions] = useState(draft.permissions);
+  const [query, setQuery] = useState("");
+  const [start, setStart] = useState<StartFrom | "">("");
+  const [reviewing, setReviewing] = useState<RoleValues | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<RustMessage | null>(null);
+  const {
+    register,
+    handleSubmit,
+    getValues,
+    setValue,
+    formState: { errors },
+  } = useForm<RoleValues>({
+    resolver: zodResolver(roleSchema),
+    defaultValues: { name: draft.name, description: draft.description },
+  });
+  if (!session) return null;
+
+  const mine = (key: Permission) => session.permissions.includes(key);
+  const label = (key: Permission) => t(`roles.permissions.${key}`);
+  const search = query.trim().toLocaleLowerCase();
+  const groups = permissionGroups(catalog)
+    .map(({ group, permissions: items }) => ({
+      group,
+      title: t(`roles.groups.${group}`),
+      items: items.filter(
+        ({ key }) => !search || `${t(`roles.groups.${group}`)} ${label(key)}`.toLocaleLowerCase().includes(search),
+      ),
+    }))
+    .filter(({ items }) => items.length > 0);
+
+  const toggle = (items: PermissionInfo[], on: boolean) => {
+    const keys = items.map(({ key }) => key).filter(mine);
+    setPermissions((current) => (on ? grant(catalog, current, keys) : revoke(catalog, current, keys)));
+  };
+
+  const startOptions = [
+    { value: "scratch", label: t("roles.editor.fromScratch") },
+    ...catalog.templates.map((template) => ({
+      value: `template:${template.key}`,
+      label: t("roles.editor.fromTemplate", { name: t(`roles.templates.${template.key}.name`) }),
+    })),
+    ...roles.map((role) => ({ value: `role:${role.id}`, label: t("roles.editor.fromRole", { name: roleName(role) }) })),
+  ];
+
+  function startFrom(value: StartFrom) {
+    setStart(value);
+    const [kind, key] = value.split(/:(.*)/);
+    const template = kind === "template" ? catalog.templates.find((candidate) => candidate.key === key) : undefined;
+    const role = kind === "role" ? roles.find((candidate) => candidate.id === key) : undefined;
+    const source = template?.permissions ?? role?.permissions ?? [];
+    // Only what the user may give; what that needs comes along.
+    setPermissions(grant(catalog, [], source.filter(mine)));
+    if (!getValues("name").trim()) {
+      const name = template ? t(`roles.templates.${template.key}.name`) : role ? t("roles.editor.copyName", { name: roleName(role) }) : "";
+      setValue("name", name.slice(0, ROLE_NAME_MAX));
+    }
+    if (template && !getValues("description").trim()) {
+      setValue("description", t(`roles.templates.${template.key}.description`));
+    }
+  }
+
+  async function save(values: RoleValues) {
+    setSaving(true);
+    setError(null);
+    try {
+      await saveRole(draft.id, { ...values, permissions });
+      onSaved();
+    } catch (e) {
+      setError(toRustMessage(e));
+      setSaving(false);
+    }
+  }
+
+  if (reviewing) {
+    return (
+      <div className="flex flex-col gap-4">
+        <DialogHeader>
+          <DialogTitle>{t("roles.editor.reviewTitle", { name: reviewing.name })}</DialogTitle>
+          <DialogDescription>{reviewing.description || t("roles.editor.reviewDescription")}</DialogDescription>
+        </DialogHeader>
+        <RoleAccessSummary catalog={catalog} permissions={permissions} />
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{translateMessage(error)}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => setReviewing(null)} disabled={saving}>
+            {t("roles.editor.back")}
+          </Button>
+          <Button type="button" onClick={() => save(reviewing)} disabled={saving}>
+            {saving && <LoaderCircleIcon className="animate-spin" />}
+            {saving ? t("roles.editor.saving") : t("roles.editor.save")}
+          </Button>
+        </DialogFooter>
+      </div>
+    );
+  }
+
+  return (
+    <form className="flex flex-col gap-4" onSubmit={handleSubmit(setReviewing)} noValidate>
+      <DialogHeader>
+        <DialogTitle>{draft.id ? t("roles.editor.editTitle") : t("roles.editor.addTitle")}</DialogTitle>
+        <DialogDescription>{t("roles.editor.description")}</DialogDescription>
+      </DialogHeader>
+
+      <FormField
+        id="role-name"
+        label={t("roles.fields.name")}
+        error={fieldError(errors.name)}
+        maxLength={ROLE_NAME_MAX}
+        autoFocus
+        {...register("name")}
+      />
+      <TextareaField
+        id="role-description"
+        label={t("roles.fields.description")}
+        hint={t("roles.hints.description")}
+        error={fieldError(errors.description)}
+        maxLength={ROLE_DESCRIPTION_MAX}
+        rows={2}
+        {...register("description")}
+      />
+      {!draft.id && (
+        <SelectField
+          id="role-start"
+          label={t("roles.fields.startFrom")}
+          placeholder={t("roles.editor.fromScratch")}
+          error={null}
+          options={startOptions}
+          value={start}
+          onValueChange={(value) => startFrom(value as StartFrom)}
+        />
+      )}
+
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label className="text-sm">{t("roles.fields.permissions")}</Label>
+          <span className="text-xs text-muted-foreground">
+            {t("roles.summary.count", { count: permissions.length, total: catalog.permissions.length })}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-48 flex-1">
+            <SearchIcon className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              className="ps-8"
+              type="search"
+              placeholder={t("roles.editor.search")}
+              aria-label={t("roles.editor.search")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => toggle(catalog.permissions, true)}>
+            {t("roles.editor.selectAll")}
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => setPermissions([])}>
+            {t("roles.editor.clearAll")}
+          </Button>
+        </div>
+
+        {groups.length === 0 && <p className="text-sm text-muted-foreground">{t("roles.editor.noMatch")}</p>}
+        {groups.map(({ group, title, items }) => {
+          const on = items.filter(({ key }) => permissions.includes(key)).length;
+          return (
+            <section key={group} className="rounded-lg border">
+              <div className="flex items-center justify-between gap-3 border-b bg-muted/40 px-3 py-2">
+                <h4 className="text-sm font-medium">{title}</h4>
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="tabular-nums">{t("roles.editor.groupCount", { count: on, total: items.length })}</span>
+                  <Switch
+                    checked={on === items.length}
+                    disabled={!items.some(({ key }) => mine(key))}
+                    onCheckedChange={(checked) => toggle(items, checked)}
+                    aria-label={t("roles.editor.toggleGroup", { group: title })}
+                  />
+                </div>
+              </div>
+              <ul className="flex flex-col divide-y">
+                {items.map((info) => (
+                  <PermissionRow
+                    key={info.key}
+                    info={info}
+                    checked={permissions.includes(info.key)}
+                    disabled={!mine(info.key)}
+                    onChange={(checked) => toggle([info], checked)}
+                  />
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel}>
+          {t("roles.editor.cancel")}
+        </Button>
+        <Button type="submit">
+          {t("roles.editor.review")}
+          <ArrowRightIcon data-icon="inline-end" className="rtl:rotate-180" />
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** One permission: its checkbox, its name, and what it needs or why it cannot be given. */
+function PermissionRow({
+  info,
+  checked,
+  disabled,
+  onChange,
+}: {
+  info: PermissionInfo;
+  checked: boolean;
+  /** The user does not have it, so cannot give it. */
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const id = `permission-${info.key}`;
+  const hint = disabled
+    ? t("roles.editor.notYours")
+    : info.requires.length > 0
+      ? t("roles.editor.requires", { names: info.requires.map((key) => t(`roles.permissions.${key}`)).join(t("roles.editor.listSeparator")) })
+      : null;
+  return (
+    <li className="flex items-start gap-3 px-3 py-2">
+      <Checkbox id={id} className="mt-0.5" checked={checked} disabled={disabled} onCheckedChange={(next) => onChange(next === true)} />
+      <Label htmlFor={id} className="flex flex-col items-start gap-1 leading-snug font-normal">
+        <span>{t(`roles.permissions.${info.key}`)}</span>
+        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+      </Label>
+    </li>
+  );
+}

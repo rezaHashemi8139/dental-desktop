@@ -13,7 +13,7 @@ import {
   WalletIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSession } from "@/auth/store";
+import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useAppointments } from "@/lib/appointments";
@@ -90,54 +90,71 @@ export function PatientPage() {
   return (
     <div className={PATIENT_PAGE_CLASS}>
       <PatientBackLink />
-      <PatientDetails patient={patient} onEdit={() => setOpen({ kind: "edit" })} />
+      <PatientDetails patient={patient} onEdit={can(session, "patients.edit") ? () => setOpen({ kind: "edit" }) : undefined} />
 
       <MedicalAlertsCard
         alerts={alerts}
+        canChange={can(session, "patients.alerts")}
         onAdd={() => setOpen({ kind: "alert" })}
         onEdit={(alert) => setOpen({ kind: "alert", alert })}
         onRemove={(alert) => setOpen({ kind: "removeAlert", alert })}
       />
 
-      <AppointmentsCard patientId={patient.id} users={users} onAdd={() => setOpen({ kind: "appointment" })} />
+      {can(session, "appointments.view") && (
+        <AppointmentsCard
+          patientId={patient.id}
+          users={users}
+          onAdd={can(session, "appointments.create") ? () => setOpen({ kind: "appointment" }) : undefined}
+        />
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <RecordCard
-          icon={<StethoscopeIcon className="size-4 text-muted-foreground" />}
-          title={t("patients.records.treatments.title")}
-          description={t("patients.records.treatments.summary")}
-          link={
-            <Link to="/patients/$patientId/treatments" params={{ patientId }}>
-              <FileTextIcon data-icon="inline-start" />
-              {t("patients.records.treatments.open")}
-            </Link>
-          }
-        >
-          <Button onClick={() => setOpen({ kind: "treatment" })}>
-            <PlusIcon data-icon="inline-start" />
-            {t("treatments.add")}
-          </Button>
-        </RecordCard>
-        <RecordCard
-          icon={<WalletIcon className="size-4 text-muted-foreground" />}
-          title={t("patients.records.finance.title")}
-          description={t("patients.records.finance.summary")}
-          link={
-            <Link to="/patients/$patientId/finance" params={{ patientId }}>
-              <FileTextIcon data-icon="inline-start" />
-              {t("patients.records.finance.open")}
-            </Link>
-          }
-        >
-          <Button onClick={() => setOpen({ kind: "payment", paymentKind: "payment" })}>
-            <PlusIcon data-icon="inline-start" />
-            {t("payments.add")}
-          </Button>
-          <Button variant="outline" onClick={() => setOpen({ kind: "payment", paymentKind: "refund" })}>
-            <Undo2Icon data-icon="inline-start" />
-            {t("payments.addRefund")}
-          </Button>
-        </RecordCard>
+        {can(session, "treatments.view") && (
+          <RecordCard
+            icon={<StethoscopeIcon className="size-4 text-muted-foreground" />}
+            title={t("patients.records.treatments.title")}
+            description={t("patients.records.treatments.summary")}
+            link={
+              <Link to="/patients/$patientId/treatments" params={{ patientId }}>
+                <FileTextIcon data-icon="inline-start" />
+                {t("patients.records.treatments.open")}
+              </Link>
+            }
+          >
+            {can(session, "treatments.create") && (
+              <Button onClick={() => setOpen({ kind: "treatment" })}>
+                <PlusIcon data-icon="inline-start" />
+                {t("treatments.add")}
+              </Button>
+            )}
+          </RecordCard>
+        )}
+        {can(session, "finance.view") && (
+          <RecordCard
+            icon={<WalletIcon className="size-4 text-muted-foreground" />}
+            title={t("patients.records.finance.title")}
+            description={t("patients.records.finance.summary")}
+            link={
+              <Link to="/patients/$patientId/finance" params={{ patientId }}>
+                <FileTextIcon data-icon="inline-start" />
+                {t("patients.records.finance.open")}
+              </Link>
+            }
+          >
+            {can(session, "finance.record") && (
+              <>
+                <Button onClick={() => setOpen({ kind: "payment", paymentKind: "payment" })}>
+                  <PlusIcon data-icon="inline-start" />
+                  {t("payments.add")}
+                </Button>
+                <Button variant="outline" onClick={() => setOpen({ kind: "payment", paymentKind: "refund" })}>
+                  <Undo2Icon data-icon="inline-start" />
+                  {t("payments.addRefund")}
+                </Button>
+              </>
+            )}
+          </RecordCard>
+        )}
       </div>
 
       <PatientDialog
@@ -204,8 +221,8 @@ function RecordCard({
   description: string;
   /** A <Link> to the record's page. */
   link: ReactNode;
-  /** Buttons that record something in it. */
-  children: ReactNode;
+  /** Buttons that record something in it, if the role allows any. */
+  children?: ReactNode;
 }) {
   return (
     <Card>
@@ -226,8 +243,8 @@ function RecordCard({
   );
 }
 
-/** The patient's appointments with this clinic from today on, and the way to book one. */
-function AppointmentsCard({ patientId, users, onAdd }: { patientId: string; users: LocalUser[]; onAdd: () => void }) {
+/** The patient's appointments with this clinic from today on, and the way to book one (`onAdd`, if the role allows). */
+function AppointmentsCard({ patientId, users, onAdd }: { patientId: string; users: LocalUser[]; onAdd?: () => void }) {
   const { t } = useTranslation();
   const [from] = useState(() => new Date().setHours(0, 0, 0, 0));
   const appointments = useAppointments({ from, to: Number.MAX_SAFE_INTEGER, patientId });
@@ -242,10 +259,12 @@ function AppointmentsCard({ patientId, users, onAdd }: { patientId: string; user
             </CardTitle>
             <CardDescription>{t("appointments.patientDescription")}</CardDescription>
           </div>
-          <Button variant="outline" onClick={onAdd}>
-            <PlusIcon data-icon="inline-start" />
-            {t("appointments.add")}
-          </Button>
+          {onAdd && (
+            <Button variant="outline" onClick={onAdd}>
+              <PlusIcon data-icon="inline-start" />
+              {t("appointments.add")}
+            </Button>
+          )}
         </div>
       </CardHeader>
       <CardContent>
@@ -259,7 +278,8 @@ function AppointmentsCard({ patientId, users, onAdd }: { patientId: string; user
   );
 }
 
-function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit: () => void }) {
+/** The patient's details, and the way to edit them (`onEdit`, if the role allows). */
+function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit?: () => void }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const genderLabel = patient.gender ? t(`patients.gender.${patient.gender}`) : null;
@@ -288,10 +308,12 @@ function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit: () => v
               {t("patients.fields.identityCode")}: <span dir="ltr">{patient.identity}</span>
             </CardDescription>
           </div>
-          <Button variant="outline" onClick={onEdit}>
-            <PencilIcon data-icon="inline-start" />
-            {t("patients.edit")}
-          </Button>
+          {onEdit && (
+            <Button variant="outline" onClick={onEdit}>
+              <PencilIcon data-icon="inline-start" />
+              {t("patients.edit")}
+            </Button>
+          )}
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -342,14 +364,16 @@ const SEVERITY_STYLES: Record<AlertSeverity, { badge: "destructive" | "secondary
   },
 };
 
-/** What a dentist must know before treating the patient: their current alerts. */
+/** What a doctor must know before treating the patient: their current alerts, changed only if the role allows (`canChange`). */
 function MedicalAlertsCard({
   alerts,
+  canChange,
   onAdd,
   onEdit,
   onRemove,
 }: {
   alerts: MedicalAlert[];
+  canChange: boolean;
   onAdd: () => void;
   onEdit: (alert: MedicalAlert) => void;
   onRemove: (alert: MedicalAlert) => void;
@@ -367,10 +391,12 @@ function MedicalAlertsCard({
             </CardTitle>
             <CardDescription>{t("patients.alerts.description")}</CardDescription>
           </div>
-          <Button variant="outline" onClick={onAdd}>
-            <PlusIcon data-icon="inline-start" />
-            {t("patients.alerts.add")}
-          </Button>
+          {canChange && (
+            <Button variant="outline" onClick={onAdd}>
+              <PlusIcon data-icon="inline-start" />
+              {t("patients.alerts.add")}
+            </Button>
+          )}
         </div>
       </CardHeader>
       <CardContent>
@@ -382,6 +408,7 @@ function MedicalAlertsCard({
               <MedicalAlertRow
                 key={alert.entryId}
                 alert={alert}
+                canChange={canChange}
                 onEdit={() => onEdit(alert)}
                 onRemove={() => onRemove(alert)}
               />
@@ -393,7 +420,17 @@ function MedicalAlertsCard({
   );
 }
 
-function MedicalAlertRow({ alert, onEdit, onRemove }: { alert: MedicalAlert; onEdit: () => void; onRemove: () => void }) {
+function MedicalAlertRow({
+  alert,
+  canChange,
+  onEdit,
+  onRemove,
+}: {
+  alert: MedicalAlert;
+  canChange: boolean;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const style = SEVERITY_STYLES[alert.severity];
@@ -414,19 +451,23 @@ function MedicalAlertRow({ alert, onEdit, onRemove }: { alert: MedicalAlert; onE
           {t("patients.alerts.recordedOn", { date: formatDate(alert.recordedAt, { dateStyle: "medium" }) })}
         </div>
       </div>
-      <Button variant="ghost" size="icon-sm" aria-label={t("patients.alerts.edit")} title={t("patients.alerts.edit")} onClick={onEdit}>
-        <PencilIcon />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="text-destructive"
-        aria-label={t("patients.alerts.remove")}
-        title={t("patients.alerts.remove")}
-        onClick={onRemove}
-      >
-        <Trash2Icon />
-      </Button>
+      {canChange && (
+        <>
+          <Button variant="ghost" size="icon-sm" aria-label={t("patients.alerts.edit")} title={t("patients.alerts.edit")} onClick={onEdit}>
+            <PencilIcon />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-destructive"
+            aria-label={t("patients.alerts.remove")}
+            title={t("patients.alerts.remove")}
+            onClick={onRemove}
+          >
+            <Trash2Icon />
+          </Button>
+        </>
+      )}
     </li>
   );
 }

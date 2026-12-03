@@ -18,6 +18,7 @@ import { WorkDayDetailsDialog } from "@/components/work-day-details-dialog";
 import { WorkHoursDialog } from "@/components/work-hours-dialog";
 import {
   ALL_USERS,
+  canChangeHours,
   DayBadge,
   EntryChipContent,
   entryChipClass,
@@ -49,9 +50,9 @@ type Open = { kind: "details" | "entries" | "note"; key: DayKey };
  * /work-hours/report: working hours a month (of the calendar in use) at a time,
  * of one user or everyone. Two tabs: day by day (each user's day as a row with its
  * entries, total and the start of its notes; a row opens the day in full), and
- * each user's totals (a user opens their days). Whoever may change a day (their
- * own, or anyone's for a manager) can edit it from its details; recording is on
- * the /work-hours page.
+ * each user's totals (a user opens their days). Only users whose hours the role lets
+ * one see are listed, and whoever may change a day (`canChangeHours`) can edit it
+ * from its details; recording is on the /work-hours page.
  *
  * Read from this computer only, like everything about working hours.
  */
@@ -77,7 +78,7 @@ export function WorkHoursReportPage() {
     try {
       const period = { start: month.start, end: month.end };
       const totals = await workHoursSummary(period);
-      // The summary has every user of this computer.
+      // The summary has every user of this computer whose hours the role lets one see.
       const ids = userId === ALL_USERS ? totals.map((total) => total.userId) : [userId];
       const lists = await Promise.all(ids.map((id) => listWorkHours(id, period)));
       setSummary(totals);
@@ -95,9 +96,6 @@ export function WorkHoursReportPage() {
 
   // The app layout leaves for /login when there is no session.
   if (!session) return null;
-
-  const isManager = session.role === "manager";
-  const canChange = (id: string) => isManager || id === session.userId;
 
   // Newest day first; on the same day, by name.
   const rows = [...(days ?? [])].sort(
@@ -276,7 +274,7 @@ export function WorkHoursReportPage() {
         onOpenChange={(next) => !next && setOpen(null)}
         day={opened}
         userName={opened ? userName(opened.userId) : ""}
-        canChange={!!opened && canChange(opened.userId)}
+        canChange={!!opened && canChangeHours(session, opened.userId)}
         onEditEntries={() => setOpen((current) => current && { kind: "entries", key: current.key })}
         onEditNotes={() => setOpen((current) => current && { kind: "note", key: current.key })}
       />

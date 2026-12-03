@@ -3,16 +3,17 @@
 //! tracking code. A patient's balance is what they paid less what was refunded.
 //!
 //! Financial data: kept in the local database only (localdb::LOCAL_ONLY_TABLES),
-//! never sent to the server. Anyone can record a payment and see them all; only
-//! whoever recorded one, or a manager, can change or delete it.
+//! never sent to the server. Who may see and record them depends on their role
+//! (roles.rs); only whoever recorded one, or a role allowed to manage all of them,
+//! can change or delete it.
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::SessionInfo;
-use crate::localdb::ROLE_MANAGER;
 use crate::message::Message;
 use crate::person::latin_digits;
+use crate::roles::{self, FINANCE_MANAGE_ALL};
 use crate::secure;
 
 const MAX_NOTES_CHARS: usize = 1000;
@@ -132,9 +133,9 @@ fn check_reference(reference: &str) -> Result<String, Message> {
 }
 
 /// Checks that the logged-in user may change a financial entry recorded by
-/// `recorded_by` (hex): whoever recorded it, or a manager.
+/// `recorded_by` (hex): whoever recorded it, or a role allowed to manage them all.
 pub fn check_change(session: &SessionInfo, recorded_by: &str) -> Result<(), Message> {
-    if recorded_by != session.user_id && session.role != ROLE_MANAGER {
+    if recorded_by != session.user_id && !roles::can(session, FINANCE_MANAGE_ALL) {
         return Err(err("payments.errors.notAllowed"));
     }
     Ok(())
@@ -238,7 +239,7 @@ pub fn delete(db: &Connection, session: &SessionInfo, id: &str) -> Result<(), Me
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::localdb::{self, ROLE_STAFF};
+    use crate::localdb::{self, ROLE_MANAGER, ROLE_STAFF};
     use crate::patients::{self, PatientInput};
 
     fn database(name: &str) -> Connection {
@@ -253,6 +254,7 @@ mod tests {
             username: format!("user{user}"),
             full_name: String::new(),
             role: role.into(),
+            permissions: crate::roles::test_permissions(role),
             is_admin: false,
             is_owner: false,
             online: false,

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { getRouteApi } from "@tanstack/react-router";
 import { Building2Icon, LoaderCircleIcon, PencilIcon, PlusIcon, StethoscopeIcon, Trash2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSession } from "@/auth/store";
+import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
@@ -60,18 +60,19 @@ export function PatientTreatmentsPage() {
   const session = useSession();
   const { patientId } = treatmentsRoute.useParams();
   const [open, setOpen] = useState<Open | null>(null);
+  const withFees = can(session, "finance.view");
   const { data, error, reload } = usePatientData(
     useCallback(async () => {
       const [patient, treatments, users, fees] = await Promise.all([
         getPatient(patientId),
         listTreatments(patientId),
         listLocalUsers(),
-        listTreatmentFees(patientId),
+        withFees ? listTreatmentFees(patientId) : null,
       ]);
-      return { patient, treatments, users, fees: fees.fees };
-    }, [patientId]),
+      return { patient, treatments, users, fees: fees?.fees ?? [] };
+    }, [patientId, withFees]),
   );
-  const history = useOtherClinics(data?.patient?.identity, session?.online ?? false);
+  const history = useOtherClinics(data?.patient?.identity, session?.online ?? false, can(session, "patients.history"));
 
   if (!session) return null;
   if (error || !data?.patient) return <PatientPageStatus backTo={patientId} error={error} loading={!data} />;
@@ -105,10 +106,12 @@ export function PatientTreatmentsPage() {
         description={t("patients.records.treatments.description")}
         patient={patient}
         actions={
-          <Button onClick={() => setOpen({ kind: "treatment" })}>
-            <PlusIcon data-icon="inline-start" />
-            {t("treatments.add")}
-          </Button>
+          can(session, "treatments.create") && (
+            <Button onClick={() => setOpen({ kind: "treatment" })}>
+              <PlusIcon data-icon="inline-start" />
+              {t("treatments.add")}
+            </Button>
+          )
         }
       />
 
@@ -142,8 +145,8 @@ export function PatientTreatmentsPage() {
                     fee={feeOf(row.treatment)}
                     performer={userName(row.treatment.performedBy)}
                     recorder={userName(row.treatment.recordedBy)}
-                    onEdit={() => setOpen({ kind: "treatment", treatment: row.treatment })}
-                    onDelete={() => setOpen({ kind: "delete", treatment: row.treatment })}
+                    onEdit={can(session, "treatments.edit") ? () => setOpen({ kind: "treatment", treatment: row.treatment }) : undefined}
+                    onDelete={can(session, "treatments.delete") ? () => setOpen({ kind: "delete", treatment: row.treatment }) : undefined}
                   />
                 ) : (
                   <OtherClinicRow key={row.entry.id} entry={row.entry} />
@@ -174,13 +177,13 @@ export function PatientTreatmentsPage() {
 /**
  * The patient's treatments in every clinic, from the server: read once per visit,
  * as the server logs every look. Null while loading; an error if offline or the
- * server could not be asked.
+ * server could not be asked; none if the role may not see them (`allowed`).
  */
-function useOtherClinics(identity: string | undefined, online: boolean) {
+function useOtherClinics(identity: string | undefined, online: boolean, allowed: boolean) {
   const [history, setHistory] = useState<{ entries: HistoryEntry[] } | { error: RustMessage } | null>(null);
 
   useEffect(() => {
-    if (!identity || !online) return;
+    if (!identity || !online || !allowed) return;
     let current = true;
     patientHistory({ identity }).then(
       (result) => current && setHistory({ entries: result.treatments }),
@@ -193,8 +196,9 @@ function useOtherClinics(identity: string | undefined, online: boolean) {
     return () => {
       current = false;
     };
-  }, [identity, online]);
+  }, [identity, online, allowed]);
 
+  if (!allowed) return { entries: [] };
   return history ?? (online ? null : { error: { key: "patients.errors.historyNeedsServer" } });
 }
 
@@ -222,8 +226,10 @@ function ThisClinicRow({
   performer: string | null;
   /** Who recorded it, if known here. */
   recorder: string | null;
-  onEdit: () => void;
-  onDelete: () => void;
+  /** Absent when the role may not edit treatments. */
+  onEdit?: () => void;
+  /** Absent when the role may not delete treatments. */
+  onDelete?: () => void;
 }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
@@ -258,19 +264,23 @@ function ThisClinicRow({
           {formatMoney(fee.amount)}
         </span>
       )}
-      <Button variant="ghost" size="icon-sm" aria-label={t("treatments.edit")} title={t("treatments.edit")} onClick={onEdit}>
-        <PencilIcon />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="text-destructive"
-        aria-label={t("treatments.delete")}
-        title={t("treatments.delete")}
-        onClick={onDelete}
-      >
-        <Trash2Icon />
-      </Button>
+      {onEdit && (
+        <Button variant="ghost" size="icon-sm" aria-label={t("treatments.edit")} title={t("treatments.edit")} onClick={onEdit}>
+          <PencilIcon />
+        </Button>
+      )}
+      {onDelete && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="text-destructive"
+          aria-label={t("treatments.delete")}
+          title={t("treatments.delete")}
+          onClick={onDelete}
+        >
+          <Trash2Icon />
+        </Button>
+      )}
     </li>
   );
 }

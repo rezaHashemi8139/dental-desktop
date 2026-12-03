@@ -9,7 +9,7 @@ import {
   StethoscopeIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSession } from "@/auth/store";
+import { can, useSession } from "@/auth/store";
 import { atLocalTime, useFormatDate } from "@/i18n/calendar";
 import { useAppointments } from "@/lib/appointments";
 import { listLocalUsers, type LocalUser } from "@/lib/patients";
@@ -137,8 +137,12 @@ export function HomePage() {
               <span className="text-muted-foreground">{t("home.offlineUntil", { date: offlineUntil })}</span>
             </div>
           </CardContent>
-          <div className="border-t" />
-          <HomeAppointments day={home.picked.day ?? home.today} today={home.today} users={users} />
+          {can(session, "appointments.view") && (
+            <>
+              <div className="border-t" />
+              <HomeAppointments day={home.picked.day ?? home.today} today={home.today} users={users} />
+            </>
+          )}
         </Card>
       </div>
       {/* The month's occasions and birthdays: across the whole page, under both cards. */}

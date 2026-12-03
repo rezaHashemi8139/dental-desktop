@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 // Kept up to date by `pnpm build` (scripts/build.mjs), together with tauri.conf.json and Cargo.toml.
 import { version } from "../../package.json";
 import { useConnectivity } from "@/auth/connectivity";
-import { isManager, useSession } from "@/auth/store";
+import { can, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
 import { deletePendingMember, listPendingMembers, setMemberDoctor, type PendingMember } from "@/lib/members";
@@ -37,9 +37,9 @@ function openInBrowser(event: MouseEvent<HTMLAnchorElement>) {
 /**
  * Header gear button and the dialog with every setting except the theme, which
  * stays in the header. Shown only while logged in (src/pages/root-layout.tsx).
- * The currency is a manager's choice; a manager also turns the clinic's optional
- * parts on or off here, and a clinic admin adds users, marks the doctors among
- * them and sets their birth dates.
+ * Roles that may change the clinic's settings choose the currency and turn the
+ * clinic's optional parts on or off here; a clinic admin whose role allows it adds
+ * users, marks the doctors among them and sets their birth dates.
  */
 export function SettingsDialog() {
   const { t } = useTranslation();
@@ -65,7 +65,7 @@ export function SettingsDialog() {
           <SettingsRow label={t("calendar.label")}>
             <CalendarSwitcher />
           </SettingsRow>
-          {isManager(session) && (
+          {can(session, "settings.clinic") && (
             <SettingsRow label={t("currency.label")}>
               <CurrencySwitcher />
             </SettingsRow>
@@ -110,7 +110,7 @@ function ClinicSection() {
   const settings = useClinicSettings();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RustMessage | null>(null);
-  if (!settings || !isManager(session)) return null;
+  if (!settings || !can(session, "settings.clinic")) return null;
 
   async function toggleWorkHours(enabled: boolean) {
     setBusy(true);
@@ -145,12 +145,15 @@ function ClinicSection() {
 
 /**
  * The users of this computer, whether each is a doctor, their birth dates, and
- * adding a new user: clinic admins only, while the clinic is open. All need the server.
+ * adding a new user: clinic admins only, while the clinic is open, each as their role
+ * allows. All need the server.
  */
 function UsersSection() {
   const { t } = useTranslation();
   const session = useSession();
-  const usable = !!session?.isAdmin && !session.locked && !session.billing;
+  const canEdit = can(session, "employees.edit");
+  const canAdd = can(session, "employees.add");
+  const usable = !!session?.isAdmin && !session.locked && !session.billing && (canEdit || canAdd);
   const [users, setUsers] = useState<LocalUser[]>([]);
   // Users added without the server, until a sync sends them.
   const [pending, setPending] = useState<PendingMember[]>([]);
@@ -162,7 +165,7 @@ function UsersSection() {
   const sync = useSyncStatus();
 
   const reload = () => {
-    Promise.all([listLocalUsers(), listPendingMembers()]).then(
+    Promise.all([listLocalUsers(), canAdd ? listPendingMembers() : []]).then(
       ([list, waiting]) => {
         setUsers(list);
         setPending(waiting);
@@ -173,7 +176,7 @@ function UsersSection() {
   };
   useEffect(() => {
     if (usable) reload();
-  }, [usable, sync.pending, sync.rejected, sync.lastSyncedAt]);
+  }, [usable, canAdd, sync.pending, sync.rejected, sync.lastSyncedAt]);
   if (!usable) return null;
 
   async function removePending(member: PendingMember) {
@@ -214,15 +217,17 @@ function UsersSection() {
             <Label className="text-xs font-normal text-muted-foreground">
               <Switch
                 checked={user.isDoctor}
-                disabled={saving === user.id}
+                disabled={!canEdit || saving === user.id}
                 onCheckedChange={(checked) => setDoctor(user, checked)}
               />
               {t("members.doctor.label")}
             </Label>
-            <Button variant="outline" size="sm" onClick={() => setOpen({ kind: "birthDate", user })}>
-              <CakeIcon data-icon="inline-start" />
-              {t("members.birthDate.open")}
-            </Button>
+            {canEdit && (
+              <Button variant="outline" size="sm" onClick={() => setOpen({ kind: "birthDate", user })}>
+                <CakeIcon data-icon="inline-start" />
+                {t("members.birthDate.open")}
+              </Button>
+            )}
           </div>
         </SettingsRow>
       ))}
@@ -250,10 +255,12 @@ function UsersSection() {
             <AlertDescription>{translateMessage(error)}</AlertDescription>
           </Alert>
         )}
-        <Button size="sm" className="self-start" onClick={() => setOpen({ kind: "member" })}>
-          <UserPlusIcon data-icon="inline-start" />
-          {t("members.add")}
-        </Button>
+        {canAdd && (
+          <Button size="sm" className="self-start" onClick={() => setOpen({ kind: "member" })}>
+            <UserPlusIcon data-icon="inline-start" />
+            {t("members.add")}
+          </Button>
+        )}
       </div>
 
       <MemberBirthDateDialog
@@ -271,7 +278,8 @@ function UsersSection() {
 }
 
 /**
- * Deactivating this computer: shown to managers while the clinic is open, usable
+ * Deactivating this computer: shown to roles that may change the clinic's settings
+ * while the clinic is open, usable
  * only by the clinic owner while the server answers (checked again in
  * src-tauri/src/lib.rs). Otherwise the reason replaces the hint. Ownership is only
  * known online.
@@ -281,7 +289,7 @@ function DeviceSection() {
   const session = useSession();
   const serverReachable = useConnectivity().status.state === "online";
   const [open, setOpen] = useState(false);
-  if (!session || !isManager(session) || session.locked || session.billing) return null;
+  if (!session || !can(session, "settings.clinic") || session.locked || session.billing) return null;
 
   const blocked = !serverReachable || !session.online
     ? t("database.deactivate.errors.needsServer")

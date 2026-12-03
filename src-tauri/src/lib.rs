@@ -23,6 +23,7 @@ mod person;
 mod profile;
 mod proto;
 mod reminders;
+mod roles;
 mod secure;
 mod settings;
 mod setup;
@@ -85,6 +86,28 @@ fn with_session<T>(state: &AuthState, work: impl FnOnce(&Session) -> Result<T, M
         return Err(Message::new(LOCKED_ERROR));
     }
     work(session)
+}
+
+/// Runs `work` on the open session (`with_session`) if its user's role has
+/// `permission` (roles.rs).
+fn with_permission<T>(
+    state: &AuthState,
+    permission: &str,
+    work: impl FnOnce(&Session) -> Result<T, Message>,
+) -> Result<T, Message> {
+    with_session(state, |session| {
+        roles::require(&session.info, permission)?;
+        work(session)
+    })
+}
+
+/// The permission to save a record: `create` for a new one (no id), else `edit`.
+fn save_permission(id: Option<&str>, create: &'static str, edit: &'static str) -> &'static str {
+    if id.is_some() {
+        edit
+    } else {
+        create
+    }
 }
 
 /// Syncs in the background: after a local change, a login, and every connectivity
@@ -168,13 +191,13 @@ fn sync_now(app: AppHandle) {
 
 #[tauri::command]
 fn list_patients(state: State<'_, AuthState>, query: String, page: u32) -> Result<patients::PatientPage, Message> {
-    with_session(&state, |session| patients::list_patients(&session.db, &query, page))
+    with_permission(&state, roles::PATIENTS_VIEW, |session| patients::list_patients(&session.db, &query, page))
 }
 
 #[tauri::command]
 fn get_patient(state: State<'_, AuthState>, id: String) -> Result<Option<patients::PatientRecord>, Message> {
     let Ok(id) = hex::decode(&id) else { return Ok(None) };
-    with_session(&state, |session| patients::get_patient(&session.db, &id))
+    with_permission(&state, roles::PATIENTS_VIEW, |session| patients::get_patient(&session.db, &id))
 }
 
 /// Adds or updates a patient (see patients::save_patient) and syncs it.
@@ -186,6 +209,8 @@ fn save_patient(
     patient: patients::PatientInput,
 ) -> Result<patients::PatientRecord, Message> {
     let saved = with_session(&state, |session| {
+        let new = patients::is_new_patient(&session.db, id.as_deref(), &patient)?;
+        roles::require(&session.info, if new { roles::PATIENTS_CREATE } else { roles::PATIENTS_EDIT })?;
         patients::save_patient(&session.db, id.as_deref(), &patient, clock::now_millis())
     })?;
     request_sync(&app);
@@ -194,13 +219,14 @@ fn save_patient(
 
 #[tauri::command]
 fn list_treatments(state: State<'_, AuthState>, patient_id: String) -> Result<Vec<patients::TreatmentRecord>, Message> {
-    with_session(&state, |session| patients::list_treatments(&session.db, &patient_id))
+    with_permission(&state, roles::TREATMENTS_VIEW, |session| patients::list_treatments(&session.db, &patient_id))
 }
 
 /// Adds (no `id`, recorded by the user logged in on this computer) or updates a
 /// treatment and syncs it. Its `fee` (None: no fee) stays on this computer
 /// (treatment_fees.rs); it is checked first, so a fee that cannot be set leaves
-/// the treatment unsaved.
+/// the treatment unsaved. Without the permission to record fees, `fee` is ignored
+/// and the treatment keeps the one it has.
 #[tauri::command]
 fn save_treatment(
     app: AppHandle,
@@ -210,12 +236,18 @@ fn save_treatment(
     fee: Option<f64>,
 ) -> Result<patients::TreatmentRecord, Message> {
     let computer_name = device::computer_name();
-    let saved = with_session(&state, |session| {
-        treatment_fees::check(&session.db, &session.info, id.as_deref(), fee)?;
+    let permission = save_permission(id.as_deref(), roles::TREATMENTS_CREATE, roles::TREATMENTS_EDIT);
+    let saved = with_permission(&state, permission, |session| {
+        let with_fee = roles::can(&session.info, roles::FINANCE_RECORD);
+        if with_fee {
+            treatment_fees::check(&session.db, &session.info, id.as_deref(), fee)?;
+        }
         let now = clock::now_millis();
         let recorder = patients::Recorder { user_id: &session.info.user_id, computer_name: &computer_name };
         let saved = patients::save_treatment(&session.db, id.as_deref(), &treatment, &recorder, now)?;
-        treatment_fees::set(&session.db, &session.info, &saved.id, fee, now)?;
+        if with_fee {
+            treatment_fees::set(&session.db, &session.info, &saved.id, fee, now)?;
+        }
         Ok(saved)
     })?;
     request_sync(&app);
@@ -283,6 +315,7 @@ fn list_work_hours(
 ) -> Result<work_hours::WorkHoursList, Message> {
     with_session(&state, |session| {
         clinic_settings::check_work_hours(&session.db)?;
+        work_hours::check_view(&session.info, &user_id)?;
         work_hours::list(&session.db, &user_id, (from, to), (&from_day, &to_day))
     })
 }
@@ -301,12 +334,15 @@ fn save_work_day_note(
     })
 }
 
-/// Every user's working hours in [from, to) (unix milliseconds).
+/// The working hours in [from, to) (unix milliseconds) of every user the logged-in
+/// user may see (`work_hours::check_view`).
 #[tauri::command]
 fn work_hours_summary(state: State<'_, AuthState>, from: i64, to: i64) -> Result<Vec<work_hours::UserTotal>, Message> {
     with_session(&state, |session| {
         clinic_settings::check_work_hours(&session.db)?;
-        work_hours::summary(&session.db, (from, to))
+        let mut totals = work_hours::summary(&session.db, (from, to))?;
+        totals.retain(|total| work_hours::check_view(&session.info, &total.user_id).is_ok());
+        Ok(totals)
     })
 }
 
@@ -394,7 +430,7 @@ fn delete_reminder(state: State<'_, AuthState>, id: String) -> Result<(), Messag
 /// A patient's payments and refunds, newest first, with their totals.
 #[tauri::command]
 fn list_payments(state: State<'_, AuthState>, patient_id: String) -> Result<payments::PaymentList, Message> {
-    with_session(&state, |session| payments::list(&session.db, &patient_id))
+    with_permission(&state, roles::FINANCE_VIEW, |session| payments::list(&session.db, &patient_id))
 }
 
 /// Records (no `id`) or changes a payment or refund.
@@ -404,33 +440,35 @@ fn save_payment(
     id: Option<String>,
     payment: payments::PaymentInput,
 ) -> Result<payments::PaymentRecord, Message> {
-    with_session(&state, |session| {
+    with_permission(&state, roles::FINANCE_RECORD, |session| {
         payments::save(&session.db, &session.info, id.as_deref(), &payment, clock::now_millis())
     })
 }
 
 #[tauri::command]
 fn delete_payment(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
-    with_session(&state, |session| payments::delete(&session.db, &session.info, &id))
+    with_permission(&state, roles::FINANCE_RECORD, |session| payments::delete(&session.db, &session.info, &id))
 }
 
 /// A patient's debts: the fees of their treatments, with their total.
 #[tauri::command]
 fn list_treatment_fees(state: State<'_, AuthState>, patient_id: String) -> Result<treatment_fees::FeeList, Message> {
-    with_session(&state, |session| treatment_fees::list(&session.db, &patient_id))
+    with_permission(&state, roles::FINANCE_VIEW, |session| treatment_fees::list(&session.db, &patient_id))
 }
 
 /// Adds a user to the clinic on the server (members.rs), then to this computer's
 /// users at once, so their hours can be recorded before they ever log in here.
 /// Offline, or when the server cannot be reached, they wait on this computer
-/// (member_queue.rs) and the next sync sends them. Any clinic member may add one.
+/// (member_queue.rs) and the next sync sends them. Any clinic member whose role allows it may add one.
 #[tauri::command]
 async fn create_member(
     app: AppHandle,
     state: State<'_, AuthState>,
     member: members::MemberInput,
 ) -> Result<members::AddedMember, Message> {
-    let token = with_session(&state, |session| Ok(session.token().map(|token| Zeroizing::new(token.to_owned()))))?;
+    let token = with_permission(&state, roles::EMPLOYEES_ADD, |session| {
+        Ok(session.token().map(|token| Zeroizing::new(token.to_owned())))
+    })?;
     let Some(token) = token else {
         return queue_member(&app, &state, &member);
     };
@@ -486,7 +524,7 @@ async fn add_found_member(
 /// Users added without the server, waiting for a sync or refused by it. Clinic admins only.
 #[tauri::command]
 fn list_pending_members(state: State<'_, AuthState>) -> Result<Vec<member_queue::PendingMember>, Message> {
-    with_session(&state, |session| {
+    with_permission(&state, roles::EMPLOYEES_ADD, |session| {
         if !session.info.is_admin {
             return Err(Message::new("members.errors.notAdmin"));
         }
@@ -497,7 +535,7 @@ fn list_pending_members(state: State<'_, AuthState>) -> Result<Vec<member_queue:
 /// Drops a user who was not sent to the server yet. Clinic admins only.
 #[tauri::command]
 fn delete_pending_member(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
-    with_session(&state, |session| {
+    with_permission(&state, roles::EMPLOYEES_ADD, |session| {
         if !session.info.is_admin {
             return Err(Message::new("members.errors.notAdmin"));
         }
@@ -519,17 +557,18 @@ fn save_added_member(state: &AuthState, created: &members::CreatedMember) {
     }
 }
 
-/// The token of an online session, for adding a user; otherwise `members.errors.needsServer`.
+/// The token of an online session whose role may add users; otherwise
+/// `members.errors.needsServer`.
 fn member_token(state: &AuthState) -> Result<Zeroizing<String>, Message> {
-    with_session(state, |session| {
+    with_permission(state, roles::EMPLOYEES_ADD, |session| {
         session.token().map(|token| Zeroizing::new(token.to_owned())).ok_or_else(|| Message::new("members.errors.needsServer"))
     })
 }
 
-/// The token of an online session of a clinic admin, for changing a member's
-/// account; otherwise the feature's `not_admin` or `needs_server` message.
+/// The token of an online session of a clinic admin whose role may edit users, for
+/// changing a member's account; otherwise the feature's `not_admin` or `needs_server` message.
 fn admin_token(state: &AuthState, not_admin: &str, needs_server: &str) -> Result<Zeroizing<String>, Message> {
-    with_session(state, |session| {
+    with_permission(state, roles::EMPLOYEES_EDIT, |session| {
         if !session.info.is_admin {
             return Err(Message::new(not_admin));
         }
@@ -584,9 +623,39 @@ async fn set_member_doctor(
     Ok(stored.is_doctor)
 }
 
+// --- Roles and permissions (roles.rs): local only, never synced ---------------
+
+/// Every permission and the ready-made sets to start a role from: what the roles page lists.
+#[tauri::command]
+fn permission_catalog() -> roles::Catalog {
+    roles::CATALOG
+}
+
+#[tauri::command]
+fn list_roles(state: State<'_, AuthState>) -> Result<Vec<roles::Role>, Message> {
+    with_session(&state, |session| roles::list(&session.db, &session.info))
+}
+
+/// Creates a role (no `id`) or changes one.
+#[tauri::command]
+fn save_role(state: State<'_, AuthState>, id: Option<String>, role: roles::RoleInput) -> Result<roles::Role, Message> {
+    with_session(&state, |session| roles::save(&session.db, &session.info, id.as_deref(), &role, clock::now_millis()))
+}
+
+#[tauri::command]
+fn delete_role(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_session(&state, |session| roles::delete(&session.db, &session.info, &id))
+}
+
+/// Gives the role `role_id` to the users `user_ids`, all or none.
+#[tauri::command]
+fn assign_role(state: State<'_, AuthState>, user_ids: Vec<String>, role_id: String) -> Result<(), Message> {
+    with_session(&state, |session| roles::assign(&session.db, &session.info, &user_ids, &role_id))
+}
+
 #[tauri::command]
 fn delete_treatment(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
-    with_session(&state, |session| patients::delete_treatment(&session.db, &id, clock::now_millis()))?;
+    with_permission(&state, roles::TREATMENTS_DELETE, |session| patients::delete_treatment(&session.db, &id, clock::now_millis()))?;
     request_sync(&app);
     Ok(())
 }
@@ -599,7 +668,7 @@ fn list_appointments(
     to: i64,
     patient_id: Option<String>,
 ) -> Result<Vec<appointments::Appointment>, Message> {
-    with_session(&state, |session| appointments::list(&session.db, from, to, patient_id.as_deref()))
+    with_permission(&state, roles::APPOINTMENTS_VIEW, |session| appointments::list(&session.db, from, to, patient_id.as_deref()))
 }
 
 /// Books an appointment in this clinic (no `id`, booked by the user logged in) or
@@ -611,7 +680,8 @@ fn save_appointment(
     id: Option<String>,
     appointment: appointments::AppointmentInput,
 ) -> Result<appointments::Appointment, Message> {
-    let saved = with_session(&state, |session| {
+    let permission = save_permission(id.as_deref(), roles::APPOINTMENTS_CREATE, roles::APPOINTMENTS_EDIT);
+    let saved = with_permission(&state, permission, |session| {
         appointments::save(&session.db, id.as_deref(), &appointment, &session.info.user_id, clock::now_millis())
     })?;
     request_sync(&app);
@@ -621,7 +691,7 @@ fn save_appointment(
 /// Cancels an appointment and syncs the cancellation.
 #[tauri::command]
 fn delete_appointment(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
-    with_session(&state, |session| appointments::delete(&session.db, &id, clock::now_millis()))?;
+    with_permission(&state, roles::APPOINTMENTS_CANCEL, |session| appointments::delete(&session.db, &id, clock::now_millis()))?;
     request_sync(&app);
     Ok(())
 }
@@ -629,7 +699,7 @@ fn delete_appointment(app: AppHandle, state: State<'_, AuthState>, id: String) -
 /// A patient's medical alerts: the current version of each, not removed.
 #[tauri::command]
 fn list_medical_alerts(state: State<'_, AuthState>, patient_id: String) -> Result<Vec<medical_alerts::AlertRecord>, Message> {
-    with_session(&state, |session| medical_alerts::list(&session.db, &patient_id))
+    with_permission(&state, roles::PATIENTS_VIEW, |session| medical_alerts::list(&session.db, &patient_id))
 }
 
 /// Adds a medical alert (no `entry_id`), or a new version of one, and syncs it.
@@ -640,7 +710,7 @@ fn save_medical_alert(
     entry_id: Option<String>,
     alert: medical_alerts::AlertInput,
 ) -> Result<medical_alerts::AlertRecord, Message> {
-    let saved = with_session(&state, |session| {
+    let saved = with_permission(&state, roles::PATIENTS_ALERTS, |session| {
         medical_alerts::save(&session.db, &session.info, entry_id.as_deref(), &alert, clock::now_millis())
     })?;
     request_sync(&app);
@@ -650,7 +720,7 @@ fn save_medical_alert(
 /// Removes a medical alert (a version that says so: the server keeps the history) and syncs it.
 #[tauri::command]
 fn remove_medical_alert(app: AppHandle, state: State<'_, AuthState>, entry_id: String) -> Result<(), Message> {
-    with_session(&state, |session| {
+    with_permission(&state, roles::PATIENTS_ALERTS, |session| {
         medical_alerts::remove(&session.db, &session.info, &entry_id, clock::now_millis())
     })?;
     request_sync(&app);
@@ -666,7 +736,7 @@ async fn patient_history(
     identity: String,
 ) -> Result<patients::PatientHistory, Message> {
     let request = person::to_proto(&identity)?;
-    let token = with_session(&state, |session| {
+    let token = with_permission(&state, roles::PATIENTS_HISTORY, |session| {
         session.token().map(str::to_owned).ok_or_else(|| Message::new("patients.errors.historyNeedsServer"))
     })?;
     match state.ctx.api.patient_history(&token, request).await {
@@ -963,24 +1033,26 @@ async fn cancel_payment(app: AppHandle, state: State<'_, AuthState>, id: String)
 }
 
 /// Runs a database action (export, restore, clear) under Rust's own checks,
-/// whatever the UI shows: only for the logged-in manager, while not locked, and
-/// only with their own account password (`with_account_password`).
+/// whatever the UI shows: only for a logged-in user whose role has `permission`,
+/// while not locked, and only with their own account password (`with_account_password`).
 async fn run_database_action<T>(
     app: &AppHandle,
     state: &AuthState,
     account_password: &str,
+    permission: &str,
     action: impl FnOnce(&mut Session) -> Result<T, Message>,
 ) -> Result<T, Message> {
     // Never during a login or a reconnect, which may rekey the database.
     let Ok(_busy) = state.busy.try_lock() else {
         return Err(Message::new("auth.errors.busy"));
     };
-    with_account_password(app, state, account_password, "a database action", unlocked_manager, action).await
+    with_account_password(app, state, account_password, "a database action", |session| unlocked_allowed(session, permission), action)
+        .await
 }
 
-/// The open session, if its user is a manager and it is not locked.
-fn unlocked_manager(session: Option<&Session>) -> Result<&Session, Message> {
-    let session = backup::manager_session(session)?;
+/// The open session, if its role has `permission` and it is not locked.
+fn unlocked_allowed<'a>(session: Option<&'a Session>, permission: &str) -> Result<&'a Session, Message> {
+    let session = backup::allowed_session(session, permission)?;
     if session.info.locked {
         return Err(Message::new(LOCKED_ERROR));
     }
@@ -1368,7 +1440,7 @@ async fn export_database(
     password: String,
 ) -> Result<String, Message> {
     let (account_password, password) = (Zeroizing::new(account_password), Zeroizing::new(password));
-    run_database_action(&app, &state, &account_password, |session| {
+    run_database_action(&app, &state, &account_password, roles::DATABASE_BACKUP, |session| {
         backup::export(&session.db, &state.ctx.data_dir, &path, &password)
     })
     .await
@@ -1388,7 +1460,7 @@ async fn restore_database(
 ) -> Result<(), Message> {
     let account_password = Zeroizing::new(account_password);
     let (password, recovery_key) = (Zeroizing::new(password), Zeroizing::new(recovery_key));
-    run_database_action(&app, &state, &account_password, |session| {
+    run_database_action(&app, &state, &account_password, roles::DATABASE_RESTORE, |session| {
         backup::restore(&session.db, &session.info, &state.ctx.data_dir, &path, &password, &recovery_key, mode)?;
         // The restored data is not what the server last saw: all of it is synced again,
         // and a sync running meanwhile drops its answer.
@@ -1408,7 +1480,7 @@ async fn restore_database(
 #[tauri::command]
 async fn clear_database(app: AppHandle, state: State<'_, AuthState>, account_password: String) -> Result<(), Message> {
     let account_password = Zeroizing::new(account_password);
-    run_database_action(&app, &state, &account_password, |session| {
+    run_database_action(&app, &state, &account_password, roles::DATABASE_CLEAR, |session| {
         backup::clear(&session.db, &session.info)?;
         session.data_replaced();
         Ok(())
@@ -1743,6 +1815,11 @@ pub fn run() {
             delete_pending_member,
             set_member_birth_date,
             set_member_doctor,
+            permission_catalog,
+            list_roles,
+            save_role,
+            delete_role,
+            assign_role,
             languages::get_language_catalog,
             languages::list_installed_languages,
             languages::install_language,

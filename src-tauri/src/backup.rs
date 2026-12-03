@@ -14,7 +14,7 @@
 //!   HKDF-SHA256(ikm = Argon2id(password, salt) || recovery key, salt = header, info = KEY_INFO).
 //! The header is bound into the key, so a changed header only makes the key wrong.
 //!
-//! Only managers may export, restore or clear (`manager_session`).
+//! Exporting, restoring and clearing each need their own permission (`allowed_session`).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 use crate::auth::{Session, SessionInfo};
 use crate::message::Message;
 use crate::secure::{self, KdfParams, KDF_PARAMS, KEY_LEN, SALT_LEN};
-use crate::{clock, localdb};
+use crate::{clock, localdb, roles};
 
 /// "Dental backup", format 1.
 const MAGIC: &[u8; 8] = b"DNTLBK01";
@@ -61,9 +61,10 @@ fn file_error(details: impl std::fmt::Display) -> Message {
     Message::error("errors.fileSystem", details)
 }
 
-/// The open session, if its user may export, restore or clear the database (managers only).
-pub fn manager_session(session: Option<&Session>) -> Result<&Session, Message> {
-    session.filter(|s| s.info.role == localdb::ROLE_MANAGER).ok_or_else(|| err("database.errors.notAllowed"))
+/// The open session, if its role lets it do `permission` (roles::DATABASE_BACKUP,
+/// DATABASE_RESTORE or DATABASE_CLEAR).
+pub fn allowed_session<'a>(session: Option<&'a Session>, permission: &str) -> Result<&'a Session, Message> {
+    session.filter(|s| roles::can(&s.info, permission)).ok_or_else(|| err("roles.errors.denied"))
 }
 
 // ---------------------------------------------------------------------------
@@ -275,33 +276,38 @@ pub fn restore(
     io::copy(&mut file, &mut File::create(&work.0).map_err(file_error)?).map_err(file_error)?;
     drop(file);
     prepare_copy(&work.0, &key)?;
+    let role = roles::find(db, &user.role)?;
     match mode {
         RestoreMode::Replace => localdb::replace_contents(db, &work.0, &key),
         RestoreMode::Merge => localdb::merge_contents(db, &work.0, &key),
     }
     .map_err(internal)?;
     // The restored data may not know the person who restored it.
-    keep_access(db, user, "restored");
+    keep_access(db, user, role.as_ref(), "restored");
     Ok(())
 }
 
 /// Deletes all clinic data in the open database `db`, keeping its schema; `user`
 /// (who clears it) keeps access. On failure nothing is deleted.
 pub fn clear(db: &Connection, user: &SessionInfo) -> Result<(), Message> {
+    let role = roles::find(db, &user.role)?;
     localdb::clear_contents(db).map_err(internal)?;
     // Not fatal: the data is already gone; this only gives the space back.
     if let Err(e) = localdb::compact(db) {
         eprintln!("Cleared, but the database file was not compacted: {e}");
     }
-    keep_access(db, user, "cleared");
+    keep_access(db, user, role.as_ref(), "cleared");
     Ok(())
 }
 
 /// Records `user` in data that was just replaced (`done` says how), so they keep
-/// their role. Not fatal: the work is done, and their next login records them anyway.
-fn keep_access(db: &Connection, user: &SessionInfo, done: &str) {
+/// their role (`role`, read before), and puts back the built-in staff role every new
+/// user gets (roles::put_back). Not fatal: the work is done, and their next login
+/// records them anyway.
+fn keep_access(db: &Connection, user: &SessionInfo, role: Option<&roles::Role>, done: &str) {
     let recorded = hex::decode(&user.user_id).map_err(|e| e.to_string()).and_then(|user_id| {
         localdb::record_login(db, &user_id, &user.username, &user.full_name, &user.role, clock::now_unix())
+            .and_then(|_| roles::put_back(db, role))
             .map_err(|e| e.to_string())
     });
     if let Err(e) = recorded {
@@ -377,6 +383,7 @@ mod tests {
             username: "owner".into(),
             full_name: "Dr. Owner".into(),
             role: localdb::ROLE_MANAGER.into(),
+            permissions: crate::roles::test_permissions(localdb::ROLE_MANAGER),
             is_admin: true,
             is_owner: true,
             online: true,
@@ -463,6 +470,7 @@ mod tests {
         assert_eq!(user_names(&db), ["owner"]);
         let role: String = db.query_row("SELECT role FROM users", [], |row| row.get(0)).unwrap();
         assert_eq!(role, localdb::ROLE_MANAGER);
+        assert!(!roles::permissions_of(&db, localdb::ROLE_STAFF).unwrap().is_empty(), "new users still get the staff role");
         assert_eq!(localdb::schema_version(&db, "main").unwrap(), localdb::latest_schema_version());
     }
 

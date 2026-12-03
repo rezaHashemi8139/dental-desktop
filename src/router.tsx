@@ -7,7 +7,8 @@ import {
 } from "@tanstack/react-router";
 import { checkConnectivity } from "@/auth/connectivity";
 import { connectionStatus, type ConnectionMode } from "@/auth/session";
-import { getSession, isManager } from "@/auth/store";
+import { canAny, getSession } from "@/auth/store";
+import { DATABASE_PERMISSIONS, WORK_HOURS_PERMISSIONS, type Permission } from "@/lib/roles";
 import { getClinicSettings } from "@/lib/clinic-settings";
 import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
@@ -18,6 +19,7 @@ import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
 import { PatientTreatmentsPage } from "@/pages/patient-treatments-page";
 import { PatientsPage } from "@/pages/patients-page";
+import { RolesPage } from "@/pages/roles-page";
 import { SubscriptionPage } from "@/pages/subscription-page";
 import { WorkHoursPage, WorkHoursSection } from "@/pages/work-hours-page";
 import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
@@ -28,15 +30,17 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /            → /home or /login
  * /login       ┐ "auth" layout: only when logged out; checks the server first,
  * /register    ┘ then follows connectivity changes by itself
- * /home        ┐ "app" layout (sidebar): only when logged in; pages read the session with useSession()
+ * /home        ┐ "app" layout (sidebar): only when logged in; pages read the session with useSession().
+ *              │ Every page below /home needs a permission of the user's role (src/lib/roles.ts)
  * /patients    │ the clinic's patients, searched by name or code
  * /patients/$patientId │ one patient: details, alerts, recording treatments and payments
  * /patients/$patientId/treatments │ their treatment record: this clinic's and other clinics'
  * /patients/$patientId/finance │ their financial record (this computer only): debts, payments, refunds
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic;
- *              │ both work-hours pages only while a manager has turned them on in Settings
+ *              │ both work-hours pages only while they are turned on in Settings
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
- * /database    │ backups and clearing the clinic database: managers only
+ * /database    │ backups and clearing the clinic database
+ * /roles       │ roles, their permissions, and who has which
  * /subscription┘ the owner's subscription; the only page of a restricted (billing-only) login
  *
  * Pages read their route's data with getRouteApi("<route id>") instead of importing this file.
@@ -93,6 +97,13 @@ const registerRoute = createRoute({
 
 // --- Logged in --------------------------------------------------------------
 
+/** A guard that leaves for /home unless the user's role has one of `permissions`. */
+function requireAny(...permissions: Permission[]) {
+  return () => {
+    if (!canAny(getSession(), permissions)) throw redirect({ to: "/home" });
+  };
+}
+
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: "app",
@@ -119,32 +130,37 @@ const homeRoute = createRoute({
 const patientsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "patients",
+  beforeLoad: requireAny("patients.view"),
   component: PatientsPage,
 });
 
 const patientRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "patients/$patientId",
+  beforeLoad: requireAny("patients.view"),
   component: PatientPage,
 });
 
 const patientTreatmentsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "patients/$patientId/treatments",
+  beforeLoad: requireAny("treatments.view"),
   component: PatientTreatmentsPage,
 });
 
 const patientFinanceRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "patients/$patientId/finance",
+  beforeLoad: requireAny("finance.view"),
   component: PatientFinancePage,
 });
 
-// Working hours: only while a manager has turned them on in Settings (clinic settings).
+// Working hours: only while turned on in Settings (clinic settings), for roles that record or see them.
 const workHoursSectionRoute = createRoute({
   getParentRoute: () => appRoute,
   id: "work-hours-section",
   beforeLoad: async () => {
+    requireAny(...WORK_HOURS_PERMISSIONS)();
     const settings = await getClinicSettings().catch(() => null);
     if (!settings?.workHoursEnabled) throw redirect({ to: "/home" });
   },
@@ -166,10 +182,15 @@ const workHoursReportRoute = createRoute({
 const databaseRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "database",
-  beforeLoad: () => {
-    if (!isManager(getSession())) throw redirect({ to: "/home" });
-  },
+  beforeLoad: requireAny(...DATABASE_PERMISSIONS),
   component: DatabasePage,
+});
+
+const rolesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "roles",
+  beforeLoad: requireAny("employees.roles"),
+  component: RolesPage,
 });
 
 const subscriptionRoute = createRoute({
@@ -189,6 +210,7 @@ const routeTree = rootRoute.addChildren([
     patientFinanceRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
     databaseRoute,
+    rolesRoute,
     subscriptionRoute,
   ]),
 ]);

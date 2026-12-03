@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { treatmentSchema, type TreatmentValues } from "@/auth/schemas";
+import { can, useSession } from "@/auth/store";
 import { localIsoDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
@@ -43,7 +44,7 @@ export function TreatmentDialog({
   treatment?: Treatment;
   /** The fee of `treatment`, if it has one. */
   fee?: TreatmentFee;
-  /** Whether the user logged in may change `fee`: whoever set it, or a manager. */
+  /** Whether the user logged in may change `fee` (`canChangeFinancial`). */
   canChangeFee: boolean;
   /** Everyone known here: one of the doctors among them must be picked as its treating doctor. */
   users: LocalUser[];
@@ -95,6 +96,7 @@ function TreatmentForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const session = useSession();
   const [error, setError] = useState<RustMessage | null>(null);
   const {
     register,
@@ -200,33 +202,36 @@ function TreatmentForm({
         />
       </div>
       {doctors.length === 0 && <p className="-mt-2 text-xs text-muted-foreground">{t("treatments.hints.noDoctors")}</p>}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="treatment-fee" className="mb-1">
-          {t("treatments.fields.fee")}
-        </Label>
-        <Controller
-          control={control}
-          name="fee"
-          render={({ field, fieldState }) => (
-            <MoneyInput
-              id="treatment-fee"
-              ref={field.ref}
-              disabled={!canChangeFee}
-              aria-invalid={!!fieldState.error}
-              aria-describedby="treatment-fee-note"
-              value={field.value}
-              onChange={field.onChange}
-            />
-          )}
-        />
-        <p id="treatment-fee-note" className={errors.fee ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-          {errors.fee
-            ? fieldError(errors.fee)
-            : canChangeFee
-              ? t("treatments.hints.fee")
-              : t("payments.errors.notAllowed")}
-        </p>
-      </div>
+      {/* Without the permission to record fees, Rust keeps the fee as it is. */}
+      {can(session, "finance.record") && (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="treatment-fee" className="mb-1">
+            {t("treatments.fields.fee")}
+          </Label>
+          <Controller
+            control={control}
+            name="fee"
+            render={({ field, fieldState }) => (
+              <MoneyInput
+                id="treatment-fee"
+                ref={field.ref}
+                disabled={!canChangeFee}
+                aria-invalid={!!fieldState.error}
+                aria-describedby="treatment-fee-note"
+                value={field.value}
+                onChange={field.onChange}
+              />
+            )}
+          />
+          <p id="treatment-fee-note" className={errors.fee ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {errors.fee
+              ? fieldError(errors.fee)
+              : canChangeFee
+                ? t("treatments.hints.fee")
+                : t("payments.errors.notAllowed")}
+          </p>
+        </div>
+      )}
       <TextareaField
         id="treatment-notes"
         label={t("treatments.fields.notes")}

@@ -1,5 +1,5 @@
 //! Settings of the clinic on this computer: which optional parts of the app are
-//! in use. Everyone reads them; only a manager changes them.
+//! in use. Everyone reads them; only roles allowed to (roles.rs) change them.
 //!
 //! Kept in the local database only (localdb::LOCAL_ONLY_TABLES): never sent to
 //! the server. A setting that was never saved has its default.
@@ -8,8 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::auth::SessionInfo;
-use crate::localdb::ROLE_MANAGER;
 use crate::message::Message;
+use crate::roles::{self, SETTINGS_CLINIC};
 
 /// Whether working hours (work_hours.rs) are recorded here. Off by default.
 const WORK_HOURS_ENABLED: &str = "workHoursEnabled";
@@ -45,16 +45,14 @@ pub fn get(db: &Connection) -> Result<ClinicSettings, Message> {
     Ok(ClinicSettings { work_hours_enabled: read(db, WORK_HOURS_ENABLED)?.as_deref() == Some("1") })
 }
 
-/// Turns working hours on or off. Managers only. Returns the settings.
+/// Turns working hours on or off, if the role allows it. Returns the settings.
 pub fn set_work_hours_enabled(
     db: &Connection,
     session: &SessionInfo,
     enabled: bool,
     now: i64,
 ) -> Result<ClinicSettings, Message> {
-    if session.role != ROLE_MANAGER {
-        return Err(Message::new("settings.clinic.errors.notAllowed"));
-    }
+    roles::require(session, SETTINGS_CLINIC)?;
     write(db, WORK_HOURS_ENABLED, if enabled { "1" } else { "0" }, now)?;
     get(db)
 }
@@ -71,7 +69,7 @@ pub fn check_work_hours(db: &Connection) -> Result<(), Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::localdb::{self, ROLE_STAFF};
+    use crate::localdb::{self, ROLE_MANAGER, ROLE_STAFF};
 
     fn database() -> Connection {
         let dir = std::env::temp_dir().join(format!("dental-clinic-settings-{}", std::process::id()));
@@ -85,6 +83,7 @@ mod tests {
             username: String::new(),
             full_name: String::new(),
             role: role.into(),
+            permissions: crate::roles::test_permissions(role),
             is_admin: false,
             is_owner: false,
             online: false,
@@ -101,7 +100,7 @@ mod tests {
         assert_eq!(check_work_hours(&db).unwrap_err().key, "workHours.errors.disabled");
 
         let refused = set_work_hours_enabled(&db, &session(ROLE_STAFF), true, 1).unwrap_err();
-        assert_eq!(refused.key, "settings.clinic.errors.notAllowed");
+        assert_eq!(refused.key, "roles.errors.denied");
         assert!(!get(&db).unwrap().work_hours_enabled, "staff cannot turn them on");
 
         assert!(set_work_hours_enabled(&db, &session(ROLE_MANAGER), true, 2).unwrap().work_hours_enabled);

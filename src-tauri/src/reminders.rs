@@ -139,6 +139,7 @@ mod tests {
             username: String::new(),
             full_name: String::new(),
             role: ROLE_STAFF.into(),
+            permissions: crate::roles::test_permissions(ROLE_STAFF),
             is_admin: false,
             is_owner: false,
             online: false,

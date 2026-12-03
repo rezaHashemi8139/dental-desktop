@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArchiveRestoreIcon, ChevronRightIcon, DatabaseBackupIcon, ShieldAlertIcon, Trash2Icon, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { isManager, useSession } from "@/auth/store";
+import { can, useSession } from "@/auth/store";
 import { cn } from "@/lib/utils";
 import { ClearDatabaseDialog } from "@/components/clear-database-dialog";
 import { ExportDatabaseDialog } from "@/components/export-database-dialog";
@@ -22,10 +22,13 @@ export function DatabasePage() {
   // The app layout leaves for /login when there is no session.
   if (!session) return null;
 
-  // Managers only (checked again in src-tauri/src/backup.rs). Others have no link
-  // to this page and are sent home (src/router.tsx); should one still get here,
-  // they see the options disabled, with the reason.
-  const allowed = isManager(session);
+  // Each action needs its own permission (checked again in src-tauri/src/backup.rs);
+  // the ones the role lacks show disabled, with the reason.
+  const allowed = {
+    export: can(session, "database.backup"),
+    restore: can(session, "database.restore"),
+    clear: can(session, "database.clear"),
+  };
   const dialogProps = (name: DatabaseDialog) => ({
     open: dialog === name,
     onOpenChange: (open: boolean) => setDialog(open ? name : null),
@@ -38,7 +41,7 @@ export function DatabasePage() {
         <CardDescription>{t("database.description")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {!allowed && (
+        {!(allowed.export && allowed.restore && allowed.clear) && (
           <Alert>
             <ShieldAlertIcon />
             <AlertDescription>{t("database.errors.notAllowed")}</AlertDescription>
@@ -49,21 +52,21 @@ export function DatabasePage() {
             icon={DatabaseBackupIcon}
             title={t("backup.export.title")}
             summary={t("backup.export.summary")}
-            disabled={!allowed}
+            disabled={!allowed.export}
             onClick={() => setDialog("export")}
           />
           <DatabaseOption
             icon={ArchiveRestoreIcon}
             title={t("backup.restore.title")}
             summary={t("backup.restore.summary")}
-            disabled={!allowed}
+            disabled={!allowed.restore}
             onClick={() => setDialog("restore")}
           />
           <DatabaseOption
             icon={Trash2Icon}
             title={t("database.clear.title")}
             summary={t("database.clear.summary")}
-            disabled={!allowed}
+            disabled={!allowed.clear}
             destructive
             onClick={() => setDialog("clear")}
           />

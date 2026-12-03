@@ -308,6 +308,11 @@ pub fn get_patient(db: &Connection, id: &[u8]) -> Result<Option<PatientRecord>, 
         .map_err(internal)
 }
 
+/// Whether `save_patient` would add a patient rather than change one already here.
+pub fn is_new_patient(db: &Connection, id: Option<&str>, input: &PatientInput) -> Result<bool, Message> {
+    Ok(id.is_none() && get_patient(db, &check_patient(input)?.id)?.is_none())
+}
+
 /// Saves a patient and marks the change for syncing.
 ///
 /// - Without `id`: adds the patient, or, if someone with the same identity is
