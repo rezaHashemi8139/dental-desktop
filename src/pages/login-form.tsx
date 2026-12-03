@@ -9,6 +9,7 @@ import { loginSchema, type LoginValues } from "@/auth/schemas";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
 import { FormField } from "@/components/form-field";
+import { PasswordField } from "@/components/password-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
@@ -85,14 +86,12 @@ export function LoginForm({
         latin
         {...register("username")}
       />
-      <FormField
+      <PasswordField
         id="login-password"
-        type="password"
         label={t("auth.fields.password")}
         error={fieldError(errors.password)}
         autoComplete="current-password"
         autoFocus={!!initialUsername}
-        latin
         {...register("password")}
       />
 

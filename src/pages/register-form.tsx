@@ -8,6 +8,7 @@ import { registerSchema, type RegisterValues } from "@/auth/schemas";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
 import { FormField } from "@/components/form-field";
+import { PasswordField } from "@/components/password-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
@@ -112,23 +113,19 @@ export function RegisterForm({ onRegistered }: RegisterFormProps) {
         latin
         {...register("username")}
       />
-      <FormField
+      <PasswordField
         id="register-password"
-        type="password"
         label={t("auth.fields.password")}
         hint={t("auth.hints.password")}
         error={fieldError(errors.password)}
         autoComplete="new-password"
-        latin
         {...register("password")}
       />
-      <FormField
+      <PasswordField
         id="register-confirm-password"
-        type="password"
         label={t("auth.fields.confirmPassword")}
         error={fieldError(errors.confirmPassword)}
         autoComplete="new-password"
-        latin
         {...register("confirmPassword")}
       />
 

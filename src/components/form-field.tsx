@@ -8,6 +8,8 @@ interface FormFieldProps extends ComponentProps<typeof Input> {
   label: string;
   hint?: string;
   error?: string | null;
+  /** Shown under the hint or error, e.g. that Caps Lock is on. */
+  warning?: string;
   /**
    * Types Latin whatever the keyboard layout (see src/lib/latin-input.ts). Also
    * left-to-right and left-aligned, in right-to-left languages too.
@@ -21,6 +23,7 @@ export function FormField({
   label,
   hint,
   error,
+  warning,
   latin,
   onKeyDown,
   onPaste,
@@ -63,6 +66,11 @@ export function FormField({
             {hint}
           </p>
         )
+      )}
+      {warning && (
+        <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
+          {warning}
+        </p>
       )}
     </div>
   );
