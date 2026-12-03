@@ -8,8 +8,8 @@
 
 @theme inline {
     --font-heading: var(--font-sans);
-    /* Geist for Latin text, Vazirmatn for Persian/Arabic script. */
-    --font-sans: 'Geist Variable', 'Vazirmatn Variable', sans-serif;
+    /* Per language: see --app-font below. */
+    --font-sans: var(--app-font);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -89,6 +89,44 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.65 0.11 205);
+    /* Geist for Latin text, Vazirmatn for Persian/Arabic script. */
+    --app-font: 'Geist Variable', 'Vazirmatn Variable', sans-serif;
+}
+
+/* Persian: Vazirmatn for everything, Latin text too, and 0-9 drawn as Persian digits
+   (the text itself keeps Latin digits, so typed and copied values stay as they are). */
+:root:lang(fa) {
+    --app-font: 'Vazirmatn FD Digits', 'Vazirmatn Variable', sans-serif;
+}
+
+/* Only 0-9 of Vazirmatn FD (src/assets/fonts/vazirmatn-fd, SIL Open Font License). */
+@font-face {
+    font-family: 'Vazirmatn FD Digits';
+    src: url('./assets/fonts/vazirmatn-fd/Vazirmatn-FD-Regular.woff2') format('woff2');
+    font-weight: 400;
+    font-display: swap;
+    unicode-range: U+0030-0039;
+}
+@font-face {
+    font-family: 'Vazirmatn FD Digits';
+    src: url('./assets/fonts/vazirmatn-fd/Vazirmatn-FD-Medium.woff2') format('woff2');
+    font-weight: 500;
+    font-display: swap;
+    unicode-range: U+0030-0039;
+}
+@font-face {
+    font-family: 'Vazirmatn FD Digits';
+    src: url('./assets/fonts/vazirmatn-fd/Vazirmatn-FD-SemiBold.woff2') format('woff2');
+    font-weight: 600;
+    font-display: swap;
+    unicode-range: U+0030-0039;
+}
+@font-face {
+    font-family: 'Vazirmatn FD Digits';
+    src: url('./assets/fonts/vazirmatn-fd/Vazirmatn-FD-Bold.woff2') format('woff2');
+    font-weight: 700;
+    font-display: swap;
+    unicode-range: U+0030-0039;
 }
 
 .dark {

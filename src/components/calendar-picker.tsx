@@ -20,6 +20,8 @@ const YEARS_PER_PAGE = 20;
 /** A small icon on a day of the calendar, with a tooltip. */
 export interface DayMark {
   icon: ReactNode;
+  /** A heading above the label in the tooltip, e.g. "Appointments". */
+  title?: string;
   label: string;
 }
 
@@ -36,13 +38,15 @@ export interface DayAction {
  * the rest of src/i18n/calendar.ts. The title switches to a grid of months, whose
  * year switches to a grid of years.
  * Days can be shown as holidays and carry marks with a tooltip (the home page's
- * birthdays and reminders), and offer an action while hovered (adding a reminder).
+ * birthdays, reminders and appointments), and offer an action while hovered
+ * (adding a reminder). Days before `min` cannot be picked.
  */
 export function CalendarPicker({
   value,
   calendar,
   onSelect,
   today = localIsoDate(Date.now()),
+  min,
   holidays,
   marks,
   dayAction,
@@ -54,6 +58,8 @@ export function CalendarPicker({
   onSelect: (iso: string) => void;
   /** Today (Gregorian "YYYY-MM-DD"); the system clock's day by default. */
   today?: string;
+  /** The earliest day that can be picked (Gregorian "YYYY-MM-DD"); earlier ones are disabled. */
+  min?: string;
   /** Days (Gregorian "YYYY-MM-DD") shown as holidays, like the weekend. */
   holidays?: ReadonlySet<string>;
   /** Small icons in the corner of these days (Gregorian "YYYY-MM-DD"), with their labels as a tooltip (may have several lines). */
@@ -237,7 +243,8 @@ export function CalendarPicker({
           const weekend = week.weekend.includes(new Date(iso).getUTCDay());
           const holiday = holidays?.has(iso) ?? false;
           const dayMarks = marks?.get(iso) ?? [];
-          const markLabel = dayMarks.map((mark) => mark.label).join("\n");
+          const markLabel = dayMarks.map((mark) => [mark.title, mark.label].filter(Boolean).join("\n")).join("\n");
+          const beforeMin = !!min && iso < min;
           const label = [formats.full.format(new Date(iso)), holiday && t("calendarEvents.holiday"), markLabel]
             .filter(Boolean)
             .join(" – ");
@@ -247,10 +254,12 @@ export function CalendarPicker({
               aria-label={label}
               aria-pressed={selected}
               aria-current={isToday ? "date" : undefined}
+              disabled={beforeMin}
               onClick={() => onSelect(iso)}
               className={cn(
                 "relative flex size-9 items-center justify-center rounded-md text-sm tabular-nums transition-colors",
                 "hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                "disabled:pointer-events-none disabled:opacity-35",
                 (weekend || holiday) && "text-destructive/80",
                 holiday && "font-medium text-destructive",
                 isToday && !selected && "font-semibold text-primary ring-1 ring-primary/40",
@@ -279,7 +288,17 @@ export function CalendarPicker({
                 {dayMarks.length > 0 ? (
                   <Tooltip>
                     <TooltipTrigger asChild>{button}</TooltipTrigger>
-                    <TooltipContent className="whitespace-pre-line">{markLabel}</TooltipContent>
+                    <TooltipContent className="flex flex-col gap-2 text-start">
+                      {dayMarks.map((mark, i) => (
+                        <div key={i} className="flex gap-2">
+                          <span className="mt-0.5 shrink-0 [&_svg]:size-3.5">{mark.icon}</span>
+                          <div className="flex flex-col gap-0.5">
+                            {mark.title && <span className="font-semibold">{mark.title}</span>}
+                            <span className="whitespace-pre-line">{mark.label}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </TooltipContent>
                   </Tooltip>
                 ) : (
                   button
@@ -308,7 +327,7 @@ export function CalendarPicker({
 
       <div className="flex items-center justify-between border-t pt-3">
         <span className="text-xs text-muted-foreground">{formats.full.format(new Date(today))}</span>
-        <Button type="button" variant="outline" size="sm" onClick={() => onSelect(today)}>
+        <Button type="button" variant="outline" size="sm" disabled={!!min && today < min} onClick={() => onSelect(today)}>
           {t("dateField.today")}
         </Button>
       </div>

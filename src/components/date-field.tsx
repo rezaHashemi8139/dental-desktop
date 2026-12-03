@@ -26,6 +26,7 @@ export function DateField({
   value,
   onChange,
   clearable,
+  min,
 }: {
   id: string;
   label: string;
@@ -34,6 +35,8 @@ export function DateField({
   onChange: (value: string | null) => void;
   /** Offers a button that empties the field (for optional dates). */
   clearable?: boolean;
+  /** The earliest day the calendar offers (Gregorian "YYYY-MM-DD"). */
+  min?: string;
 }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
@@ -130,6 +133,7 @@ export function DateField({
             <CalendarPicker
               value={value}
               calendar={calendar}
+              min={min}
               onSelect={(iso) => {
                 update(toText(iso, calendar));
                 setPicking(false);

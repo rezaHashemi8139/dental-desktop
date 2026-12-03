@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { LoaderCircleIcon } from "lucide-react";
+import { LoaderCircleIcon, PencilIcon, SearchIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { patientSchema, type PatientFormValues, type PatientValues } from "@/auth/schemas";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
@@ -45,30 +45,24 @@ const EMPTY_FIELDS: LookedUpFields = {
   medicalNotes: "",
 };
 
+/** The server has no patient with the code: a new patient. */
+const NOT_FOUND_ERROR = "patients.errors.historyNotFound";
+/** Rust refused the code itself: shown under the code field. */
+const INVALID_CODE_ERROR = "person.errors.invalidIdentityCode";
+/** The server could not be asked: the patient is entered by hand and synced later. */
+const OFFLINE_ERRORS = new Set(["patients.errors.historyNeedsServer", "errors.network"]);
+
 /**
- * Lookup outcomes that are not shown: a new patient, no server, or a code still
- * being typed are normal while filling in the form.
+ * What looking up a new patient's code found: "local" on this computer, "server"
+ * on the server, "notFound" nowhere, "offline" the server could not be asked.
  */
-const QUIET_LOOKUP_ERRORS = new Set([
-  "patients.errors.historyNotFound",
-  "patients.errors.historyNeedsServer",
-  "errors.network",
-  "person.errors.invalidIdentityCode",
-]);
-
-/** Lookups that would fail the same way again for the same code. */
-const FINAL_LOOKUP_ERRORS = new Set(["patients.errors.historyNotFound", "person.errors.invalidIdentityCode"]);
-
-/** Roughly how Rust reads a code (person::normalize): enough to tell codes apart here. */
-function lookupKey(code: string): string {
-  return code.replace(/[\s-]/g, "").toUpperCase();
-}
+type LookupResult = "local" | "server" | "notFound" | "offline";
 
 /**
  * Adds a patient, or edits one (`patient`). Saved on this computer first and
- * synced by Rust (src/lib/patients.ts). When the code field of a new patient is
- * left, the code is looked up among this computer's patients, then on the server,
- * to fill in what this or another clinic already recorded.
+ * synced by Rust (src/lib/patients.ts). A new patient's code is entered first and
+ * looked up among this computer's patients, then on the server; the other fields
+ * follow, filled in with what this or another clinic already recorded.
  */
 export function PatientDialog({
   open,
@@ -102,14 +96,10 @@ function PatientForm({
 }) {
   const { t } = useTranslation();
   const [error, setError] = useState<RustMessage | null>(null);
-  // "local": found on this computer; "server": found on the server.
-  const [lookup, setLookup] = useState<"idle" | "working" | "local" | "server">("idle");
-  // The code last looked up: the server logs every lookup, so leaving the field
-  // again with the same code does not repeat it.
-  const lastLookup = useRef<string | null>(null);
-  // The other fields hold a looked-up patient: cleared if the code then changes
-  // to one that is not found, so one person's details never stay under another's code.
-  const filled = useRef(false);
+  const [searching, setSearching] = useState(false);
+  // Null until a new patient's code has been looked up: only the code is shown until then.
+  const [lookup, setLookup] = useState<LookupResult | null>(null);
+  const enteringCode = !patient && lookup === null;
   // The server has this patient: their code is fixed (patients::save_patient).
   const identityLocked = !!patient && (patient.syncState === "synced" || patient.syncState === "changed");
   const {
@@ -118,6 +108,9 @@ function PatientForm({
     control,
     getValues,
     setValue,
+    setFocus,
+    trigger,
+    setError: setFieldError,
     formState: { errors, isSubmitting },
   } = useForm<PatientFormValues, unknown, PatientValues>({
     resolver: zodResolver(patientSchema),
@@ -136,7 +129,7 @@ function PatientForm({
   });
 
   function fillForm(found: LookedUpFields) {
-    const options = { shouldValidate: true, shouldDirty: true } as const;
+    const options = { shouldDirty: true } as const;
     setValue("firstName", found.firstName, options);
     setValue("lastName", found.lastName, options);
     setValue("birthDate", found.birthDate, options);
@@ -148,43 +141,47 @@ function PatientForm({
     setValue("medicalNotes", found.medicalNotes, options);
   }
 
-  // Run on leaving the code field. A patient already on this computer is filled in
-  // from here (saving then updates them, see savePatient); otherwise the server is
-  // asked, which logs the lookup.
-  async function lookUp() {
+  // A patient already on this computer is filled in from here (saving then updates
+  // them, see savePatient); otherwise the server is asked, which logs the lookup.
+  async function findPatient(): Promise<LookupResult> {
     const identity = getValues("identityCode");
-    const key = lookupKey(identity);
-    if (key === "" || key === lastLookup.current) return;
-    lastLookup.current = key;
-    // The code changed while waiting: that answer is for another patient.
-    const stale = () => lastLookup.current !== key || lookupKey(getValues("identityCode")) !== key;
-    setError(null);
-    setLookup("working");
-    try {
-      const local = (await listPatients(key)).patients.find((p) => p.identity === key);
-      if (stale()) return;
-      if (local) {
-        fillForm(local);
-        filled.current = true;
-        setLookup("local");
-        return;
-      }
-      const found = await patientHistory({ identity });
-      if (stale()) return;
-      fillForm(found);
-      filled.current = true;
-      setLookup("server");
-    } catch (e) {
-      if (stale()) return;
-      const message = toRustMessage(e);
-      if (!FINAL_LOOKUP_ERRORS.has(message.key)) lastLookup.current = null; // try again next time
-      if (!QUIET_LOOKUP_ERRORS.has(message.key)) setError(message);
-      if (filled.current) {
-        fillForm(EMPTY_FIELDS);
-        filled.current = false;
-      }
-      setLookup("idle");
+    const key = patientSchema.shape.identityCode.parse(identity);
+    const local = (await listPatients(key)).patients.find((p) => p.identity === key);
+    if (local) {
+      fillForm(local);
+      return "local";
     }
+    try {
+      fillForm(await patientHistory({ identity }));
+      return "server";
+    } catch (e) {
+      const message = toRustMessage(e);
+      if (message.key === NOT_FOUND_ERROR) return "notFound";
+      if (OFFLINE_ERRORS.has(message.key)) return "offline";
+      throw e;
+    }
+  }
+
+  async function search() {
+    if (!(await trigger("identityCode"))) return;
+    setError(null);
+    setSearching(true);
+    try {
+      setLookup(await findPatient());
+    } catch (e) {
+      const message = toRustMessage(e);
+      if (message.key === INVALID_CODE_ERROR) setFieldError("identityCode", { message: message.key });
+      else setError(message);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  function changeCode() {
+    fillForm(EMPTY_FIELDS);
+    setLookup(null);
+    setError(null);
+    setFocus("identityCode");
   }
 
   // `values` are already checked and trimmed by the schema.
@@ -212,6 +209,12 @@ function PatientForm({
     }
   }
 
+  const lookupNotices: Record<LookupResult, string> = {
+    local: t("patients.lookup.foundLocal"),
+    server: t("patients.lookup.found"),
+    notFound: t("patients.lookup.notFound"),
+    offline: t("patients.lookup.offline"),
+  };
   const genders: { value: string; label: string }[] = [
     { value: NOT_GIVEN, label: t("patients.gender.unspecified") },
     { value: "male", label: t("patients.gender.male") },
@@ -224,7 +227,18 @@ function PatientForm({
   ];
 
   return (
-    <form className="flex flex-col gap-4" onSubmit={handleSubmit(submit)} noValidate>
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={
+        enteringCode
+          ? (e) => {
+              e.preventDefault();
+              void search();
+            }
+          : handleSubmit(submit)
+      }
+      noValidate
+    >
       <DialogHeader>
         <DialogTitle>{patient ? t("patients.dialog.editTitle") : t("patients.dialog.addTitle")}</DialogTitle>
         <DialogDescription>
@@ -235,127 +249,130 @@ function PatientForm({
       <FormField
         id="patient-identity-code"
         label={t("patients.fields.identityCode")}
-        hint={
-          identityLocked
-            ? t("patients.errors.identityLocked")
-            : lookup === "working"
-              ? t("patients.lookup.working")
-              : t("patients.hints.identityCode")
-        }
+        hint={identityLocked ? t("patients.errors.identityLocked") : t("patients.hints.identityCode")}
         error={fieldError(errors.identityCode)}
         maxLength={24}
-        readOnly={identityLocked}
+        readOnly={identityLocked || (!patient && !enteringCode) || searching}
         autoFocus={!patient}
         latin
-        {...register("identityCode", patient ? undefined : { onBlur: () => void lookUp() })}
+        {...register("identityCode")}
       />
-      {(lookup === "local" || lookup === "server") && (
+      {lookup && (
         <Alert>
-          <AlertDescription>
-            {lookup === "local" ? t("patients.lookup.foundLocal") : t("patients.lookup.found")}
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            {lookupNotices[lookup]}
+            <Button type="button" variant="outline" size="sm" onClick={changeCode} disabled={isSubmitting}>
+              <PencilIcon data-icon="inline-start" />
+              {t("patients.lookup.changeCode")}
+            </Button>
           </AlertDescription>
         </Alert>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <FormField
-          id="patient-first-name"
-          label={t("patients.fields.firstName")}
-          error={fieldError(errors.firstName)}
-          maxLength={100}
-          autoFocus={!!patient}
-          {...register("firstName")}
-        />
-        <FormField
-          id="patient-last-name"
-          label={t("patients.fields.lastName")}
-          error={fieldError(errors.lastName)}
-          maxLength={100}
-          {...register("lastName")}
-        />
-        <Controller
-          control={control}
-          name="gender"
-          render={({ field }) => (
-            <SelectField
-              id="patient-gender"
-              label={t("patients.fields.gender")}
-              placeholder={t("patients.gender.unspecified")}
-              error={null}
-              options={genders}
-              value={field.value || NOT_GIVEN}
-              onValueChange={(value) => field.onChange((value === NOT_GIVEN ? "" : value) as Gender)}
-              triggerRef={field.ref}
+      {!enteringCode && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField
+              id="patient-first-name"
+              label={t("patients.fields.firstName")}
+              error={fieldError(errors.firstName)}
+              maxLength={100}
+              // Mounted once the code has been looked up, or right away when editing.
+              autoFocus
+              {...register("firstName")}
             />
-          )}
-        />
-        <FormField
-          id="patient-phone"
-          type="tel"
-          label={t("patients.fields.phone")}
-          error={fieldError(errors.phone)}
-          maxLength={16}
-          latin
-          {...register("phone")}
-        />
-      </div>
-      <FormField
-        id="patient-email"
-        type="email"
-        label={t("patients.fields.email")}
-        error={fieldError(errors.email)}
-        autoComplete="off"
-        maxLength={254}
-        latin
-        {...register("email")}
-      />
-      <Controller
-        control={control}
-        name="birthDate"
-        render={({ field, fieldState }) => (
-          <DateField
-            id="patient-birth-date"
-            label={t("patients.fields.birthDate")}
-            error={fieldError(fieldState.error)}
-            value={field.value}
-            onChange={field.onChange}
-            clearable
+            <FormField
+              id="patient-last-name"
+              label={t("patients.fields.lastName")}
+              error={fieldError(errors.lastName)}
+              maxLength={100}
+              {...register("lastName")}
+            />
+            <Controller
+              control={control}
+              name="gender"
+              render={({ field }) => (
+                <SelectField
+                  id="patient-gender"
+                  label={t("patients.fields.gender")}
+                  placeholder={t("patients.gender.unspecified")}
+                  error={null}
+                  options={genders}
+                  value={field.value || NOT_GIVEN}
+                  onValueChange={(value) => field.onChange((value === NOT_GIVEN ? "" : value) as Gender)}
+                  triggerRef={field.ref}
+                />
+              )}
+            />
+            <FormField
+              id="patient-phone"
+              type="tel"
+              label={t("patients.fields.phone")}
+              error={fieldError(errors.phone)}
+              maxLength={16}
+              latin
+              {...register("phone")}
+            />
+          </div>
+          <FormField
+            id="patient-email"
+            type="email"
+            label={t("patients.fields.email")}
+            error={fieldError(errors.email)}
+            autoComplete="off"
+            maxLength={254}
+            latin
+            {...register("email")}
           />
-        )}
-      />
-      <Controller
-        control={control}
-        name="bloodType"
-        render={({ field }) => (
-          <SelectField
-            id="patient-blood-type"
-            label={t("patients.fields.bloodType")}
-            placeholder="—"
-            error={null}
-            options={bloodTypes}
-            value={field.value || NOT_GIVEN}
-            onValueChange={(value) => field.onChange((value === NOT_GIVEN ? "" : value) as BloodType)}
-            triggerRef={field.ref}
+          <Controller
+            control={control}
+            name="birthDate"
+            render={({ field, fieldState }) => (
+              <DateField
+                id="patient-birth-date"
+                label={t("patients.fields.birthDate")}
+                error={fieldError(fieldState.error)}
+                value={field.value}
+                onChange={field.onChange}
+                clearable
+              />
+            )}
           />
-        )}
-      />
-      <TextareaField
-        id="patient-address"
-        label={t("patients.fields.address")}
-        error={fieldError(errors.address)}
-        maxLength={500}
-        rows={2}
-        {...register("address")}
-      />
-      <TextareaField
-        id="patient-medical-notes"
-        label={t("patients.fields.medicalNotes")}
-        hint={t("patients.hints.medicalNotes")}
-        error={fieldError(errors.medicalNotes)}
-        maxLength={5000}
-        rows={3}
-        {...register("medicalNotes")}
-      />
+          <Controller
+            control={control}
+            name="bloodType"
+            render={({ field }) => (
+              <SelectField
+                id="patient-blood-type"
+                label={t("patients.fields.bloodType")}
+                placeholder="—"
+                error={null}
+                options={bloodTypes}
+                value={field.value || NOT_GIVEN}
+                onValueChange={(value) => field.onChange((value === NOT_GIVEN ? "" : value) as BloodType)}
+                triggerRef={field.ref}
+              />
+            )}
+          />
+          <TextareaField
+            id="patient-address"
+            label={t("patients.fields.address")}
+            error={fieldError(errors.address)}
+            maxLength={500}
+            rows={2}
+            {...register("address")}
+          />
+          <TextareaField
+            id="patient-medical-notes"
+            label={t("patients.fields.medicalNotes")}
+            hint={t("patients.hints.medicalNotes")}
+            error={fieldError(errors.medicalNotes)}
+            maxLength={5000}
+            rows={3}
+            {...register("medicalNotes")}
+          />
+        </>
+      )}
 
       {error && (
         <Alert variant="destructive">
@@ -364,13 +381,20 @@ function PatientForm({
       )}
 
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onCancel} disabled={isSubmitting}>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={isSubmitting || searching}>
           {t("patients.dialog.cancel")}
         </Button>
-        <Button type="submit" disabled={isSubmitting}>
-          {isSubmitting && <LoaderCircleIcon className="animate-spin" />}
-          {isSubmitting ? t("patients.dialog.saving") : t("patients.dialog.save")}
-        </Button>
+        {enteringCode ? (
+          <Button type="submit" disabled={searching}>
+            {searching ? <LoaderCircleIcon className="animate-spin" /> : <SearchIcon data-icon="inline-start" />}
+            {searching ? t("patients.lookup.working") : t("patients.lookup.search")}
+          </Button>
+        ) : (
+          <Button type="submit" disabled={isSubmitting}>
+            {isSubmitting && <LoaderCircleIcon className="animate-spin" />}
+            {isSubmitting ? t("patients.dialog.saving") : t("patients.dialog.save")}
+          </Button>
+        )}
       </DialogFooter>
     </form>
   );

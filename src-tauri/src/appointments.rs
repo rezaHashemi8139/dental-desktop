@@ -24,6 +24,8 @@ fn parse_id(hex_id: &str, not_found: &str) -> Result<[u8; 16], Message> {
     hex::decode(hex_id.trim()).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| err(not_found))
 }
 
+const MINUTE_MS: i64 = 60_000;
+
 /// `sync_state` after a local change: a record the server never stored stays new.
 const CHANGED_STATE: &str = "CASE sync_state WHEN 'new' THEN 'new' ELSE 'changed' END";
 
@@ -78,8 +80,24 @@ fn get(db: &Connection, id: &[u8]) -> Result<Option<Appointment>, Message> {
         .map_err(internal)
 }
 
+/// Refuses a time before the current minute (times are picked to the minute).
+fn check_not_past(scheduled_at: i64, now: i64) -> Result<(), Message> {
+    if scheduled_at < now - now.rem_euclid(MINUTE_MS) {
+        return Err(err("appointments.errors.inPast"));
+    }
+    Ok(())
+}
+
+fn scheduled_at(db: &Connection, id: &[u8]) -> Result<Option<i64>, Message> {
+    db.query_row("SELECT scheduled_at FROM appointments WHERE id = ?1 AND deleted_at IS NULL", [id], |row| row.get(0))
+        .optional()
+        .map_err(internal)
+}
+
 /// Books an appointment (new without `id`, booked by the user `recorded_by`, hex)
 /// or changes one, and marks it for syncing. A change keeps who booked it.
+/// A new appointment, or a changed time, cannot be in the past; a past appointment
+/// keeping its time can still be changed otherwise.
 pub fn save(
     db: &Connection,
     id: Option<&str>,
@@ -104,6 +122,7 @@ pub fn save(
 
     let target = match id {
         None => {
+            check_not_past(input.scheduled_at, now)?;
             let id = *secure::random_bytes::<16>();
             let recorded_by = parse_id(recorded_by, "errors.unknown")?;
             db.execute(
@@ -117,6 +136,10 @@ pub fn save(
         }
         Some(hex_id) => {
             let id = parse_id(hex_id, "appointments.errors.notFound")?;
+            let current = scheduled_at(db, &id)?.ok_or_else(|| err("appointments.errors.notFound"))?;
+            if input.scheduled_at != current {
+                check_not_past(input.scheduled_at, now)?;
+            }
             // Always later than the previous change, so it wins when syncing.
             let changed = db
                 .execute(
@@ -235,6 +258,26 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tombstone, (Some(300), "new".to_owned()));
+    }
+
+    #[test]
+    fn keeps_appointments_out_of_the_past() {
+        let db = database("past");
+        let patient = patient(&db);
+        let now = 10 * MINUTE_MS + 30_000;
+        let booked = save(&db, None, &input(&patient, None, 20 * MINUTE_MS), BOOKER, 0).unwrap();
+
+        // Earlier in the current minute is fine; an earlier minute is not.
+        save(&db, None, &input(&patient, None, 10 * MINUTE_MS), BOOKER, now).unwrap();
+        let in_past = save(&db, None, &input(&patient, None, 10 * MINUTE_MS - 1), BOOKER, now);
+        assert_eq!(in_past.unwrap_err().key, "appointments.errors.inPast");
+
+        // Once past, it cannot be moved to another past time, but its doctor can change.
+        let later = 30 * MINUTE_MS;
+        let moved = save(&db, Some(&booked.id), &input(&patient, None, 5 * MINUTE_MS), BOOKER, later);
+        assert_eq!(moved.unwrap_err().key, "appointments.errors.inPast");
+        let changed = save(&db, Some(&booked.id), &input(&patient, Some(DOCTOR), 20 * MINUTE_MS), BOOKER, later).unwrap();
+        assert_eq!(changed.doctor_id.as_deref(), Some(DOCTOR));
     }
 
     #[test]

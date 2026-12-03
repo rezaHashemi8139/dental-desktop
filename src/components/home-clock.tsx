@@ -85,7 +85,7 @@ export function useHomeCalendar() {
       add(iso, { icon: <BellIcon />, label: list.map((reminder) => t("reminders.item", { text: reminder.text })).join("\n") });
     }
     for (const [iso, lines] of appointments) {
-      add(iso, { icon: <CalendarClockIcon />, label: lines.join("\n") });
+      add(iso, { icon: <CalendarClockIcon />, title: t("appointments.title"), label: lines.join("\n") });
     }
     return result;
   }, [birthdays, reminders, appointments, t]);

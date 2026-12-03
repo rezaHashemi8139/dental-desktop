@@ -140,6 +140,8 @@ function AppointmentForm({
             error={fieldError(fieldState.error)}
             value={field.value}
             onChange={field.onChange}
+            // Rust refuses times before now (appointments::save).
+            min={localIsoDate(Date.now())}
           />
         )}
       />

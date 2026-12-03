@@ -65,7 +65,7 @@ export function PatientsPage() {
   }, [query, page, lastSyncedAt]);
 
   return (
-    <Card className="w-full max-w-3xl">
+    <Card className="w-full max-w-5xl">
       <CardHeader>
         <div className="flex flex-wrap items-start gap-3">
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -132,7 +132,7 @@ export function PatientsPage() {
                         <Link
                           to="/patients/$patientId"
                           params={{ patientId: patient.id }}
-                          className="block truncate rounded-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                          className="block truncate rounded-sm text-base font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                         >
                           {patient.firstName} {patient.lastName}
                         </Link>
