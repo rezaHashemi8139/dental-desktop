@@ -11,6 +11,9 @@ import { FormField } from "@/components/form-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
+/** The server's answer when a clinic added an account for this identification code. */
+const CLAIM_CODE_REQUIRED = "auth.errors.claimCodeRequired";
+
 interface RegisterFormProps {
   /** The account exists now; `password` is what was just typed, for the first start's clinic step. */
   onRegistered: (username: string, password: string) => Promise<void> | void;
@@ -19,6 +22,8 @@ interface RegisterFormProps {
 export function RegisterForm({ onRegistered }: RegisterFormProps) {
   const { t } = useTranslation();
   const [error, setError] = useState<RustMessage | null>(null);
+  // Shown once the server asks for it, and kept from then on.
+  const [askClaimCode, setAskClaimCode] = useState(false);
   const {
     register,
     handleSubmit,
@@ -33,6 +38,7 @@ export function RegisterForm({ onRegistered }: RegisterFormProps) {
       username: "",
       password: "",
       confirmPassword: "",
+      claimCode: "",
     },
   });
 
@@ -47,9 +53,12 @@ export function RegisterForm({ onRegistered }: RegisterFormProps) {
         identity: values.identityCode,
         phone: values.phone,
         email: values.email,
+        claimCode: values.claimCode,
       });
     } catch (e) {
-      setError(toRustMessage(e));
+      const message = toRustMessage(e);
+      if (message.key === CLAIM_CODE_REQUIRED) setAskClaimCode(true);
+      setError(message);
       return;
     }
     // Kept busy until the next screen is ready.
@@ -82,6 +91,19 @@ export function RegisterForm({ onRegistered }: RegisterFormProps) {
         latin
         {...register("identityCode")}
       />
+      {askClaimCode && (
+        <FormField
+          id="register-claim-code"
+          label={t("auth.fields.claimCode")}
+          hint={t("auth.hints.claimCode")}
+          error={fieldError(errors.claimCode)}
+          autoComplete="off"
+          maxLength={32}
+          autoFocus
+          latin
+          {...register("claimCode")}
+        />
+      )}
       <FormField
         id="register-phone"
         type="tel"

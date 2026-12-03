@@ -1,17 +1,16 @@
-//! Users a clinic admin added while there was no server (members.rs), kept here
-//! until sync.rs sends them with an admin's online session: the server creates the
-//! account, or finds the person's existing one by identification code, and gives
-//! it access to the clinic. They cannot log in before that.
+//! Users added while there was no server (members.rs), kept here until sync.rs
+//! sends them with an online session: the server creates the account, or finds the
+//! person's existing one by identification code, and gives it access to the clinic.
+//! They cannot sign up for it before that.
 //!
-//! Local only (localdb::LOCAL_ONLY_TABLES). The temporary password stays in the
-//! encrypted database only until the user is sent; then the row is deleted.
+//! Local only (localdb::LOCAL_ONLY_TABLES). Once the user is sent, the row is deleted.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::members::{self, CreatedMember, MemberInput};
 use crate::message::Message;
-use crate::{localdb, person, secure};
+use crate::{person, secure};
 
 /// A user waiting to be sent, as listed to the frontend.
 #[derive(Debug, Clone, Serialize)]
@@ -19,7 +18,6 @@ use crate::{localdb, person, secure};
 pub struct PendingMember {
     pub id: String,
     pub full_name: String,
-    pub username: String,
     /// Why the server refused them (they are not sent again); None while waiting.
     pub error: Option<Message>,
 }
@@ -43,40 +41,29 @@ pub fn queue(db: &Connection, input: &MemberInput, now: i64) -> Result<PendingMe
     let inserted = db
         .execute(
             "INSERT INTO pending_members
-                 (id, identity, full_name, phone, email, username, temporary_password, is_doctor, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (identity) DO NOTHING",
-            params![
-                id,
-                identity,
-                request.full_name,
-                request.phone,
-                request.email,
-                request.username,
-                request.temporary_password,
-                request.is_doctor,
-                now
-            ],
+                 (id, identity, full_name, phone, email, is_doctor, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (identity) DO NOTHING",
+            params![id, identity, request.full_name, request.phone, request.email, request.is_doctor, now],
         )
         .map_err(internal)?;
     if inserted == 0 {
         return Err(Message::new("members.pending.errors.alreadyPending"));
     }
-    Ok(PendingMember { id: hex::encode(id), full_name: request.full_name, username: request.username, error: None })
+    Ok(PendingMember { id: hex::encode(id), full_name: request.full_name, error: None })
 }
 
 /// Everyone waiting or refused, in the order they were added.
 pub fn list(db: &Connection) -> Result<Vec<PendingMember>, Message> {
     let mut statement = db
-        .prepare("SELECT id, full_name, username, error, error_params FROM pending_members ORDER BY created_at, id")
+        .prepare("SELECT id, full_name, error, error_params FROM pending_members ORDER BY created_at, id")
         .map_err(internal)?;
     let rows = statement
         .query_map([], |row| {
-            let error: String = row.get(3)?;
-            let error_params: String = row.get(4)?;
+            let error: String = row.get(2)?;
+            let error_params: String = row.get(3)?;
             Ok(PendingMember {
                 id: hex::encode(row.get::<_, Vec<u8>>(0)?),
                 full_name: row.get(1)?,
-                username: row.get(2)?,
                 error: (!error.is_empty())
                     .then(|| Message { key: error, params: serde_json::from_str(&error_params).unwrap_or_default() }),
             })
@@ -97,7 +84,7 @@ pub fn delete(db: &Connection, id: &str) -> Result<(), Message> {
 /// The longest-waiting user to send (refused ones are not sent again), with its row id.
 pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>> {
     db.query_row(
-        "SELECT id, identity, full_name, phone, email, username, temporary_password, is_doctor
+        "SELECT id, identity, full_name, phone, email, is_doctor
          FROM pending_members WHERE error = '' ORDER BY created_at, id LIMIT 1",
         [],
         |row| {
@@ -108,9 +95,7 @@ pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>>
                     full_name: row.get(2)?,
                     phone: row.get(3)?,
                     email: row.get(4)?,
-                    username: row.get(5)?,
-                    temporary_password: row.get(6)?,
-                    is_doctor: row.get(7)?,
+                    is_doctor: row.get(5)?,
                 },
             ))
         },
@@ -118,12 +103,12 @@ pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>>
     .optional()
 }
 
-/// The server has the user now: they become one of this computer's users, and
-/// their row (with the temporary password) goes.
+/// The server has the user now: they become one of this computer's users, kept
+/// with their claim code (shown in Settings) since nobody may be watching now, and
+/// their row goes.
 pub fn sent(db: &Connection, id: &[u8], created: &CreatedMember, now: i64) -> rusqlite::Result<()> {
-    let user_id = hex::decode(&created.id).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let tx = db.unchecked_transaction()?;
-    localdb::add_user(&tx, &user_id, &created.username, &created.full_name, created.is_doctor, now)?;
+    members::save(&tx, created, now)?;
     tx.execute("DELETE FROM pending_members WHERE id = ?1", [id])?;
     tx.commit()
 }
@@ -150,6 +135,7 @@ pub fn counts(db: &Connection) -> rusqlite::Result<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::localdb;
 
     const NOW: i64 = 1_000_000;
     /// A valid Iranian national ID.
@@ -167,8 +153,6 @@ mod tests {
             identity: identity.into(),
             phone: "09121234567".into(),
             email: String::new(),
-            username: "sara".into(),
-            temporary_password: "Temp1234".into(),
             is_doctor: true,
         }
     }
@@ -177,26 +161,28 @@ mod tests {
     fn queued_once_sent_then_gone() {
         let db = database("sent");
         let queued = queue(&db, &input(IDENTITY), NOW).unwrap();
-        assert_eq!((queued.full_name.as_str(), queued.username.as_str()), ("Sara Ahmadi", "sara"));
+        assert_eq!(queued.full_name, "Sara Ahmadi");
         assert_eq!(queue(&db, &input(IDENTITY), NOW).unwrap_err().key, "members.pending.errors.alreadyPending");
         assert_eq!(counts(&db).unwrap(), (1, 0));
 
         let (id, member) = next(&db).unwrap().unwrap();
-        assert_eq!((member.identity.as_str(), member.temporary_password.as_str()), (IDENTITY, "Temp1234"));
+        assert_eq!((member.identity.as_str(), member.phone.as_str()), (IDENTITY, "09121234567"));
         assert!(member.is_doctor);
 
+        // A new account has no username until the person signs up with its claim code.
         let created = CreatedMember {
             id: hex::encode([7u8; 16]),
-            username: "sara".into(),
+            username: String::new(),
             full_name: "Sara Ahmadi".into(),
             created: true,
             is_doctor: true,
+            claim_code: "K7QM-3XPA".into(),
         };
         sent(&db, &id, &created, NOW).unwrap();
         assert!(list(&db).unwrap().is_empty());
         assert!(next(&db).unwrap().is_none());
         let users = localdb::list_users(&db).unwrap();
-        assert!(users.iter().any(|u| u.id == created.id && u.is_doctor));
+        assert!(users.iter().any(|u| u.id == created.id && u.is_doctor && u.claim_code == "K7QM-3XPA"));
     }
 
     #[test]
@@ -204,11 +190,11 @@ mod tests {
         let db = database("refused");
         let queued = queue(&db, &input(IDENTITY), NOW).unwrap();
         let (id, _) = next(&db).unwrap().unwrap();
-        refused(&db, &id, &Message::new("auth.errors.usernameTaken")).unwrap();
+        refused(&db, &id, &Message::new("auth.errors.invalidInput")).unwrap();
 
         assert!(next(&db).unwrap().is_none());
         assert_eq!(counts(&db).unwrap(), (0, 1));
-        assert_eq!(list(&db).unwrap()[0].error.as_ref().unwrap().key, "auth.errors.usernameTaken");
+        assert_eq!(list(&db).unwrap()[0].error.as_ref().unwrap().key, "auth.errors.invalidInput");
 
         delete(&db, &queued.id).unwrap();
         assert_eq!(delete(&db, &queued.id).unwrap_err().key, "members.pending.errors.notFound");

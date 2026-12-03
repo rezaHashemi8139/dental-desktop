@@ -205,7 +205,11 @@ function UsersSection() {
   return (
     <SettingsSection title={t("settings.users.title")}>
       {users.map((user) => (
-        <SettingsRow key={user.id} label={user.fullName || user.username}>
+        <SettingsRow
+          key={user.id}
+          label={user.fullName || user.username}
+          hint={user.claimCode ? t("members.claimCode.waiting", { code: user.claimCode }) : undefined}
+        >
           <div className="flex shrink-0 items-center gap-3">
             <Label className="text-xs font-normal text-muted-foreground">
               <Switch

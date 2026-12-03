@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ParseKeys } from "i18next";
-import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from "./session";
+import { CLAIM_CODE_PATTERN, MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from "./session";
 import { IDENTITY_CODE_PATTERN, LICENSE_NUMBER_PATTERN, PHONE_PATTERN, POSTAL_CODE_PATTERN } from "./setup";
 import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
@@ -68,6 +68,8 @@ export const registerSchema = z
     username,
     password: newPassword,
     confirmPassword: z.string(),
+    /** Asked for only when a clinic added an account for this identification code. */
+    claimCode: z.string().trim().regex(CLAIM_CODE_PATTERN, message("auth.validation.claimCodeFormat")),
   })
   .refine(passwordsMatch, passwordMismatch);
 export type RegisterValues = z.infer<typeof registerSchema>;
@@ -331,14 +333,12 @@ export const reminderSchema = z.object({
 });
 export type ReminderValues = z.infer<typeof reminderSchema>;
 
-/** A new user of the clinic: the sign-up fields, with a temporary password instead of their own. */
+/** A new user of the clinic: the sign-up fields without a username and password, which they choose when they sign up. */
 export const memberSchema = z.object({
   fullName: requiredText,
   identityCode,
   phone,
   email,
-  username,
-  temporaryPassword: newPassword,
   isDoctor: z.boolean(),
 });
 export type MemberValues = z.infer<typeof memberSchema>;

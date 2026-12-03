@@ -65,6 +65,8 @@ export interface SignUpInput extends PersonIdentityInput {
   phone: string;
   /** Optional: empty for none. */
   email: string;
+  /** To sign up for the account a clinic added for this person; empty otherwise. */
+  claimCode: string;
 }
 
 export function signUp(account: SignUpInput): Promise<void> {
@@ -160,3 +162,5 @@ export function changeOwnPassword(currentPassword: string, newPassword: string):
 export const USERNAME_PATTERN = /^[A-Za-z0-9._-]{3,32}$/;
 /** Also needs a digit, a lowercase and an uppercase letter (src/auth/schemas.ts). */
 export const MIN_PASSWORD_LENGTH = 8;
+/** Same rules as the server (SignUpRequest.claim_code); spaces and '-' are ignored. */
+export const CLAIM_CODE_PATTERN = /^[A-Za-z0-9 -]{0,32}$/;

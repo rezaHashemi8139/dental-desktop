@@ -77,7 +77,7 @@ export function WorkHoursSection() {
  *
  * Everything here stays on this computer: it is never sent to the server.
  * Everyone sees everyone's hours but changes only their own; a manager can change
- * anyone's (src-tauri/src/work_hours.rs checks it again). A clinic admin can also
+ * anyone's (src-tauri/src/work_hours.rs checks it again). Anyone can also
  * add a new user here (as in Settings), which does go to the server (only that
  * user's own details).
  */
@@ -156,12 +156,10 @@ export function WorkHoursPage() {
                 {t("workHours.openReport")}
               </Link>
             </Button>
-            {session.isAdmin && (
-              <Button size="sm" onClick={() => setOpen({ kind: "member" })}>
-                <UserPlusIcon data-icon="inline-start" />
-                {t("members.add")}
-              </Button>
-            )}
+            <Button size="sm" onClick={() => setOpen({ kind: "member" })}>
+              <UserPlusIcon data-icon="inline-start" />
+              {t("members.add")}
+            </Button>
           </div>
         </div>
       </CardHeader>

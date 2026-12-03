@@ -223,10 +223,15 @@ fn save_treatment(
 }
 
 /// Everyone who has logged in on this computer: who may have performed a treatment.
+/// Claim codes go to clinic admins only: anyone with one can sign up for its account.
 #[tauri::command]
 fn list_local_users(state: State<'_, AuthState>) -> Result<Vec<localdb::LocalUser>, Message> {
     with_session(&state, |session| {
-        localdb::list_users(&session.db).map_err(|e| Message::error("errors.unknown", e))
+        let mut users = localdb::list_users(&session.db).map_err(|e| Message::error("errors.unknown", e))?;
+        if !session.info.is_admin {
+            users.iter_mut().for_each(|user| user.claim_code.clear());
+        }
+        Ok(users)
     })
 }
 
@@ -423,19 +428,14 @@ fn list_treatment_fees(state: State<'_, AuthState>, patient_id: String) -> Resul
 /// Adds a user to the clinic on the server (members.rs), then to this computer's
 /// users at once, so their hours can be recorded before they ever log in here.
 /// Offline, or when the server cannot be reached, they wait on this computer
-/// (member_queue.rs) and the next sync with a clinic admin's session sends them.
+/// (member_queue.rs) and the next sync sends them. Any clinic member may add one.
 #[tauri::command]
 async fn create_member(
     app: AppHandle,
     state: State<'_, AuthState>,
     member: members::MemberInput,
 ) -> Result<members::AddedMember, Message> {
-    let token = with_session(&state, |session| {
-        if !session.info.is_admin {
-            return Err(Message::new("members.errors.notAdmin"));
-        }
-        Ok(session.token().map(|token| Zeroizing::new(token.to_owned())))
-    })?;
+    let token = with_session(&state, |session| Ok(session.token().map(|token| Zeroizing::new(token.to_owned()))))?;
     let Some(token) = token else {
         return queue_member(&app, &state, &member);
     };
@@ -461,26 +461,26 @@ fn queue_member(app: &AppHandle, state: &AuthState, member: &members::MemberInpu
 }
 
 /// The account the server has for an identification code, so the person is added
-/// as they are; None if they have none yet. Online sessions of a clinic admin only.
+/// as they are; None if they have none yet. Online sessions only.
 #[tauri::command]
 async fn find_member(
     app: AppHandle,
     state: State<'_, AuthState>,
     identity: String,
 ) -> Result<Option<members::FoundMember>, Message> {
-    let token = admin_token(&state, "members.errors.notAdmin", "members.errors.needsServer")?;
+    let token = member_token(&state)?;
     members::find(&state.ctx.api, &token, &identity).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 /// Gives an account `find_member` returned access to the clinic, then adds it to
-/// this computer's users. Online sessions of a clinic admin only.
+/// this computer's users. Online sessions only.
 #[tauri::command]
 async fn add_found_member(
     app: AppHandle,
     state: State<'_, AuthState>,
     user_id: String,
 ) -> Result<members::CreatedMember, Message> {
-    let token = admin_token(&state, "members.errors.notAdmin", "members.errors.needsServer")?;
+    let token = member_token(&state)?;
     let added = members::add_found(&state.ctx.api, &token, &user_id)
         .await
         .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
@@ -517,13 +517,18 @@ fn delete_pending_member(app: AppHandle, state: State<'_, AuthState>, id: String
 /// closed meanwhile, the next login lists them anyway.
 fn save_added_member(state: &AuthState, created: &members::CreatedMember) {
     let stored = with_session(state, |session| {
-        let id = hex::decode(&created.id).map_err(|e| Message::error("errors.unknown", e))?;
-        localdb::add_user(&session.db, &id, &created.username, &created.full_name, created.is_doctor, clock::now_unix())
-            .map_err(|e| Message::error("errors.unknown", e))
+        members::save(&session.db, created, clock::now_unix()).map_err(|e| Message::error("errors.unknown", e))
     });
     if let Err(e) = stored {
         eprintln!("User added, but not to this computer's users: {} {:?}", e.key, e.params);
     }
+}
+
+/// The token of an online session, for adding a user; otherwise `members.errors.needsServer`.
+fn member_token(state: &AuthState) -> Result<Zeroizing<String>, Message> {
+    with_session(state, |session| {
+        session.token().map(|token| Zeroizing::new(token.to_owned())).ok_or_else(|| Message::new("members.errors.needsServer"))
+    })
 }
 
 /// The token of an online session of a clinic admin, for changing a member's

@@ -1,17 +1,19 @@
 //! Adding a user to the clinic (dental-server MemberService.FindUser, CreateUser
 //! and AddMember). Only the new user's own details go to the server: their account
-//! (name, identification code, phone, email, username and a temporary password)
-//! and their access to this clinic. Needs an online session of a clinic admin; a
-//! user added offline waits in member_queue.rs and sync.rs sends them.
+//! (name, identification code, phone and email) and their access to this clinic.
+//! Any clinic member may add one; a user added offline waits in member_queue.rs
+//! and sync.rs sends them.
 //!
-//! The new user gets a temporary password, which the server makes them change
-//! before their first login (src/pages/change-password-form.tsx).
+//! The new account has no username or password, so nobody can log in with it. The
+//! person signs up (src/pages/register-form.tsx) with the same identification code,
+//! which gives the account their username, password and the details they typed.
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{self, Api, ApiError};
 use crate::auth::{server_error, server_unavailable, Context};
-use crate::localdb::MemberDetails;
+use crate::localdb::{self, MemberDetails};
 use crate::member_queue::PendingMember;
 use crate::message::Message;
 use crate::{patients, person, proto};
@@ -31,34 +33,36 @@ pub struct MemberInput {
     pub phone: String,
     /// Optional: empty for none.
     pub email: String,
-    pub username: String,
-    pub temporary_password: String,
     /// Used only when a new account is made; an existing one keeps its own.
     #[serde(default)]
     pub is_doctor: bool,
 }
 
-/// The user who can now log in to the clinic.
+/// The user who now has access to the clinic.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedMember {
     /// Server user id, 32 hex digits.
     pub id: String,
+    /// Empty until the person signs up: they cannot log in before that.
     pub username: String,
     pub full_name: String,
     /// False when the person already had an account (made by another clinic or
-    /// themselves): it keeps its own username and password, and the temporary
-    /// password typed was not used.
+    /// themselves): it keeps its own details.
     pub created: bool,
     /// The account is a doctor: as asked for a new account, as it was for an existing one.
     pub is_doctor: bool,
+    /// What the person needs to sign up for the account (e.g. "K7QM-3XPA"), given only
+    /// once by the server: for a new account, or a new one for an account this user
+    /// added and nobody has signed up for yet. Empty otherwise.
+    pub claim_code: String,
 }
 
 /// What adding a user did (src/lib/members.ts).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum AddedMember {
-    /// On the server: they can log in now.
+    /// On the server: they can log in once they have signed up.
     Created(CreatedMember),
     /// Kept on this computer until the next sync (member_queue.rs): they cannot log in until then.
     Queued(PendingMember),
@@ -70,6 +74,7 @@ pub enum AddedMember {
 pub struct FoundMember {
     /// Server user id, 32 hex digits.
     pub id: String,
+    /// Empty until the person signs up.
     pub username: String,
     pub full_name: String,
     pub is_doctor: bool,
@@ -122,6 +127,7 @@ pub async fn add_found(api: &Api, token: &str, user_id: &str) -> Result<CreatedM
         full_name: user.full_name,
         created: false,
         is_doctor: member.is_doctor,
+        claim_code: String::new(),
     })
 }
 
@@ -129,8 +135,6 @@ pub async fn add_found(api: &Api, token: &str, user_id: &str) -> Result<CreatedM
 pub fn create_request(input: &MemberInput) -> Result<proto::CreateUserRequest, Message> {
     Ok(proto::CreateUserRequest {
         identity: Some(person::to_proto(&input.identity)?),
-        username: input.username.trim().to_owned(),
-        temporary_password: input.temporary_password.clone(),
         full_name: input.full_name.trim().to_owned(),
         phone: person::latin_digits(input.phone.trim()),
         email: input.email.trim().to_owned(),
@@ -160,13 +164,23 @@ pub async fn create(api: &Api, token: &str, request: &proto::CreateUserRequest) 
         full_name: user.full_name,
         created: response.created,
         is_doctor: response.is_doctor,
+        claim_code: response.claim_code,
     })
+}
+
+/// Keeps a user just added on the server among this computer's users, with their claim code.
+pub fn save(db: &Connection, member: &CreatedMember, now: i64) -> rusqlite::Result<()> {
+    let user_id = hex::decode(&member.id).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    localdb::add_user(db, &user_id, &member.username, &member.full_name, member.is_doctor, &member.claim_code, now)
 }
 
 /// A member as the server lists them, as kept on the local users; None without an account.
 pub fn details(member: &proto::Member) -> Option<MemberDetails> {
+    let user = member.user.as_ref()?;
     Some(MemberDetails {
-        user_id: member.user.as_ref()?.id.clone(),
+        user_id: user.id.clone(),
+        username: user.username.clone(),
+        full_name: user.full_name.clone(),
         birth_date: member.birth_date.clone(),
         is_doctor: member.is_doctor,
     })

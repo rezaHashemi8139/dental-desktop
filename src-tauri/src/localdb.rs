@@ -365,6 +365,11 @@ const MIGRATIONS: &[Migration] = &[
         sync_state   TEXT NOT NULL DEFAULT 'new'
     );
     CREATE INDEX appointments_scheduled ON appointments (scheduled_at);"),
+    // 19: users are added without a username or password; they choose both when they
+    // sign up, proven with the claim code given to whoever added them (members.rs).
+    Migration::Sql("ALTER TABLE pending_members DROP COLUMN username;
+    ALTER TABLE pending_members DROP COLUMN temporary_password;
+    ALTER TABLE users ADD COLUMN claim_code TEXT NOT NULL DEFAULT '';  -- until they sign up; '' once they have, or if unknown"),
 ];
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -479,7 +484,7 @@ pub fn record_login(
     conn.execute(
         "INSERT INTO users (id, username, full_name, role, created_at, last_login_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-         ON CONFLICT (id) DO UPDATE SET username = ?2, full_name = ?3, last_login_at = ?5",
+         ON CONFLICT (id) DO UPDATE SET username = ?2, full_name = ?3, last_login_at = ?5, claim_code = ''",
         params![user_id, username, full_name, default_role, now],
     )?;
     conn.query_row("SELECT role FROM users WHERE id = ?1", [user_id], |row| row.get(0))
@@ -499,23 +504,30 @@ pub struct LocalUser {
     pub birth_date: String,
     /// Only doctors can be picked as having performed a treatment.
     pub is_doctor: bool,
+    /// The code to give a user nobody has signed up for yet, if this computer
+    /// received it when adding them; empty otherwise.
+    pub claim_code: String,
 }
 
 /// Adds a user created from this computer (members.rs) before they ever log in
 /// here, so they can be picked at once (e.g. for working hours). A user already
-/// here keeps their role; only their names and doctor flag are refreshed.
+/// here keeps their role; only their names, doctor flag and claim code are
+/// refreshed (an empty `claim_code` keeps the one stored, until they sign up).
 pub fn add_user(
     conn: &Connection,
     user_id: &[u8],
     username: &str,
     full_name: &str,
     is_doctor: bool,
+    claim_code: &str,
     now: i64,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO users (id, username, full_name, role, is_doctor, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT (id) DO UPDATE SET username = ?2, full_name = ?3, is_doctor = ?5",
-        params![user_id, username, full_name, ROLE_STAFF, is_doctor, now],
+        "INSERT INTO users (id, username, full_name, role, is_doctor, claim_code, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (id) DO UPDATE SET username = ?2, full_name = ?3, is_doctor = ?5,
+             claim_code = CASE WHEN ?2 != '' THEN '' WHEN ?6 != '' THEN ?6 ELSE claim_code END",
+        params![user_id, username, full_name, ROLE_STAFF, is_doctor, claim_code, now],
     )?;
     Ok(())
 }
@@ -525,7 +537,7 @@ pub fn add_user(
 /// performed one.
 pub fn list_users(conn: &Connection) -> rusqlite::Result<Vec<LocalUser>> {
     let mut statement =
-        conn.prepare("SELECT id, username, full_name, birth_date, is_doctor FROM users ORDER BY full_name, username")?;
+        conn.prepare("SELECT id, username, full_name, birth_date, is_doctor, claim_code FROM users ORDER BY full_name, username")?;
     let rows = statement.query_map([], |row| {
         Ok(LocalUser {
             id: hex::encode(row.get::<_, Vec<u8>>(0)?),
@@ -533,6 +545,7 @@ pub fn list_users(conn: &Connection) -> rusqlite::Result<Vec<LocalUser>> {
             full_name: row.get(2)?,
             birth_date: row.get(3)?,
             is_doctor: row.get(4)?,
+            claim_code: row.get(5)?,
         })
     })?;
     rows.collect()
@@ -543,16 +556,25 @@ pub fn list_users(conn: &Connection) -> rusqlite::Result<Vec<LocalUser>> {
 pub struct MemberDetails {
     /// Server user id (16 bytes).
     pub user_id: Vec<u8>,
+    /// Empty until the person signs up.
+    pub username: String,
+    pub full_name: String,
     /// Gregorian "YYYY-MM-DD", or "".
     pub birth_date: String,
     pub is_doctor: bool,
 }
 
-/// Copies members' details from the server to the users already here; others are not added.
+/// Copies members' details from the server to the users already here; others are
+/// not added. Names follow the server, e.g. those a person typed when signing up
+/// for an account added here, whose claim code is then no longer needed.
 pub fn set_member_details(conn: &Connection, members: &[MemberDetails]) -> rusqlite::Result<()> {
-    let mut statement = conn.prepare("UPDATE users SET birth_date = ?2, is_doctor = ?3 WHERE id = ?1")?;
+    let mut statement = conn.prepare(
+        "UPDATE users SET username = ?2, full_name = ?3, birth_date = ?4, is_doctor = ?5,
+             claim_code = CASE WHEN ?2 != '' THEN '' ELSE claim_code END
+         WHERE id = ?1",
+    )?;
     for member in members {
-        statement.execute(params![member.user_id, member.birth_date, member.is_doctor])?;
+        statement.execute(params![member.user_id, member.username, member.full_name, member.birth_date, member.is_doctor])?;
     }
     Ok(())
 }
@@ -591,13 +613,51 @@ mod tests {
             full_name: "Dr. A".into(),
             birth_date: String::new(),
             is_doctor: false,
+            claim_code: String::new(),
         };
         assert_eq!(users, [doctor.clone()]);
 
         // Members' details are copied only to users already here.
-        let details = |id: u8, birth_date: &str| MemberDetails { user_id: vec![id; 16], birth_date: birth_date.into(), is_doctor: true };
+        let details = |id: u8, birth_date: &str| MemberDetails {
+            user_id: vec![id; 16],
+            username: "doctor".into(),
+            full_name: "Dr. A".into(),
+            birth_date: birth_date.into(),
+            is_doctor: true,
+        };
         set_member_details(&conn, &[details(7, "1985-07-31"), details(8, "1990-01-01")]).unwrap();
         assert_eq!(list_users(&conn).unwrap(), [LocalUser { birth_date: "1985-07-31".into(), is_doctor: true, ..doctor }]);
+    }
+
+    /// A user added here keeps their claim code until the server shows they signed up.
+    #[test]
+    fn claim_code_kept_until_signed_up() {
+        let dir = std::env::temp_dir().join(format!("dental-localdb-claim-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = create(&dir.join(DATABASE_FILE), &[3u8; 32]).unwrap();
+        let claim_code = |conn: &Connection| list_users(conn).unwrap()[0].claim_code.clone();
+
+        add_user(&conn, &[5; 16], "", "Sara", false, "K7QM-3XPA", 100).unwrap();
+        // Added again without a new code (e.g. found by the identification code): the code stays.
+        add_user(&conn, &[5; 16], "", "Sara", false, "", 100).unwrap();
+        assert_eq!(claim_code(&conn), "K7QM-3XPA");
+
+        let mut member = MemberDetails {
+            user_id: vec![5; 16],
+            username: String::new(),
+            full_name: "Sara".into(),
+            birth_date: String::new(),
+            is_doctor: false,
+        };
+        set_member_details(&conn, std::slice::from_ref(&member)).unwrap();
+        assert_eq!(claim_code(&conn), "K7QM-3XPA");
+
+        // Signed up with their own username and name.
+        member.username = "sara".into();
+        member.full_name = "Sara Ahmadi".into();
+        set_member_details(&conn, &[member]).unwrap();
+        let user = &list_users(&conn).unwrap()[0];
+        assert_eq!((user.username.as_str(), user.full_name.as_str(), user.claim_code.as_str()), ("sara", "Sara Ahmadi", ""));
     }
 
     /// Reconnecting an offline session (auth::switch_online) rekeys the connection it keeps open.

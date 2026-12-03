@@ -43,9 +43,11 @@ function lookupKey(code: string): string {
  * Adds a user to the clinic, starting from their identification code. Online, the
  * code is looked up on the server: a person who already has an account is just
  * given access to this clinic. Otherwise an account is made (only this person's own
- * details go to the server) with a temporary password they change at their first
- * login. Without the server, the user waits on this computer until a sync sends
- * them. Clinic admins only. Opened from Settings and the work hours page.
+ * details go to the server) without a username or password: the person chooses
+ * both when they sign up with the same code and the claim code shown here. Without
+ * the server, the user waits on this computer until a sync sends them (their claim
+ * code then shows in Settings, for clinic admins). Any clinic member may add one. Opened from
+ * Settings and the work hours page.
  */
 export function MemberDialog({
   open,
@@ -70,8 +72,8 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
   const { t } = useTranslation();
   const online = !!useSession()?.online;
   const [error, setError] = useState<RustMessage | null>(null);
-  // Shown once added, with what to tell the new user; no password for an account found by its code.
-  const [added, setAdded] = useState<{ member: AddedMember; temporaryPassword: string | null } | null>(null);
+  // Shown once added, with what to tell the new user.
+  const [added, setAdded] = useState<AddedMember | null>(null);
   // The account the server has for the code `key`.
   const [found, setFound] = useState<{ key: string; member: FoundMember } | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
@@ -92,8 +94,6 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
       identityCode: "",
       phone: "",
       email: "",
-      username: "",
-      temporaryPassword: "",
       isDoctor: false,
     },
   });
@@ -121,8 +121,8 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
     }
   }
 
-  function done(member: AddedMember, temporaryPassword: string | null) {
-    setAdded({ member, temporaryPassword });
+  function done(member: AddedMember) {
+    setAdded(member);
     onCreated(member);
   }
 
@@ -135,11 +135,9 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
         identity: values.identityCode,
         phone: values.phone,
         email: values.email,
-        username: values.username,
-        temporaryPassword: values.temporaryPassword,
         isDoctor: values.isDoctor,
       });
-      done(member, values.temporaryPassword);
+      done(member);
     } catch (e) {
       setError(toRustMessage(e));
     }
@@ -149,7 +147,7 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
     setError(null);
     setAddingFound(true);
     try {
-      done({ status: "created", ...(await addFoundMember(member.id)) }, null);
+      done({ status: "created", ...(await addFoundMember(member.id)) });
     } catch (e) {
       setError(toRustMessage(e));
     } finally {
@@ -163,7 +161,7 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
     void addExisting(existing);
   }
 
-  if (added) return <AddedMemberView {...added} />;
+  if (added) return <AddedMemberView member={added} />;
 
   return (
     <form className="flex flex-col gap-4" onSubmit={onSubmit} noValidate>
@@ -188,7 +186,9 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
           <UserCheckIcon />
           <AlertTitle>{t("members.lookup.found")}</AlertTitle>
           <AlertDescription>
-            {t("members.lookup.foundHint", { name: existing.fullName, username: existing.username })}
+            {existing.username
+              ? t("members.lookup.foundHint", { name: existing.fullName, username: existing.username })
+              : t("members.lookup.foundUnclaimedHint", { name: existing.fullName })}
           </AlertDescription>
         </Alert>
       ) : (
@@ -220,26 +220,6 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
             maxLength={254}
             latin
             {...register("email")}
-          />
-          <FormField
-            id="member-username"
-            label={t("auth.fields.username")}
-            hint={t("auth.hints.username")}
-            error={fieldError(errors.username)}
-            autoComplete="off"
-            maxLength={32}
-            latin
-            {...register("username")}
-          />
-          {/* Shown as typed: the admin passes it on to the new user. */}
-          <FormField
-            id="member-temporary-password"
-            label={t("members.fields.temporaryPassword")}
-            hint={t("members.hints.temporaryPassword")}
-            error={fieldError(errors.temporaryPassword)}
-            autoComplete="off"
-            latin
-            {...register("temporaryPassword")}
           />
           <Controller
             control={control}
@@ -284,10 +264,9 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
   );
 }
 
-/** What to tell the user just added: how they log in, or that they wait for a sync. */
-function AddedMemberView({ member, temporaryPassword }: { member: AddedMember; temporaryPassword: string | null }) {
+/** What to tell the user just added: how they sign up or log in, or that they wait for a sync. */
+function AddedMemberView({ member }: { member: AddedMember }) {
   const { t } = useTranslation();
-  const newAccount = member.status === "queued" || member.created;
   return (
     <>
       <DialogHeader>
@@ -305,25 +284,16 @@ function AddedMemberView({ member, temporaryPassword }: { member: AddedMember; t
           <CircleCheckIcon />
           <AlertTitle>{member.created ? t("members.created.newAccount") : t("members.created.existingAccount")}</AlertTitle>
           <AlertDescription>
-            {member.created
-              ? t("members.created.newAccountHint")
-              : temporaryPassword === null
-                ? t("members.created.foundAccountHint", { username: member.username })
-                : t("members.created.existingAccountHint", { username: member.username })}
+            {member.username
+              ? t("members.created.foundAccountHint", { username: member.username })
+              : member.claimCode
+                ? t("members.created.claimCodeHint")
+                : t("members.created.unclaimedHint")}
           </AlertDescription>
         </Alert>
       )}
-      {newAccount && temporaryPassword !== null && (
-        <div className="flex flex-col gap-3">
-          <FormField id="member-created-username" label={t("auth.fields.username")} value={member.username} readOnly latin />
-          <FormField
-            id="member-created-password"
-            label={t("members.fields.temporaryPassword")}
-            value={temporaryPassword}
-            readOnly
-            latin
-          />
-        </div>
+      {member.status === "created" && member.claimCode && (
+        <FormField id="member-claim-code" label={t("auth.fields.claimCode")} value={member.claimCode} readOnly latin />
       )}
       <DialogFooter>
         <DialogClose asChild>

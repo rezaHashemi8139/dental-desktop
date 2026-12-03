@@ -4,9 +4,11 @@ import type { RustMessage } from "@/i18n/message";
 
 /**
  * Adding a user to the clinic (src-tauri/src/members.rs). Only the new user's
- * own details go to the server; needs a clinic admin. One added without the
- * server waits on this computer (src-tauri/src/member_queue.rs) until a sync
- * sends it. Throws a RustMessage (src/i18n/message.ts) on failure.
+ * own details go to the server, with no username or password: the person
+ * chooses both when they sign up with the same identification code. Any clinic
+ * member may add one. One added without the server waits on this computer
+ * (src-tauri/src/member_queue.rs) until a sync sends it. Throws a RustMessage
+ * (src/i18n/message.ts) on failure.
  */
 
 export interface MemberInput extends PersonIdentityInput {
@@ -14,9 +16,6 @@ export interface MemberInput extends PersonIdentityInput {
   phone: string;
   /** Optional: empty for none. */
   email: string;
-  username: string;
-  /** The server makes them change it before their first login. */
-  temporaryPassword: string;
   /** Used only for a new account; an existing one keeps its own. */
   isDoctor: boolean;
 }
@@ -24,22 +23,25 @@ export interface MemberInput extends PersonIdentityInput {
 export interface CreatedMember {
   /** Server user id, 32 hex digits: also a LocalUser id from now on. */
   id: string;
+  /** Empty until the person signs up: they cannot log in before that. */
   username: string;
   fullName: string;
-  /**
-   * False when the person already had an account: it keeps its own username and
-   * password, and the temporary password typed was not used.
-   */
+  /** False when the person already had an account: it keeps its own details. */
   created: boolean;
   /** As asked for a new account; as it already was for an existing one. */
   isDoctor: boolean;
+  /**
+   * What the person needs to sign up (e.g. "K7QM-3XPA"), given only once: for a new
+   * account, or a new one for an account this user added that nobody has signed up
+   * for yet. "" otherwise.
+   */
+  claimCode: string;
 }
 
-/** A user added without the server: they cannot log in until a sync sends them. */
+/** A user added without the server: they cannot sign up until a sync sends them. */
 export interface PendingMember {
   id: string;
   fullName: string;
-  username: string;
   /** Why the server refused them (they are not sent again); null while waiting. */
   error: RustMessage | null;
 }
@@ -51,6 +53,7 @@ export type AddedMember = ({ status: "created" } & CreatedMember) | ({ status: "
 export interface FoundMember {
   /** Server user id, 32 hex digits. */
   id: string;
+  /** Empty until the person signs up. */
   username: string;
   fullName: string;
   isDoctor: boolean;

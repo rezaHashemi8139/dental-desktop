@@ -4,8 +4,7 @@
 //! The local database is always the one the app works on, online or offline.
 //! Every synced record carries a `sync_state` (localdb.rs): a change marks it
 //! "new" or "changed", and here, whenever there is an online session:
-//! 0. Users a clinic admin added offline (member_queue.rs) go to the server first,
-//!    when the session is a clinic admin's.
+//! 0. Users added offline (member_queue.rs) go to the server first.
 //! 1. Push: changed records go to the server in batches; each one the server took
 //!    becomes "synced" (unless it changed again meanwhile), each one it refused
 //!    becomes "rejected" and waits for a fix.
@@ -588,32 +587,30 @@ async fn run(api: &Api, session: &Mutex<Option<Session>>) -> Result<(), SyncErro
         }
     };
 
-    // Users a clinic admin added offline (member_queue.rs): only an admin's session may send them.
-    if session.lock().unwrap().as_ref().is_some_and(|s| s.info.is_admin) {
-        for _ in 0..MAX_ROUNDS {
-            let next = Mutex::new(None);
-            let (token, epoch) = start(&|db| {
-                *next.lock().unwrap() = member_queue::next(db)?;
-                Ok(())
-            })?;
-            let Some((id, member)) = next.into_inner().unwrap() else {
-                break;
-            };
-            let result = match members::create_request(&member) {
-                Err(invalid) => Err(invalid),
-                Ok(request) => match members::create(api, &token, &request).await {
-                    Ok(created) => Ok(created),
-                    Err(e) if members::is_refusal(&e) => Err(members::api_error(e)),
-                    Err(e) => return Err(SyncError::api(e, &token)),
-                },
-            };
-            let applied = finish(epoch, &|db| match &result {
-                Ok(created) => member_queue::sent(db, &id, created, clock::now_unix()),
-                Err(refusal) => member_queue::refused(db, &id, refusal),
-            })?;
-            if !applied {
-                return Ok(());
-            }
+    // Users added offline (member_queue.rs).
+    for _ in 0..MAX_ROUNDS {
+        let next = Mutex::new(None);
+        let (token, epoch) = start(&|db| {
+            *next.lock().unwrap() = member_queue::next(db)?;
+            Ok(())
+        })?;
+        let Some((id, member)) = next.into_inner().unwrap() else {
+            break;
+        };
+        let result = match members::create_request(&member) {
+            Err(invalid) => Err(invalid),
+            Ok(request) => match members::create(api, &token, &request).await {
+                Ok(created) => Ok(created),
+                Err(e) if members::is_refusal(&e) => Err(members::api_error(e)),
+                Err(e) => return Err(SyncError::api(e, &token)),
+            },
+        };
+        let applied = finish(epoch, &|db| match &result {
+            Ok(created) => member_queue::sent(db, &id, created, clock::now_unix()),
+            Err(refusal) => member_queue::refused(db, &id, refusal),
+        })?;
+        if !applied {
+            return Ok(());
         }
     }
 
