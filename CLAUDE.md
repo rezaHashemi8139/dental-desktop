@@ -112,3 +112,35 @@ List both folders below each time.
 3. Run `pnpm sync-locales`: it copies `fa.json` to the server, aligns key order, removes stale keys and raises
    `version` on changed files so installed copies update.
 4. Run `pnpm sync-locales --check` and confirm it exits 0 (no missing keys, no placeholder mismatches).
+
+## Permissions for Every New Feature
+
+**Every new feature must be added to the permission system** in the same task, so the clinic owner can control it
+from the roles page (`/roles`). A feature is never open to everyone by default and never checked by role name
+(`manager`, `staff`) or `is_admin` alone.
+
+How permissions work: [src-tauri/src/roles.rs](src-tauri/src/roles.rs) holds the catalog; the user's permissions are
+computed at login into `SessionInfo.permissions`. **Rust enforces them; React only hides what the user may not do.**
+
+### Checklist when adding a feature
+
+1. **Decide the permissions.** Use `<group>.<action>` keys (e.g. `invoices.view`, `invoices.create`). Reuse an
+   existing group when the feature belongs to it; split view / create / edit / delete when they make sense separately.
+2. **Rust catalog** (`roles.rs`): add a key constant and an entry to `PERMISSIONS` in display order, with `requires`
+   listing the permissions it is useless without (e.g. `.create` requires `.view`). Requirements must come earlier
+   in the list.
+3. **Templates:** add the key to every entry of `TEMPLATES` (and `STAFF_PERMISSIONS`) whose role should have it,
+   with its requirements. The manager role gets every permission automatically.
+4. **Existing roles** are stored on each computer and do not gain new permissions by themselves. If clinics already
+   using a role (including the stored `staff` role) must keep access to something that used to be open, add a
+   migration in `localdb.rs` that grants it.
+5. **Enforce in Rust:** wrap each command with `with_permission` in `lib.rs`, or call `roles::require` /
+   `roles::can` in the module. Never trust the frontend.
+6. **Frontend:** add the key to the `Permission` union in [src/lib/roles.ts](src/lib/roles.ts). Hide or disable
+   buttons with `can` / `canAny` (`src/auth/store.ts`), guard routes with `requireAny` (`src/router.tsx`), and gate
+   sidebar links the same way.
+7. **Labels:** add `roles.permissions.<group>.<action>` (and `roles.groups.<group>` for a new group) to
+   `src/locales/fa.json` and every server language file, following the localization checklist above. Error messages
+   must name the missing permission, not "only the owner".
+8. **Tests:** run `cargo test --lib` (`catalog_is_consistent` checks keys, order and templates) and add a test that
+   the new command refuses a session without the permission.
