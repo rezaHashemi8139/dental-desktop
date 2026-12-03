@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { LoaderCircleIcon, PencilIcon, XIcon } from "lucide-react";
+import { CalendarXIcon, LoaderCircleIcon, PencilIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
@@ -104,7 +104,7 @@ export function AppointmentList({
                 title={t("appointments.cancel")}
                 onClick={() => setOpen({ kind: "cancel", appointment })}
               >
-                <XIcon />
+                <CalendarXIcon />
               </Button>
             </li>
           );
@@ -180,7 +180,7 @@ function CancelAppointmentDialog({
             {t("appointments.cancelDialog.keep")}
           </Button>
           <Button variant="destructive" onClick={confirm} disabled={cancelling}>
-            {cancelling ? <LoaderCircleIcon className="animate-spin" /> : <XIcon data-icon="inline-start" />}
+            {cancelling ? <LoaderCircleIcon className="animate-spin" /> : <CalendarXIcon data-icon="inline-start" />}
             {cancelling ? t("appointments.cancelDialog.working") : t("appointments.cancelDialog.confirm")}
           </Button>
         </DialogFooter>
