@@ -5,6 +5,7 @@ mod backup;
 mod billing;
 mod clinic_settings;
 mod calendar_events;
+mod caps_lock;
 mod clock;
 mod connectivity;
 mod device;
@@ -762,6 +763,12 @@ fn current_session(state: State<'_, AuthState>) -> Option<SessionInfo> {
 #[tauri::command]
 fn connectivity_status(state: State<'_, AuthState>) -> ConnectivityStatus {
     state.watcher.status()
+}
+
+/// Whether Caps Lock is on now; later changes arrive as `caps_lock::EVENT`.
+#[tauri::command]
+fn caps_lock_state() -> bool {
+    caps_lock::is_on()
 }
 
 /// Checks connectivity now (or joins the check already running) and returns the result.
@@ -1725,6 +1732,7 @@ pub fn run() {
             let handle = app.handle().clone();
             watcher.start(move |status, changed| on_connectivity(&handle, status, changed));
             watch_access_expiry(app.handle().clone());
+            caps_lock::watch(app.handle().clone());
 
             // The window starts hidden and the frontend shows it once its splash is drawn
             // (src/main.tsx). If the frontend fails to load, show it anyway rather than
@@ -1744,6 +1752,7 @@ pub fn run() {
             current_session,
             connectivity_status,
             check_connectivity,
+            caps_lock_state,
             network_time,
             calendar_events,
             connection_status,

@@ -50,7 +50,8 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["n
 [target."cfg(windows)".dependencies]
 # NetworkManagement + Networking: the network connectivity hint (connectivity.rs).
 # SystemInformation: the installed RAM size (device.rs).
-windows-sys = { version = "0.61.2", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_SystemInformation"] }
+# KeyboardAndMouse: the Caps Lock state (caps_lock.rs).
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
 winreg = "0.56.0"
 # Same versions Tauri/wry use: to change WebView2 settings Tauri doesn't expose (lockdown.rs).
 webview2-com = "0.39"
