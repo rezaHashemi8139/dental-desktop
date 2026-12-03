@@ -355,8 +355,6 @@ pub(crate) fn server_error(code: &str, reason: &str) -> Message {
         "weak_password" => err("auth.errors.weakPassword"),
         "license_number_taken" => err("setup.errors.licenseNumberTaken"),
         "identity_taken" => err("person.errors.identityTaken"),
-        "claim_code_required" => err("auth.errors.claimCodeRequired"),
-        "invalid_claim_code" => err("auth.errors.invalidClaimCode"),
         "identity_mismatch" => err("person.errors.identityMismatch"),
         "identity_required" => err("setup.errors.identityRequired"),
         "clinic_not_found" => err("setup.errors.clinicNotFound"),
@@ -430,8 +428,6 @@ pub struct SignUpInput {
     pub phone: String,
     /// Optional: empty for none.
     pub email: String,
-    /// To sign up for the account a clinic added for this person (members.rs); empty otherwise.
-    pub claim_code: String,
 }
 
 /// What the login screen can offer.
@@ -528,7 +524,6 @@ pub async fn sign_up(ctx: &Context, account: &SignUpInput) -> Result<(), Message
         identity: Some(person::to_proto(&account.identity)?),
         phone: account.phone.trim().to_owned(),
         email: account.email.trim().to_owned(),
-        claim_code: account.claim_code.trim().to_owned(),
     };
     match ctx.api.sign_up(&request).await {
         Ok(_) => Ok(()),
@@ -1250,7 +1245,6 @@ mod e2e {
             identity: identity_code(clock::now_unix() as u64),
             phone: "09121234567".into(),
             email: "doctor@example.com".into(),
-            claim_code: String::new(),
         };
         sign_up(&online, &account).await.unwrap();
         let error = setup::my_clinics(&online, &doctor, "wrong-password").await.err().unwrap();

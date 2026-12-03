@@ -1,12 +1,13 @@
 //! Adding a user to the clinic (dental-server MemberService.FindUser, CreateUser
 //! and AddMember). Only the new user's own details go to the server: their account
-//! (name, identification code, phone and email) and their access to this clinic.
-//! Any clinic member may add one; a user added offline waits in member_queue.rs
-//! and sync.rs sends them.
+//! (name, identification code and optionally phone, email and birth date) and their
+//! access to this clinic. Any clinic member may add one; a user added offline waits
+//! in member_queue.rs and sync.rs sends them.
 //!
-//! The new account has no username or password, so nobody can log in with it. The
-//! person signs up (src/pages/register-form.tsx) with the same identification code,
-//! which gives the account their username, password and the details they typed.
+//! The new account has no username or password: the person is not registered and
+//! cannot log in. When they sign up (src/pages/register-form.tsx) with the same
+//! identification code, the server gives that account their username, password and
+//! the details they typed.
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -30,9 +31,13 @@ pub struct MemberInput {
     pub full_name: String,
     /// The identification code (person.rs).
     pub identity: String,
+    /// Optional: empty for none.
     pub phone: String,
     /// Optional: empty for none.
     pub email: String,
+    /// Gregorian "YYYY-MM-DD", or empty for none. Used only when a new account is
+    /// made, like `is_doctor`.
+    pub birth_date: String,
     /// Used only when a new account is made; an existing one keeps its own.
     #[serde(default)]
     pub is_doctor: bool,
@@ -52,10 +57,6 @@ pub struct CreatedMember {
     pub created: bool,
     /// The account is a doctor: as asked for a new account, as it was for an existing one.
     pub is_doctor: bool,
-    /// What the person needs to sign up for the account (e.g. "K7QM-3XPA"), given only
-    /// once by the server: for a new account, or a new one for an account this user
-    /// added and nobody has signed up for yet. Empty otherwise.
-    pub claim_code: String,
 }
 
 /// What adding a user did (src/lib/members.ts).
@@ -127,17 +128,17 @@ pub async fn add_found(api: &Api, token: &str, user_id: &str) -> Result<CreatedM
         full_name: user.full_name,
         created: false,
         is_doctor: member.is_doctor,
-        claim_code: String::new(),
     })
 }
 
-/// The server request for `input`; checks the identification code.
+/// The server request for `input`; checks the identification code and birth date.
 pub fn create_request(input: &MemberInput) -> Result<proto::CreateUserRequest, Message> {
     Ok(proto::CreateUserRequest {
         identity: Some(person::to_proto(&input.identity)?),
         full_name: input.full_name.trim().to_owned(),
         phone: person::latin_digits(input.phone.trim()),
         email: input.email.trim().to_owned(),
+        birth_date: patients::check_date(&input.birth_date)?,
         is_doctor: input.is_doctor,
     })
 }
@@ -164,14 +165,13 @@ pub async fn create(api: &Api, token: &str, request: &proto::CreateUserRequest) 
         full_name: user.full_name,
         created: response.created,
         is_doctor: response.is_doctor,
-        claim_code: response.claim_code,
     })
 }
 
-/// Keeps a user just added on the server among this computer's users, with their claim code.
+/// Keeps a user just added on the server among this computer's users.
 pub fn save(db: &Connection, member: &CreatedMember, now: i64) -> rusqlite::Result<()> {
     let user_id = hex::decode(&member.id).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    localdb::add_user(db, &user_id, &member.username, &member.full_name, member.is_doctor, &member.claim_code, now)
+    localdb::add_user(db, &user_id, &member.username, &member.full_name, member.is_doctor, now)
 }
 
 /// A member as the server lists them, as kept on the local users; None without an account.

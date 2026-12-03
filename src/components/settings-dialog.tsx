@@ -208,7 +208,7 @@ function UsersSection() {
         <SettingsRow
           key={user.id}
           label={user.fullName || user.username}
-          hint={user.claimCode ? t("members.claimCode.waiting", { code: user.claimCode }) : undefined}
+          hint={user.username ? undefined : t("members.notRegistered")}
         >
           <div className="flex shrink-0 items-center gap-3">
             <Label className="text-xs font-normal text-muted-foreground">

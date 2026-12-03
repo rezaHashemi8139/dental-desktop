@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ParseKeys } from "i18next";
-import { CLAIM_CODE_PATTERN, MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from "./session";
+import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from "./session";
 import { IDENTITY_CODE_PATTERN, LICENSE_NUMBER_PATTERN, PHONE_PATTERN, POSTAL_CODE_PATTERN } from "./setup";
 import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
@@ -68,8 +68,6 @@ export const registerSchema = z
     username,
     password: newPassword,
     confirmPassword: z.string(),
-    /** Asked for only when a clinic added an account for this identification code. */
-    claimCode: z.string().trim().regex(CLAIM_CODE_PATTERN, message("auth.validation.claimCodeFormat")),
   })
   .refine(passwordsMatch, passwordMismatch);
 export type RegisterValues = z.infer<typeof registerSchema>;
@@ -333,14 +331,20 @@ export const reminderSchema = z.object({
 });
 export type ReminderValues = z.infer<typeof reminderSchema>;
 
-/** A new user of the clinic: the sign-up fields without a username and password, which they choose when they sign up. */
+/**
+ * A new user of the clinic: who they are, not an account. They sign up with the
+ * same identification code to log in. Phone and birth date are optional.
+ */
 export const memberSchema = z.object({
   fullName: requiredText,
   identityCode,
-  phone,
+  phone: z.string().trim().refine((v) => v === "" || PHONE_PATTERN.test(v), message("setup.validation.phoneFormat")),
   email,
+  birthDate: optionalDate,
   isDoctor: z.boolean(),
 });
+/** As the form holds them (the birth date may be null while being typed). */
+export type MemberFormValues = z.input<typeof memberSchema>;
 export type MemberValues = z.infer<typeof memberSchema>;
 
 // --- Patient payments and refunds (src/components/payment-dialog.tsx) ------

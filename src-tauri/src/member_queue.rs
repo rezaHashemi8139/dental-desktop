@@ -41,9 +41,18 @@ pub fn queue(db: &Connection, input: &MemberInput, now: i64) -> Result<PendingMe
     let inserted = db
         .execute(
             "INSERT INTO pending_members
-                 (id, identity, full_name, phone, email, is_doctor, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (identity) DO NOTHING",
-            params![id, identity, request.full_name, request.phone, request.email, request.is_doctor, now],
+                 (id, identity, full_name, phone, email, birth_date, is_doctor, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (identity) DO NOTHING",
+            params![
+                id,
+                identity,
+                request.full_name,
+                request.phone,
+                request.email,
+                request.birth_date,
+                request.is_doctor,
+                now
+            ],
         )
         .map_err(internal)?;
     if inserted == 0 {
@@ -84,7 +93,7 @@ pub fn delete(db: &Connection, id: &str) -> Result<(), Message> {
 /// The longest-waiting user to send (refused ones are not sent again), with its row id.
 pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>> {
     db.query_row(
-        "SELECT id, identity, full_name, phone, email, is_doctor
+        "SELECT id, identity, full_name, phone, email, birth_date, is_doctor
          FROM pending_members WHERE error = '' ORDER BY created_at, id LIMIT 1",
         [],
         |row| {
@@ -95,7 +104,8 @@ pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>>
                     full_name: row.get(2)?,
                     phone: row.get(3)?,
                     email: row.get(4)?,
-                    is_doctor: row.get(5)?,
+                    birth_date: row.get(5)?,
+                    is_doctor: row.get(6)?,
                 },
             ))
         },
@@ -103,9 +113,7 @@ pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>>
     .optional()
 }
 
-/// The server has the user now: they become one of this computer's users, kept
-/// with their claim code (shown in Settings) since nobody may be watching now, and
-/// their row goes.
+/// The server has the user now: they become one of this computer's users, and their row goes.
 pub fn sent(db: &Connection, id: &[u8], created: &CreatedMember, now: i64) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
     members::save(&tx, created, now)?;
@@ -153,6 +161,7 @@ mod tests {
             identity: identity.into(),
             phone: "09121234567".into(),
             email: String::new(),
+            birth_date: "1990-05-17".into(),
             is_doctor: true,
         }
     }
@@ -166,23 +175,38 @@ mod tests {
         assert_eq!(counts(&db).unwrap(), (1, 0));
 
         let (id, member) = next(&db).unwrap().unwrap();
-        assert_eq!((member.identity.as_str(), member.phone.as_str()), (IDENTITY, "09121234567"));
+        assert_eq!(
+            (member.identity.as_str(), member.phone.as_str(), member.birth_date.as_str()),
+            (IDENTITY, "09121234567", "1990-05-17")
+        );
         assert!(member.is_doctor);
 
-        // A new account has no username until the person signs up with its claim code.
+        // A new account has no username: the person is not registered until they sign up.
         let created = CreatedMember {
             id: hex::encode([7u8; 16]),
             username: String::new(),
             full_name: "Sara Ahmadi".into(),
             created: true,
             is_doctor: true,
-            claim_code: "K7QM-3XPA".into(),
         };
         sent(&db, &id, &created, NOW).unwrap();
         assert!(list(&db).unwrap().is_empty());
         assert!(next(&db).unwrap().is_none());
         let users = localdb::list_users(&db).unwrap();
-        assert!(users.iter().any(|u| u.id == created.id && u.is_doctor && u.claim_code == "K7QM-3XPA"));
+        assert!(users.iter().any(|u| u.id == created.id && u.is_doctor && u.username.is_empty()));
+    }
+
+    /// Phone and birth date are optional; a birth date that is not a real day is refused.
+    #[test]
+    fn optional_phone_and_birth_date() {
+        let db = database("optional");
+        let mut member = MemberInput { phone: String::new(), birth_date: String::new(), ..input(IDENTITY) };
+        queue(&db, &member, NOW).unwrap();
+        let (_, queued) = next(&db).unwrap().unwrap();
+        assert_eq!((queued.phone.as_str(), queued.birth_date.as_str()), ("", ""));
+
+        member.birth_date = "1990-02-30".into();
+        assert!(members::create_request(&member).is_err());
     }
 
     #[test]

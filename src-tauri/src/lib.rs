@@ -223,15 +223,10 @@ fn save_treatment(
 }
 
 /// Everyone who has logged in on this computer: who may have performed a treatment.
-/// Claim codes go to clinic admins only: anyone with one can sign up for its account.
 #[tauri::command]
 fn list_local_users(state: State<'_, AuthState>) -> Result<Vec<localdb::LocalUser>, Message> {
     with_session(&state, |session| {
-        let mut users = localdb::list_users(&session.db).map_err(|e| Message::error("errors.unknown", e))?;
-        if !session.info.is_admin {
-            users.iter_mut().for_each(|user| user.claim_code.clear());
-        }
-        Ok(users)
+        localdb::list_users(&session.db).map_err(|e| Message::error("errors.unknown", e))
     })
 }
 

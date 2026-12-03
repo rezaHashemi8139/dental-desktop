@@ -173,11 +173,6 @@ export interface LocalUser {
   birthDate: string;
   /** A copy of their account's: only doctors can be picked as having performed a treatment. */
   isDoctor: boolean;
-  /**
-   * What they need to sign up, if nobody has yet and they were added from this
-   * computer; "" otherwise, and always for anyone but a clinic admin.
-   */
-  claimCode: string;
 }
 
 /** Everyone who has logged in on this computer: whose names treatments show, and the doctors among them. */

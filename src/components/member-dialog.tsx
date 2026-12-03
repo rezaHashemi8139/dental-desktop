@@ -3,11 +3,12 @@ import { Controller, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { CircleCheckIcon, CloudOffIcon, LoaderCircleIcon, UserCheckIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { memberSchema, type MemberValues } from "@/auth/schemas";
+import { memberSchema, type MemberFormValues, type MemberValues } from "@/auth/schemas";
 import { useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
 import { addFoundMember, createMember, findMember, type AddedMember, type FoundMember } from "@/lib/members";
+import { DateField } from "@/components/date-field";
 import { FormField } from "@/components/form-field";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -42,12 +43,11 @@ function lookupKey(code: string): string {
 /**
  * Adds a user to the clinic, starting from their identification code. Online, the
  * code is looked up on the server: a person who already has an account is just
- * given access to this clinic. Otherwise an account is made (only this person's own
- * details go to the server) without a username or password: the person chooses
- * both when they sign up with the same code and the claim code shown here. Without
- * the server, the user waits on this computer until a sync sends them (their claim
- * code then shows in Settings, for clinic admins). Any clinic member may add one. Opened from
- * Settings and the work hours page.
+ * given access to this clinic. Otherwise the person is added as not registered
+ * (only their own details go to the server, with no username or password): they
+ * can log in once they sign up with the same code. Without the server, the user
+ * waits on this computer until a sync sends them. Any clinic member may add one.
+ * Opened from Settings and the work hours page.
  */
 export function MemberDialog({
   open,
@@ -87,13 +87,14 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
     control,
     getValues,
     formState: { errors, isSubmitting },
-  } = useForm<MemberValues>({
+  } = useForm<MemberFormValues, unknown, MemberValues>({
     resolver: zodResolver(memberSchema),
     defaultValues: {
       fullName: "",
       identityCode: "",
       phone: "",
       email: "",
+      birthDate: "",
       isDoctor: false,
     },
   });
@@ -135,6 +136,7 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
         identity: values.identityCode,
         phone: values.phone,
         email: values.email,
+        birthDate: values.birthDate ?? "",
         isDoctor: values.isDoctor,
       });
       done(member);
@@ -188,7 +190,7 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
           <AlertDescription>
             {existing.username
               ? t("members.lookup.foundHint", { name: existing.fullName, username: existing.username })
-              : t("members.lookup.foundUnclaimedHint", { name: existing.fullName })}
+              : t("members.lookup.foundNotRegisteredHint", { name: existing.fullName })}
           </AlertDescription>
         </Alert>
       ) : (
@@ -204,12 +206,26 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
           <FormField
             id="member-phone"
             type="tel"
-            label={t("setup.fields.ownerPhone")}
+            label={t("members.fields.phone")}
             error={fieldError(errors.phone)}
             autoComplete="off"
             maxLength={16}
             latin
             {...register("phone")}
+          />
+          <Controller
+            control={control}
+            name="birthDate"
+            render={({ field, fieldState }) => (
+              <DateField
+                id="member-birth-date"
+                label={t("members.fields.birthDate")}
+                error={fieldError(fieldState.error)}
+                value={field.value}
+                onChange={field.onChange}
+                clearable
+              />
+            )}
           />
           <FormField
             id="member-email"
@@ -282,18 +298,15 @@ function AddedMemberView({ member }: { member: AddedMember }) {
       ) : (
         <Alert>
           <CircleCheckIcon />
-          <AlertTitle>{member.created ? t("members.created.newAccount") : t("members.created.existingAccount")}</AlertTitle>
+          <AlertTitle>
+            {member.username ? t("members.created.existingAccount") : t("members.notRegistered")}
+          </AlertTitle>
           <AlertDescription>
             {member.username
               ? t("members.created.foundAccountHint", { username: member.username })
-              : member.claimCode
-                ? t("members.created.claimCodeHint")
-                : t("members.created.unclaimedHint")}
+              : t("members.created.notRegisteredHint")}
           </AlertDescription>
         </Alert>
-      )}
-      {member.status === "created" && member.claimCode && (
-        <FormField id="member-claim-code" label={t("auth.fields.claimCode")} value={member.claimCode} readOnly latin />
       )}
       <DialogFooter>
         <DialogClose asChild>

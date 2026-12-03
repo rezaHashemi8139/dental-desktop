@@ -4,8 +4,8 @@ import type { RustMessage } from "@/i18n/message";
 
 /**
  * Adding a user to the clinic (src-tauri/src/members.rs). Only the new user's
- * own details go to the server, with no username or password: the person
- * chooses both when they sign up with the same identification code. Any clinic
+ * own details go to the server, with no username or password: they are not
+ * registered until they sign up with the same identification code. Any clinic
  * member may add one. One added without the server waits on this computer
  * (src-tauri/src/member_queue.rs) until a sync sends it. Throws a RustMessage
  * (src/i18n/message.ts) on failure.
@@ -13,9 +13,12 @@ import type { RustMessage } from "@/i18n/message";
 
 export interface MemberInput extends PersonIdentityInput {
   fullName: string;
+  /** Optional: empty for none. */
   phone: string;
   /** Optional: empty for none. */
   email: string;
+  /** Gregorian "YYYY-MM-DD", or "" for none. Used only for a new account, like `isDoctor`. */
+  birthDate: string;
   /** Used only for a new account; an existing one keeps its own. */
   isDoctor: boolean;
 }
@@ -30,12 +33,6 @@ export interface CreatedMember {
   created: boolean;
   /** As asked for a new account; as it already was for an existing one. */
   isDoctor: boolean;
-  /**
-   * What the person needs to sign up (e.g. "K7QM-3XPA"), given only once: for a new
-   * account, or a new one for an account this user added that nobody has signed up
-   * for yet. "" otherwise.
-   */
-  claimCode: string;
 }
 
 /** A user added without the server: they cannot sign up until a sync sends them. */
