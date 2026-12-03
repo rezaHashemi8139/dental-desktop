@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
-import { BellIcon, BellPlusIcon, CakeIcon, ClockAlertIcon, GlobeIcon } from "lucide-react";
+import { BellIcon, BellPlusIcon, CakeIcon, CalendarClockIcon, ClockAlertIcon, GlobeIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { formatCalendarDate, localIsoDate, useCalendar, useFormatDate, type Calendar } from "@/i18n/calendar";
+import { atLocalTime, formatCalendarDate, localIsoDate, useCalendar, useFormatDate, type Calendar } from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
+import { useAppointments } from "@/lib/appointments";
 import { monthBirthdays, useBirthdayPeople } from "@/lib/birthdays";
 import { useSolarMonthEvents, type SolarMonth } from "@/lib/calendar-events";
 import { isSystemClockWrong, useClock } from "@/lib/network-clock";
@@ -16,7 +17,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 /**
  * The home page's calendar state, shared by its two cards: the month shown and the
  * day picked (ClockCard), and that month's holidays, occasions (Solar Hijri only),
- * the birthdays of the clinic's staff and the user's reminders (HomeMonthEvents).
+ * the birthdays of the clinic's staff and the user's reminders (HomeMonthEvents),
+ * and the clinic's appointments, marked on the calendar.
  */
 export function useHomeCalendar() {
   const { t } = useTranslation();
@@ -52,6 +54,26 @@ export function useHomeCalendar() {
     [current],
   );
   const reminders = useReminders(reminderRange);
+  // The clinic's appointments of the month, by day.
+  const formatDate = useFormatDate();
+  const appointmentRange = useMemo(
+    () =>
+      reminderRange && { from: atLocalTime(reminderRange.fromDay, "00:00"), to: atLocalTime(reminderRange.toDay, "00:00") },
+    [reminderRange],
+  );
+  const monthAppointments = useAppointments(appointmentRange);
+  const appointments = useMemo(() => {
+    const days = new Map<string, string[]>();
+    for (const appointment of monthAppointments ?? []) {
+      const iso = localIsoDate(appointment.scheduledAt);
+      const line = t("appointments.item", {
+        time: formatDate(appointment.scheduledAt, { timeStyle: "short" }),
+        name: appointment.patientName || t("treatments.unknown"),
+      });
+      days.set(iso, [...(days.get(iso) ?? []), line]);
+    }
+    return days;
+  }, [monthAppointments, formatDate, t]);
   const marks = useMemo(() => {
     const result = new Map<string, DayMark[]>();
     const add = (iso: string, mark: DayMark) => result.set(iso, [...(result.get(iso) ?? []), mark]);
@@ -62,8 +84,11 @@ export function useHomeCalendar() {
     for (const [iso, list] of reminders) {
       add(iso, { icon: <BellIcon />, label: list.map((reminder) => t("reminders.item", { text: reminder.text })).join("\n") });
     }
+    for (const [iso, lines] of appointments) {
+      add(iso, { icon: <CalendarClockIcon />, label: lines.join("\n") });
+    }
     return result;
-  }, [birthdays, reminders, t]);
+  }, [birthdays, reminders, appointments, t]);
 
   return {
     calendar,

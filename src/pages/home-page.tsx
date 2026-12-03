@@ -1,11 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getRouteApi } from "@tanstack/react-router";
-import { BadgeCheckIcon, CloudIcon, CloudOffIcon, GiftIcon, LoaderCircleIcon, LogOutIcon, StethoscopeIcon } from "lucide-react";
+import {
+  BadgeCheckIcon,
+  CalendarClockIcon,
+  CloudIcon,
+  CloudOffIcon,
+  GiftIcon,
+  LoaderCircleIcon,
+  LogOutIcon,
+  StethoscopeIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSession } from "@/auth/store";
 import { useLogout } from "@/auth/use-logout";
-import { useFormatDate } from "@/i18n/calendar";
-import { listLocalUsers } from "@/lib/patients";
+import { atLocalTime, useFormatDate } from "@/i18n/calendar";
+import { useAppointments } from "@/lib/appointments";
+import { listLocalUsers, type LocalUser } from "@/lib/patients";
+import { nextIsoDay } from "@/lib/reminders";
+import { AppointmentList } from "@/components/appointment-list";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,21 +26,49 @@ import { ClockCard, HomeMonthEvents, SystemClockWarning, useHomeCalendar } from 
 
 const homeRoute = getRouteApi("/app/home");
 
-/** Whether the user `userId` is marked as a treating doctor on this computer's copy of the staff. */
-function useIsDoctor(userId: string | undefined): boolean {
-  const [isDoctor, setIsDoctor] = useState(false);
+/** This computer's copy of the staff, read again when the user `userId` changes. */
+function useLocalUsers(userId: string | undefined): LocalUser[] {
+  const [users, setUsers] = useState<LocalUser[]>([]);
   useEffect(() => {
     if (!userId) return;
     let current = true;
     listLocalUsers().then(
-      (users) => current && setIsDoctor(users.some((user) => user.id === userId && user.isDoctor)),
+      (users) => current && setUsers(users),
       (e) => console.warn("Could not list the users:", e),
     );
     return () => {
       current = false;
     };
   }, [userId]);
-  return isDoctor;
+  return users;
+}
+
+/** The clinic's appointments of the day picked on the home calendar (today unless another is picked). */
+function HomeAppointments({ day, today, users }: { day: string; today: string; users: LocalUser[] }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const range = useMemo(() => ({ from: atLocalTime(day, "00:00"), to: atLocalTime(nextIsoDay(day), "00:00") }), [day]);
+  const appointments = useAppointments(range);
+  return (
+    <Card className="w-full">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <CalendarClockIcon className="size-5 text-muted-foreground" />
+          {day === today
+            ? t("appointments.today")
+            : t("appointments.onDay", { date: formatDate(range.from, { dateStyle: "full" }) })}
+        </CardTitle>
+        <CardDescription>{t("appointments.homeDescription")}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {appointments?.length ? (
+          <AppointmentList appointments={appointments} users={users} view="day" />
+        ) : (
+          <p className="text-sm text-muted-foreground">{t("appointments.emptyDay")}</p>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 export function HomePage() {
@@ -40,7 +80,8 @@ export function HomePage() {
   const formatDate = useFormatDate();
   const { logOut, busy } = useLogout();
   const home = useHomeCalendar();
-  const isDoctor = useIsDoctor(session?.userId);
+  const users = useLocalUsers(session?.userId);
+  const isDoctor = users.some((user) => user.id === session?.userId && user.isDoctor);
   // The app layout leaves for /login when there is no session.
   if (!session) return null;
 
@@ -110,6 +151,7 @@ export function HomePage() {
           </CardFooter>
         </Card>
       </div>
+      <HomeAppointments day={home.picked.day ?? home.today} today={home.today} users={users} />
       {/* The month's occasions and birthdays: across the whole page, under both cards. */}
       <HomeMonthEvents home={home} />
     </div>

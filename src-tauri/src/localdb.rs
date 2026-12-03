@@ -351,6 +351,20 @@ const MIGRATIONS: &[Migration] = &[
         error_params       TEXT NOT NULL DEFAULT '{}',  -- its values, a JSON object
         created_at         INTEGER NOT NULL       -- unix milliseconds
     );"),
+    // 18: patients' appointments with this clinic, synced (appointments.rs, sync.rs).
+    Migration::Sql("CREATE TABLE appointments (
+        id           BLOB PRIMARY KEY,    -- random, 16 bytes
+        -- Not a foreign key: a pull may bring an appointment a page before its patient.
+        patient_id   BLOB NOT NULL,
+        doctor_id    BLOB,                -- server user id of the doctor, if given
+        scheduled_at INTEGER NOT NULL,    -- unix milliseconds
+        recorded_by  BLOB,                -- server user id of who booked it; NULL if unknown
+        created_at   INTEGER NOT NULL,    -- unix milliseconds
+        updated_at   INTEGER NOT NULL,    -- unix milliseconds; the latest change wins when syncing
+        deleted_at   INTEGER,             -- kept as a tombstone until synced, so the cancellation syncs too
+        sync_state   TEXT NOT NULL DEFAULT 'new'
+    );
+    CREATE INDEX appointments_scheduled ON appointments (scheduled_at);"),
 ];
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -416,7 +430,7 @@ pub const SYNC_SYNCED: &str = "synced";
 pub const SYNC_REJECTED: &str = "rejected";
 
 /// Tables whose rows are sent to the server (sync.rs). Each has `updated_at` and `sync_state`.
-pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts"];
+pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts", "appointments"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
 /// sync bookkeeping, users added offline, working hours, reminders, clinic settings, and **every financial table** (fees,

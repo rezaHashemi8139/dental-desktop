@@ -1,4 +1,5 @@
 mod api;
+mod appointments;
 mod auth;
 mod backup;
 mod billing;
@@ -586,6 +587,41 @@ async fn set_member_doctor(
 #[tauri::command]
 fn delete_treatment(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
     with_session(&state, |session| patients::delete_treatment(&session.db, &id, clock::now_millis()))?;
+    request_sync(&app);
+    Ok(())
+}
+
+/// The clinic's appointments in [from, to) (unix milliseconds), of one patient or of all.
+#[tauri::command]
+fn list_appointments(
+    state: State<'_, AuthState>,
+    from: i64,
+    to: i64,
+    patient_id: Option<String>,
+) -> Result<Vec<appointments::Appointment>, Message> {
+    with_session(&state, |session| appointments::list(&session.db, from, to, patient_id.as_deref()))
+}
+
+/// Books an appointment in this clinic (no `id`, booked by the user logged in) or
+/// changes one, and syncs it.
+#[tauri::command]
+fn save_appointment(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    appointment: appointments::AppointmentInput,
+) -> Result<appointments::Appointment, Message> {
+    let saved = with_session(&state, |session| {
+        appointments::save(&session.db, id.as_deref(), &appointment, &session.info.user_id, clock::now_millis())
+    })?;
+    request_sync(&app);
+    Ok(saved)
+}
+
+/// Cancels an appointment and syncs the cancellation.
+#[tauri::command]
+fn delete_appointment(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_session(&state, |session| appointments::delete(&session.db, &id, clock::now_millis()))?;
     request_sync(&app);
     Ok(())
 }
@@ -1675,6 +1711,9 @@ pub fn run() {
             list_treatments,
             save_treatment,
             delete_treatment,
+            list_appointments,
+            save_appointment,
+            delete_appointment,
             list_medical_alerts,
             save_medical_alert,
             remove_medical_alert,

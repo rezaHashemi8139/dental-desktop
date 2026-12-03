@@ -1,6 +1,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import {
+  CalendarClockIcon,
   FileTextIcon,
   LoaderCircleIcon,
   PencilIcon,
@@ -15,10 +16,13 @@ import { useTranslation } from "react-i18next";
 import { useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import { BLOOD_TYPE_SYMBOLS, getPatient, listLocalUsers, type Patient } from "@/lib/patients";
+import { useAppointments } from "@/lib/appointments";
+import { BLOOD_TYPE_SYMBOLS, getPatient, listLocalUsers, type LocalUser, type Patient } from "@/lib/patients";
 import { listMedicalAlerts, removeMedicalAlert, type AlertSeverity, type MedicalAlert } from "@/lib/medical-alerts";
 import type { PaymentKind } from "@/lib/payments";
 import { cn } from "@/lib/utils";
+import { AppointmentDialog } from "@/components/appointment-dialog";
+import { AppointmentList } from "@/components/appointment-list";
 import { MedicalAlertDialog } from "@/components/medical-alert-dialog";
 import { PatientDialog } from "@/components/patient-dialog";
 import {
@@ -43,13 +47,14 @@ const patientRoute = getRouteApi("/app/patients/$patientId");
 type Open =
   | { kind: "edit" }
   | { kind: "treatment" }
+  | { kind: "appointment" }
   | { kind: "payment"; paymentKind: PaymentKind }
   | { kind: "alert"; alert?: MedicalAlert }
   | { kind: "removeAlert"; alert: MedicalAlert };
 
 /**
  * /patients/$patientId: one patient's details and medical alerts (shared with
- * every clinic, the most serious first), where treatments, payments and refunds
+ * every clinic, the most serious first), where treatments, payments, refunds and appointments
  * are recorded, with the way to their treatment record (every clinic) and their
  * financial record (this computer only).
  */
@@ -92,6 +97,8 @@ export function PatientPage() {
         onEdit={(alert) => setOpen({ kind: "alert", alert })}
         onRemove={(alert) => setOpen({ kind: "removeAlert", alert })}
       />
+
+      <AppointmentsCard patientId={patient.id} users={users} onAdd={() => setOpen({ kind: "appointment" })} />
 
       <div className="grid gap-4 sm:grid-cols-2">
         <RecordCard
@@ -153,6 +160,14 @@ export function PatientPage() {
         defaultPerformer={defaultPerformer(session, users)}
         onSaved={close}
       />
+      <AppointmentDialog
+        open={open?.kind === "appointment"}
+        onOpenChange={(next) => !next && close()}
+        patientId={patient.id}
+        patientName={name}
+        users={users}
+        onSaved={close}
+      />
       <PaymentDialog
         open={open?.kind === "payment"}
         onOpenChange={(next) => !next && close()}
@@ -204,6 +219,39 @@ function RecordCard({
         <Button asChild variant="outline">
           {link}
         </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** The patient's appointments with this clinic from today on, and the way to book one. */
+function AppointmentsCard({ patientId, users, onAdd }: { patientId: string; users: LocalUser[]; onAdd: () => void }) {
+  const { t } = useTranslation();
+  const [from] = useState(() => new Date().setHours(0, 0, 0, 0));
+  const appointments = useAppointments({ from, to: Number.MAX_SAFE_INTEGER, patientId });
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <CardTitle className="flex items-center gap-2">
+              <CalendarClockIcon className="size-5 text-muted-foreground" />
+              {t("appointments.title")}
+            </CardTitle>
+            <CardDescription>{t("appointments.patientDescription")}</CardDescription>
+          </div>
+          <Button variant="outline" onClick={onAdd}>
+            <PlusIcon data-icon="inline-start" />
+            {t("appointments.add")}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {appointments?.length ? (
+          <AppointmentList appointments={appointments} users={users} view="patient" />
+        ) : (
+          <p className="text-sm text-muted-foreground">{t("appointments.empty")}</p>
+        )}
       </CardContent>
     </Card>
   );

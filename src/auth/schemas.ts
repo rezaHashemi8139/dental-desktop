@@ -189,6 +189,19 @@ export const treatmentSchema = z.object({
 });
 export type TreatmentValues = z.infer<typeof treatmentSchema>;
 
+// --- Appointments (src/components/appointment-dialog.tsx) -------------------
+
+export const appointmentSchema = z.object({
+  scheduledOn: z
+    .string()
+    .nullable()
+    .refine((v) => !!v, message("appointments.errors.invalidTime")),
+  scheduledTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, message("appointments.errors.invalidTime")),
+  /** The LocalUser id of the doctor, or NO_DOCTOR. */
+  doctorId: z.string(),
+});
+export type AppointmentValues = z.infer<typeof appointmentSchema>;
+
 // --- Medical alerts (src/components/medical-alert-dialog.tsx) ---------------
 
 export const medicalAlertSchema = z.object({
