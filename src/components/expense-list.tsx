@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import { listExpenses, type Expense, type ExpensePage, type ExpenseSection } from "@/lib/expenses";
+import { listExpenses, type Expense, type ExpensePage } from "@/lib/expenses";
 import { ListPagination } from "@/components/list-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -16,18 +16,16 @@ import { Input } from "@/components/ui/input";
 const SEARCH_DELAY_MS = 250;
 
 /**
- * The expenses of `section`, newest first and a page at a time, searched by
+ * The running costs, newest first and a page at a time, searched by
  * title, payee or notes, with the sum of all those found.
  */
 export function ExpenseList({
-  section,
   version,
   userName,
   canChange,
   onEdit,
   onDelete,
 }: {
-  section: ExpenseSection;
   /** Changes after each change of an expense, to load the list again. */
   version: number;
   userName: (id: string | null) => string | null;
@@ -49,7 +47,7 @@ export function ExpenseList({
     const timer = setTimeout(
       () => {
         searched.current = query;
-        listExpenses({ section, query, page }).then(
+        listExpenses({ query, page }).then(
           (result) => {
             if (!current) return;
             const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
@@ -69,13 +67,13 @@ export function ExpenseList({
       current = false;
       clearTimeout(timer);
     };
-  }, [section, query, page, version]);
+  }, [query, page, version]);
 
   return (
     <Card>
       <CardHeader>
         <div className="flex flex-wrap items-center gap-3">
-          <CardTitle className="flex-1">{t(`expenses.list.title.${section}`)}</CardTitle>
+          <CardTitle className="flex-1">{t("expenses.list.title")}</CardTitle>
           {list && list.total > 0 && (
             <span className="text-sm text-muted-foreground">
               {t("expenses.list.sum")}: <span className="font-semibold text-foreground tabular-nums">{formatMoney(list.sum)}</span>

@@ -34,13 +34,10 @@ export function canChangeExpense(session: Session, recordedBy: string) {
 }
 
 /** The expenses pages, as links under the sidebar's "Expenses". */
-const PAGES: { to: LinkProps["to"]; label: "dashboard" | "recurring" | "purchases" | "services" | "supplies" | "collaborations" }[] = [
+const PAGES: { to: LinkProps["to"]; label: "dashboard" | "running" | "invoices" }[] = [
   { to: "/expenses", label: "dashboard" },
-  { to: "/expenses/recurring", label: "recurring" },
-  { to: "/expenses/purchases", label: "purchases" },
-  { to: "/expenses/services", label: "services" },
-  { to: "/expenses/supplies", label: "supplies" },
-  { to: "/expenses/collaborations", label: "collaborations" },
+  { to: "/expenses/running", label: "running" },
+  { to: "/expenses/invoices", label: "invoices" },
 ];
 
 function ExpensesNav() {

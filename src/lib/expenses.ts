@@ -1,61 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { PaymentMethod } from "@/lib/payments";
-import type { InvoiceSection, SupplierBalance } from "@/lib/invoices";
+import type { SupplierBalance } from "@/lib/invoices";
 
 /**
- * The clinic's own expenses (src-tauri/src/expenses.rs): payments of recurring
- * expenses such as rent, general purchases and services, and the expenses
- * dashboard (src-tauri/src/expense_summary.rs). Financial data: stored on this
+ * The clinic's running costs (src-tauri/src/expenses.rs), such as rent, bills,
+ * general purchases, repairs and services, and the expenses dashboard (src-tauri/src/expense_summary.rs). Financial data: stored on this
  * computer only, never sent to the server. Only whoever recorded an expense, or a
  * role that manages all of them, can change or delete it.
  *
  * Each call throws a RustMessage (src/i18n/message.ts) on failure.
  */
 
-/** expenses::SECTIONS in Rust. */
-export const EXPENSE_SECTIONS = ["recurring", "purchase", "service"] as const;
-export type ExpenseSection = (typeof EXPENSE_SECTIONS)[number];
-/** The sections whose expenses can be put in the clinic's own categories. */
-export type CategorySection = Exclude<ExpenseSection, "recurring">;
-
-/** How often a recurring expense is due (expenses::INTERVAL_UNITS). */
-export const INTERVAL_UNITS = ["day", "week", "month", "year"] as const;
-export type IntervalUnit = (typeof INTERVAL_UNITS)[number];
-/** Most units between two payments (MAX_INTERVAL_COUNT). */
-export const RECURRING_INTERVAL_MAX = 999;
+/** What the dashboard totals: running costs, and payments of suppliers' invoices (expense_summary.rs). */
+export type ExpenseSection = "running" | "invoices";
 
 export interface ExpenseCategory {
   id: string;
-  section: CategorySection;
   name: string;
-}
-
-export interface RecurringInput {
-  name: string;
-  /** The usual stored amount, suggested for each payment; 0 if it varies. */
-  amount: number;
-  intervalUnit: IntervalUnit;
-  intervalCount: number;
-  notes: string;
-}
-
-export interface Recurring extends RecurringInput {
-  id: string;
-  /** No longer paid: hidden from new payments, its history kept. */
-  archived: boolean;
-  /** Unix milliseconds; null if never paid. */
-  lastPaidAt: number | null;
-  paidTotal: number;
-  paymentCount: number;
 }
 
 export interface ExpenseInput {
-  section: ExpenseSection;
-  /** Only for purchases and services. */
   categoryId: string | null;
-  /** Required for recurring payments, and only for them. */
-  recurringId: string | null;
-  /** "" for a recurring payment: its recurring expense's name is used. */
   title: string;
   /** Stored amount (src/i18n/currency.ts), always positive. */
   amount: number;
@@ -80,9 +45,7 @@ export interface Expense extends ExpenseInput {
 
 /** Every field narrows the list. */
 export interface ExpenseFilter {
-  section?: ExpenseSection;
   categoryId?: string;
-  recurringId?: string;
   /** Paid at or after, unix milliseconds. */
   from?: number;
   /** Paid before, unix milliseconds. */
@@ -101,9 +64,9 @@ export interface ExpensePage {
   pageSize: number;
 }
 
-/** What was paid in one section, of expenses or of invoices. */
+/** What was paid in one section. */
 export interface SectionTotal {
-  section: ExpenseSection | InvoiceSection;
+  section: ExpenseSection;
   total: number;
   count: number;
 }
@@ -111,7 +74,7 @@ export interface SectionTotal {
 /** An expense, or a payment of a supplier's invoice. */
 export interface RecentPayment {
   id: string;
-  section: ExpenseSection | InvoiceSection;
+  section: ExpenseSection;
   /** The expense's title, or the supplier's name. */
   title: string;
   amount: number;
@@ -124,7 +87,7 @@ export interface RecentPayment {
 export interface ExpenseSummary {
   /** Everything paid in the period. */
   total: number;
-  /** Every section, even with nothing paid. */
+  /** Running costs, then invoices, even with nothing paid. */
   sections: SectionTotal[];
   /** What the clinic owes its suppliers now. */
   outstanding: number;
@@ -137,27 +100,14 @@ export function listExpenseCategories(): Promise<ExpenseCategory[]> {
   return invoke<ExpenseCategory[]>("list_expense_categories");
 }
 
-/** Makes a category in `section`, or renames one (`id`). */
-export function saveExpenseCategory(section: CategorySection, name: string, id?: string): Promise<ExpenseCategory> {
-  return invoke<ExpenseCategory>("save_expense_category", { id: id ?? null, section, name });
+/** Makes a category, or renames one (`id`). */
+export function saveExpenseCategory(name: string, id?: string): Promise<ExpenseCategory> {
+  return invoke<ExpenseCategory>("save_expense_category", { id: id ?? null, name });
 }
 
 /** Refused while an expense is in it. */
 export function deleteExpenseCategory(id: string): Promise<void> {
   return invoke("delete_expense_category", { id });
-}
-
-/** Those in use first, then by name. */
-export function listRecurringExpenses(): Promise<Recurring[]> {
-  return invoke<Recurring[]>("list_recurring_expenses");
-}
-
-export function saveRecurringExpense(recurring: RecurringInput, id?: string): Promise<Recurring> {
-  return invoke<Recurring>("save_recurring_expense", { id: id ?? null, recurring });
-}
-
-export function setRecurringExpenseArchived(id: string, archived: boolean): Promise<Recurring> {
-  return invoke<Recurring>("set_recurring_expense_archived", { id, archived });
 }
 
 export function listExpenses(filter: ExpenseFilter): Promise<ExpensePage> {

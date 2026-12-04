@@ -7,7 +7,6 @@ import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
 import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
 import { MAX_EMPLOYMENT_REASON } from "@/lib/employment";
-import { INTERVAL_UNITS, RECURRING_INTERVAL_MAX, type ExpenseSection } from "@/lib/expenses";
 import { ITEM_QUANTITY_MAX } from "@/lib/invoices";
 import { MEDICAL_CODE_PATTERN } from "@/lib/members";
 import { BLOOD_TYPES } from "@/lib/patients";
@@ -434,7 +433,7 @@ export type EndEmploymentValues = z.infer<typeof endEmploymentSchema>;
 export const endMyEmploymentSchema = z.object({ reason: employmentReason, accountPassword: required });
 export type EndMyEmploymentValues = z.infer<typeof endMyEmploymentSchema>;
 
-// --- Expenses (src/components/expense-dialog.tsx, recurring-expense-dialog.tsx, expense-categories-dialog.tsx) ---
+// --- Expenses (src/components/expense-dialog.tsx, expense-categories-dialog.tsx) ---
 
 // Rust checks everything again (src-tauri/src/expenses.rs); the inputs' maxLength keeps lengths in range.
 
@@ -447,37 +446,15 @@ const typedNumber = (languageCode: string, error: ParseKeys, valid: (value: numb
 
 const expenseName = z.string().trim().min(1, message("expenses.errors.nameRequired"));
 
-/** A payment of a recurring expense names the expense; any other expense is named itself. */
-export function expenseSchema(section: ExpenseSection) {
-  const recurring = section === "recurring";
-  return z.object({
-    ...moneyMovementFields,
-    /** An id, or NO_CHOICE (src/components/expense-parts.tsx). */
-    categoryId: z.string(),
-    recurringId: recurring ? z.string().min(1, message("expenses.errors.recurringRequired")) : z.string(),
-    title: recurring ? z.string().trim() : expenseName,
-    payee: z.string().trim(),
-  });
-}
-export type ExpenseFormValues = z.input<ReturnType<typeof expenseSchema>>;
-export type ExpenseValues = z.infer<ReturnType<typeof expenseSchema>>;
-
-export function recurringExpenseSchema(languageCode: string) {
-  return z.object({
-    name: expenseName,
-    /** null when it varies. */
-    amount: z.number().nullable(),
-    intervalUnit: z.enum(INTERVAL_UNITS),
-    intervalCount: typedNumber(
-      languageCode,
-      message("expenses.errors.invalidInterval"),
-      (v) => Number.isInteger(v) && v >= 1 && v <= RECURRING_INTERVAL_MAX,
-    ),
-    notes: z.string().trim(),
-  });
-}
-export type RecurringExpenseFormValues = z.input<ReturnType<typeof recurringExpenseSchema>>;
-export type RecurringExpenseValues = z.infer<ReturnType<typeof recurringExpenseSchema>>;
+export const expenseSchema = z.object({
+  ...moneyMovementFields,
+  /** An id, or NO_CHOICE (src/components/expense-parts.tsx). */
+  categoryId: z.string(),
+  title: expenseName,
+  payee: z.string().trim(),
+});
+export type ExpenseFormValues = z.input<typeof expenseSchema>;
+export type ExpenseValues = z.infer<typeof expenseSchema>;
 
 export const expenseCategorySchema = z.object({ name: expenseName });
 export type ExpenseCategoryValues = z.infer<typeof expenseCategorySchema>;

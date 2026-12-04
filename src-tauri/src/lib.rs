@@ -469,50 +469,17 @@ fn list_expense_categories(state: State<'_, AuthState>) -> Result<Vec<expenses::
     with_permission(&state, roles::EXPENSES_VIEW, |session| expenses::list_categories(&session.db))
 }
 
-/// Makes a category of purchases or services (no `id`), or renames one.
+/// Makes an expense category (no `id`), or renames one.
 #[tauri::command]
-fn save_expense_category(
-    state: State<'_, AuthState>,
-    id: Option<String>,
-    section: String,
-    name: String,
-) -> Result<expenses::Category, Message> {
+fn save_expense_category(state: State<'_, AuthState>, id: Option<String>, name: String) -> Result<expenses::Category, Message> {
     with_permission(&state, roles::EXPENSES_RECORD, |session| {
-        expenses::save_category(&session.db, id.as_deref(), &section, &name, clock::now_millis())
+        expenses::save_category(&session.db, id.as_deref(), &name, clock::now_millis())
     })
 }
 
 #[tauri::command]
 fn delete_expense_category(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
     with_permission(&state, roles::EXPENSES_RECORD, |session| expenses::delete_category(&session.db, &id))
-}
-
-#[tauri::command]
-fn list_recurring_expenses(state: State<'_, AuthState>) -> Result<Vec<expenses::Recurring>, Message> {
-    with_permission(&state, roles::EXPENSES_VIEW, |session| expenses::list_recurring(&session.db))
-}
-
-/// Defines a recurring expense (no `id`), or changes one.
-#[tauri::command]
-fn save_recurring_expense(
-    state: State<'_, AuthState>,
-    id: Option<String>,
-    recurring: expenses::RecurringInput,
-) -> Result<expenses::Recurring, Message> {
-    with_permission(&state, roles::EXPENSES_RECORD, |session| {
-        expenses::save_recurring(&session.db, id.as_deref(), &recurring, clock::now_millis())
-    })
-}
-
-#[tauri::command]
-fn set_recurring_expense_archived(
-    state: State<'_, AuthState>,
-    id: String,
-    archived: bool,
-) -> Result<expenses::Recurring, Message> {
-    with_permission(&state, roles::EXPENSES_RECORD, |session| {
-        expenses::set_recurring_archived(&session.db, &id, archived, clock::now_millis())
-    })
 }
 
 #[tauri::command]
@@ -2256,9 +2223,6 @@ pub fn run() {
             list_expense_categories,
             save_expense_category,
             delete_expense_category,
-            list_recurring_expenses,
-            save_recurring_expense,
-            set_recurring_expense_archived,
             list_expenses,
             save_expense,
             delete_expense,

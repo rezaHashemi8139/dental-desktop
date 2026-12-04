@@ -1323,8 +1323,8 @@ mod tests {
 
         apply_pull(&db, &pulled(false), 5000).unwrap();
         db.execute(
-            "INSERT INTO invoices (id, number, section, supplier_id, issued_at, recorded_by, created_at, updated_at)
-             VALUES (x'01', 1, 'supplies', ?1, 1, x'02', 1, 1)",
+            "INSERT INTO invoices (id, number, supplier_id, issued_at, recorded_by, created_at, updated_at)
+             VALUES (x'01', 1, ?1, 1, x'02', 1, 1)",
             [&id],
         )
         .unwrap();

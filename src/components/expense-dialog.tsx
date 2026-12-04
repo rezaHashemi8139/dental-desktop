@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { expenseSchema, type ExpenseFormValues, type ExpenseValues } from "@/auth/schemas";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
-import { saveExpense, type Expense, type ExpenseCategory, type ExpenseSection, type Recurring } from "@/lib/expenses";
+import { saveExpense, type Expense, type ExpenseCategory } from "@/lib/expenses";
 import { NO_CHOICE } from "@/components/expense-parts";
 import { FormField } from "@/components/form-field";
 import { moneyMovementDefaults, paidAtOf, PaymentFields } from "@/components/payment-fields";
@@ -19,21 +19,14 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 const NAME_MAX = 200;
 
 interface ExpenseFormProps {
-  section: ExpenseSection;
   expense?: Expense;
-  /** The section's categories; unused for recurring payments. */
   categories: ExpenseCategory[];
-  /** The recurring expenses a payment can be for; unused in other sections. */
-  recurring: Recurring[];
-  /** The recurring expense a new payment starts with. */
-  recurringId?: string;
   onSaved: () => void;
 }
 
 /**
- * Records an expense of `section`, or edits one (`expense`): a payment of a
- * recurring expense, or a purchase or service with its own title, category and
- * payee. Saved on this computer only.
+ * Records a running cost, or edits one (`expense`): its title, category and
+ * payee, and how it was paid. Saved on this computer only.
  */
 export function ExpenseDialog({
   open,
@@ -50,38 +43,26 @@ export function ExpenseDialog({
   );
 }
 
-function ExpenseForm({
-  section,
-  expense,
-  categories,
-  recurring,
-  recurringId,
-  onSaved,
-  onCancel,
-}: ExpenseFormProps & { onCancel: () => void }) {
+function ExpenseForm({ expense, categories, onSaved, onCancel }: ExpenseFormProps & { onCancel: () => void }) {
   const { t } = useTranslation();
   const [error, setError] = useState<RustMessage | null>(null);
   const [now] = useState(() => Date.now());
-  const initialRecurring = recurring.find((item) => item.id === (expense?.recurringId ?? recurringId));
   const form = useForm<ExpenseFormValues, unknown, ExpenseValues>({
-    resolver: zodResolver(expenseSchema(section)),
+    resolver: zodResolver(expenseSchema),
     defaultValues: {
       ...moneyMovementDefaults(expense?.paidAt ?? now),
-      amount: expense?.amount ?? (initialRecurring?.amount || null),
+      amount: expense?.amount ?? null,
       method: expense?.method ?? "cash",
       reference: expense?.reference ?? "",
       notes: expense?.notes ?? "",
       categoryId: expense?.categoryId ?? NO_CHOICE,
-      recurringId: initialRecurring?.id ?? "",
-      title: section === "recurring" ? "" : (expense?.title ?? ""),
+      title: expense?.title ?? "",
       payee: expense?.payee ?? "",
     },
   });
   const {
     control,
     register,
-    getValues,
-    setValue,
     handleSubmit,
     formState: { errors, isSubmitting },
   } = form;
@@ -91,9 +72,7 @@ function ExpenseForm({
     try {
       await saveExpense(
         {
-          section,
           categoryId: values.categoryId === NO_CHOICE ? null : values.categoryId,
-          recurringId: values.recurringId || null,
           title: values.title,
           amount: values.amount!,
           method: values.method,
@@ -110,10 +89,6 @@ function ExpenseForm({
     }
   }
 
-  // An archived recurring expense is offered only to the payment already made for it.
-  const recurringOptions = recurring
-    .filter((item) => !item.archived || item.id === expense?.recurringId)
-    .map((item) => ({ value: item.id, label: item.name }));
   const categoryOptions = [
     { value: NO_CHOICE, label: t("expenses.noCategory") },
     ...categories.map((category) => ({ value: category.id, label: category.name })),
@@ -123,70 +98,44 @@ function ExpenseForm({
     <FormProvider {...form}>
       <form className="flex flex-col gap-4" onSubmit={handleSubmit(submit)} noValidate>
         <DialogHeader>
-          <DialogTitle>{expense ? t("expenses.dialog.editTitle") : t(`expenses.dialog.addTitle.${section}`)}</DialogTitle>
+          <DialogTitle>{expense ? t("expenses.dialog.editTitle") : t("expenses.dialog.addTitle")}</DialogTitle>
           <DialogDescription>{t("payments.localOnly")}</DialogDescription>
         </DialogHeader>
 
-        {section === "recurring" ? (
+        <FormField
+          id="expense-title"
+          label={t("expenses.fields.title")}
+          error={fieldError(errors.title)}
+          maxLength={NAME_MAX}
+          autoFocus
+          {...register("title")}
+        />
+        <div className="grid gap-4 sm:grid-cols-2">
           <Controller
             control={control}
-            name="recurringId"
+            name="categoryId"
             render={({ field, fieldState }) => (
               <SelectField
-                id="expense-recurring"
-                label={t("expenses.fields.recurring")}
-                placeholder={t("expenses.placeholders.recurring")}
+                id="expense-category"
+                label={t("expenses.fields.category")}
+                placeholder={t("expenses.noCategory")}
                 error={fieldError(fieldState.error)}
-                options={recurringOptions}
+                options={categoryOptions}
                 value={field.value}
-                onValueChange={(value) => {
-                  field.onChange(value);
-                  // Its usual amount, unless one was typed already.
-                  const amount = recurring.find((item) => item.id === value)?.amount;
-                  if (amount && getValues("amount") === null) setValue("amount", amount);
-                }}
+                onValueChange={field.onChange}
                 triggerRef={field.ref}
               />
             )}
           />
-        ) : (
-          <>
-            <FormField
-              id="expense-title"
-              label={t(`expenses.fields.title.${section}`)}
-              error={fieldError(errors.title)}
-              maxLength={NAME_MAX}
-              autoFocus
-              {...register("title")}
-            />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Controller
-                control={control}
-                name="categoryId"
-                render={({ field, fieldState }) => (
-                  <SelectField
-                    id="expense-category"
-                    label={t("expenses.fields.category")}
-                    placeholder={t("expenses.noCategory")}
-                    error={fieldError(fieldState.error)}
-                    options={categoryOptions}
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    triggerRef={field.ref}
-                  />
-                )}
-              />
-              <FormField
-                id="expense-payee"
-                label={t("expenses.fields.payee")}
-                hint={t(`expenses.hints.payee.${section}`)}
-                error={fieldError(errors.payee)}
-                maxLength={NAME_MAX}
-                {...register("payee")}
-              />
-            </div>
-          </>
-        )}
+          <FormField
+            id="expense-payee"
+            label={t("expenses.fields.payee")}
+            hint={t("expenses.hints.payee")}
+            error={fieldError(errors.payee)}
+            maxLength={NAME_MAX}
+            {...register("payee")}
+          />
+        </div>
 
         <PaymentFields id="expense" amountLabel={t("expenses.fields.amount")} paidOnLabel={t("expenses.fields.paidOn")} />
 

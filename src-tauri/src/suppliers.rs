@@ -773,8 +773,8 @@ mod tests {
 
         // Deleted only without invoices, and then hidden from the list.
         db.execute(
-            "INSERT INTO invoices (id, number, section, supplier_id, issued_at, recorded_by, created_at, updated_at)
-             VALUES (x'01', 1, 'supplies', ?1, 1, x'02', 1, 1)",
+            "INSERT INTO invoices (id, number, supplier_id, issued_at, recorded_by, created_at, updated_at)
+             VALUES (x'01', 1, ?1, 1, x'02', 1, 1)",
             [parse_id(&saved.id).unwrap()],
         )
         .unwrap();
@@ -818,8 +818,8 @@ mod tests {
         let local_id = parse_id(&local.id).unwrap();
         let existing_id = [9u8; 16];
         db.execute(
-            "INSERT INTO invoices (id, number, section, supplier_id, issued_at, recorded_by, created_at, updated_at)
-             VALUES (x'01', 1, 'supplies', ?1, 1, x'02', 1, 1)",
+            "INSERT INTO invoices (id, number, supplier_id, issued_at, recorded_by, created_at, updated_at)
+             VALUES (x'01', 1, ?1, 1, x'02', 1, 1)",
             [local_id],
         )
         .unwrap();

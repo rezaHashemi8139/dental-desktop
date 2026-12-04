@@ -1,5 +1,5 @@
-//! Suppliers' invoices (suppliers.rs): medical materials bought, and work of outside
-//! collaborators such as labs. An invoice has items (name, unit, quantity, unit
+//! Suppliers' invoices (suppliers.rs): medical supplies bought, and work done
+//! outside the clinic, such as by labs. An invoice has items (name, unit, quantity, unit
 //! price) and is paid by any number of payments, never more than its total. Nothing derived is stored: an
 //! item's total is its quantity times its unit price, an invoice's total the sum of
 //! its items, what was paid the sum of its payments, and what remains the
@@ -24,11 +24,6 @@ use crate::patients::contains_pattern;
 use crate::payments::{check_reference, is_valid_amount, MAX_AMOUNT, METHODS};
 use crate::roles::{self, EXPENSES_MANAGE_ALL};
 use crate::{secure, suppliers};
-
-pub const SECTION_SUPPLIES: &str = "supplies";
-pub const SECTION_COLLABORATIONS: &str = "collaborations";
-/// What an invoice is for (INVOICE_SECTIONS in src/lib/invoices.ts).
-pub const SECTIONS: &[&str] = &[SECTION_SUPPLIES, SECTION_COLLABORATIONS];
 
 pub const STATUS_CANCELED: &str = "canceled";
 pub const STATUS_UNPAID: &str = "unpaid";
@@ -114,8 +109,6 @@ pub struct ItemInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvoiceInput {
-    /// One of SECTIONS.
-    pub section: String,
     /// suppliers.id (hex).
     pub supplier_id: String,
     /// Unix milliseconds.
@@ -144,7 +137,6 @@ pub struct Item {
 pub struct InvoiceSummary {
     pub id: String,
     pub number: i64,
-    pub section: String,
     pub supplier_id: String,
     pub supplier_name: String,
     pub issued_at: i64,
@@ -198,33 +190,32 @@ const PAID_SQL: &str = "coalesce((SELECT sum(amount) FROM invoice_payments WHERE
 
 fn summary_columns() -> String {
     format!(
-        "i.id, i.number, i.section, i.supplier_id, coalesce(s.name, ''), i.issued_at, i.notes, i.canceled_at,
+        "i.id, i.number, i.supplier_id, coalesce(s.name, ''), i.issued_at, i.notes, i.canceled_at,
          {TOTAL_SQL}, {PAID_SQL}, i.recorded_by, i.created_at, i.updated_at"
     )
 }
 const FROM: &str = "invoices i LEFT JOIN suppliers s ON s.id = i.supplier_id";
 
 fn summary_from_row(row: &Row) -> rusqlite::Result<InvoiceSummary> {
-    let canceled_at: Option<i64> = row.get(7)?;
-    let total = round_money(row.get(8)?);
-    let paid = round_money(row.get(9)?);
+    let canceled_at: Option<i64> = row.get(6)?;
+    let total = round_money(row.get(7)?);
+    let paid = round_money(row.get(8)?);
     let (remaining, status) = balance(total, paid, canceled_at.is_some());
     Ok(InvoiceSummary {
         id: hex::encode(row.get::<_, Vec<u8>>(0)?),
         number: row.get(1)?,
-        section: row.get(2)?,
-        supplier_id: hex::encode(row.get::<_, Vec<u8>>(3)?),
-        supplier_name: row.get(4)?,
-        issued_at: row.get(5)?,
-        notes: row.get(6)?,
+        supplier_id: hex::encode(row.get::<_, Vec<u8>>(2)?),
+        supplier_name: row.get(3)?,
+        issued_at: row.get(4)?,
+        notes: row.get(5)?,
         canceled_at,
         total,
         paid,
         remaining,
         status: status.to_owned(),
-        recorded_by: hex::encode(row.get::<_, Vec<u8>>(10)?),
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
+        recorded_by: hex::encode(row.get::<_, Vec<u8>>(9)?),
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
     })
 }
 
@@ -328,12 +319,7 @@ fn check_items(items: &[ItemInput]) -> Result<Vec<ItemInput>, Message> {
 
 /// Records an invoice (no `id`), with the next number, or changes one that is not
 /// canceled: its items are replaced by `input`'s, refused if they total less than was paid.
-/// It stays in its section.
 pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &InvoiceInput, now: i64) -> Result<InvoiceSummary, Message> {
-    let section = input.section.as_str();
-    if !SECTIONS.contains(&section) {
-        return Err(err("invoices.errors.invalidSection"));
-    }
     let supplier = parse_id(&input.supplier_id, "suppliers.errors.notFound")?;
     if !suppliers::listed(db, &supplier)? {
         return Err(err("suppliers.errors.notFound"));
@@ -352,9 +338,9 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
                 tx.query_row("SELECT coalesce(max(number), 0) + 1 FROM invoices", [], |row| row.get(0)).map_err(internal)?;
             let recorded_by = parse_id(&session.user_id, "errors.unknown")?;
             tx.execute(
-                "INSERT INTO invoices (id, number, section, supplier_id, issued_at, notes, recorded_by, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                params![target, number, section, supplier, input.issued_at, notes, recorded_by, now],
+                "INSERT INTO invoices (id, number, supplier_id, issued_at, notes, recorded_by, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![target, number, supplier, input.issued_at, notes, recorded_by, now],
             )
             .map_err(internal)?;
             (target, ACTION_CREATE)
@@ -363,9 +349,6 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
             let target = parse_id(hex_id, "invoices.errors.notFound")?;
             let existing = find(&tx, &target)?.ok_or_else(|| err("invoices.errors.notFound"))?;
             check_change(session, &existing.recorded_by)?;
-            if existing.section != section {
-                return Err(err("invoices.errors.notFound"));
-            }
             if existing.canceled_at.is_some() {
                 return Err(err("invoices.errors.canceled"));
             }
@@ -436,8 +419,6 @@ pub fn delete(db: &Connection, session: &SessionInfo, id: &str, now: i64) -> Res
 #[serde(rename_all = "camelCase")]
 pub struct InvoiceFilter {
     #[serde(default)]
-    pub section: Option<String>,
-    #[serde(default)]
     pub supplier_id: Option<String>,
     /// Only those not canceled with something still owed.
     #[serde(default)]
@@ -460,34 +441,33 @@ pub struct InvoicePage {
 }
 
 pub fn list(db: &Connection, filter: &InvoiceFilter) -> Result<InvoicePage, Message> {
-    let section = filter.section.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let supplier = match filter.supplier_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
         Some(id) => Some(parse_id(id, "suppliers.errors.notFound")?),
     };
     let query = filter.query.trim();
     let where_clause = format!(
-        "WHERE (?1 IS NULL OR i.section = ?1) AND (?2 IS NULL OR i.supplier_id = ?2)
-           AND (NOT ?3 OR (i.canceled_at IS NULL AND round({TOTAL_SQL} - {PAID_SQL}, 2) > 0))
-           AND (?4 = '%%' OR s.name LIKE ?4 ESCAPE '\\' OR i.notes LIKE ?4 ESCAPE '\\' OR CAST(i.number AS TEXT) = ?5)"
+        "WHERE (?1 IS NULL OR i.supplier_id = ?1)
+           AND (NOT ?2 OR (i.canceled_at IS NULL AND round({TOTAL_SQL} - {PAID_SQL}, 2) > 0))
+           AND (?3 = '%%' OR s.name LIKE ?3 ESCAPE '\\' OR i.notes LIKE ?3 ESCAPE '\\' OR CAST(i.number AS TEXT) = ?4)"
     );
     let pattern = contains_pattern(query);
     let total: i64 = db
         .query_row(
             &format!("SELECT count(*) FROM {FROM} {where_clause}"),
-            params![section, supplier, filter.open_only, pattern, query],
+            params![supplier, filter.open_only, pattern, query],
             |row| row.get(0),
         )
         .map_err(internal)?;
     let offset = (i64::from(filter.page.max(1)) - 1) * PAGE_SIZE;
     let mut statement = db
         .prepare(&format!(
-            "SELECT {} FROM {FROM} {where_clause} ORDER BY i.issued_at DESC, i.number DESC LIMIT ?6 OFFSET ?7",
+            "SELECT {} FROM {FROM} {where_clause} ORDER BY i.issued_at DESC, i.number DESC LIMIT ?5 OFFSET ?6",
             summary_columns()
         ))
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![section, supplier, filter.open_only, pattern, query, PAGE_SIZE, offset], summary_from_row)
+        .query_map(params![supplier, filter.open_only, pattern, query, PAGE_SIZE, offset], summary_from_row)
         .map_err(internal)?;
     let invoices = rows.collect::<rusqlite::Result<_>>().map_err(internal)?;
     Ok(InvoicePage { invoices, total, page_size: PAGE_SIZE })
@@ -789,7 +769,7 @@ mod tests {
     }
 
     fn invoice(supplier_id: &str, items: Vec<ItemInput>) -> InvoiceInput {
-        InvoiceInput { section: SECTION_SUPPLIES.into(), supplier_id: supplier_id.into(), issued_at: 100, notes: String::new(), items }
+        InvoiceInput { supplier_id: supplier_id.into(), issued_at: 100, notes: String::new(), items }
     }
 
     fn payment(invoice_id: &str, amount: f64) -> PaymentInput {
@@ -911,9 +891,6 @@ mod tests {
         assert_eq!(key(&invoice(&lab, vec![item("X", 1.0, -1.0)])), "invoices.errors.invalidUnitPrice");
         assert_eq!(key(&invoice(&lab, vec![item("X", 1e9, MAX_AMOUNT)])), "invoices.errors.invalidUnitPrice");
         assert_eq!(key(&invoice(&hex::encode([9u8; 16]), vec![item("X", 1.0, 1.0)])), "suppliers.errors.notFound");
-        let mut other = invoice(&lab, vec![item("X", 1.0, 1.0)]);
-        other.section = "rent".into();
-        assert_eq!(key(&other), "invoices.errors.invalidSection");
 
 
         // Only the recorder, or a role managing all, changes an invoice or payment.

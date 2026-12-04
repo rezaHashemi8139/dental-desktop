@@ -22,11 +22,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 
 /** The page of each section's expenses or invoices. */
 const SECTION_PAGES: Record<SectionTotal["section"], LinkProps["to"]> = {
-  recurring: "/expenses/recurring",
-  purchase: "/expenses/purchases",
-  service: "/expenses/services",
-  supplies: "/expenses/supplies",
-  collaborations: "/expenses/collaborations",
+  running: "/expenses/running",
+  invoices: "/expenses/invoices",
 };
 
 /**

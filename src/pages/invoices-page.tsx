@@ -7,7 +7,7 @@ import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
-import { listInvoices, type InvoicePage, type InvoiceSection } from "@/lib/invoices";
+import { listInvoices, type InvoicePage } from "@/lib/invoices";
 import { cn } from "@/lib/utils";
 import {
   EXPENSE_PAGE_CLASS,
@@ -28,11 +28,11 @@ import { Switch } from "@/components/ui/switch";
 const SEARCH_DELAY_MS = 250;
 
 /**
- * /expenses/supplies and /expenses/collaborations: suppliers' invoices of medical
- * supplies, or of outside collaborators' work, newest first, with what is paid
- * and still owed on each. A row opens the invoice. Stored on this computer only.
+ * /expenses/invoices: suppliers' invoices of medical supplies and of work done
+ * outside the clinic, such as by labs, newest first, with what is paid and still
+ * owed on each. A row opens the invoice. Stored on this computer only.
  */
-export function InvoicesPage({ section }: { section: InvoiceSection }) {
+export function InvoicesPage() {
   const { t } = useTranslation();
   const session = useSession();
   const navigate = useNavigate();
@@ -51,7 +51,7 @@ export function InvoicesPage({ section }: { section: InvoiceSection }) {
     const timer = setTimeout(
       () => {
         searched.current = query;
-        listInvoices({ section, query, openOnly, page }).then(
+        listInvoices({ query, openOnly, page }).then(
           (result) => {
             if (!current) return;
             const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
@@ -71,18 +71,18 @@ export function InvoicesPage({ section }: { section: InvoiceSection }) {
       current = false;
       clearTimeout(timer);
     };
-  }, [section, query, openOnly, page]);
+  }, [query, openOnly, page]);
 
   return (
     <div className={EXPENSE_PAGE_CLASS}>
       <ExpensePageHeader
-        title={t(`invoices.sections.${section}.title`)}
-        description={t(`invoices.sections.${section}.description`)}
+        title={t("invoices.title")}
+        description={t("invoices.description")}
         actions={
           canAdd && (
             <Button onClick={() => setAdding(true)}>
               <PlusIcon data-icon="inline-start" />
-              {t(`invoices.add.${section}`)}
+              {t("invoices.add")}
             </Button>
           )
         }
@@ -154,7 +154,6 @@ export function InvoicesPage({ section }: { section: InvoiceSection }) {
       <InvoiceDialog
         open={adding}
         onOpenChange={setAdding}
-        section={section}
         onSaved={(invoice) => navigate({ to: "/expenses/invoices/$invoiceId", params: { invoiceId: invoice.id } })}
       />
     </div>

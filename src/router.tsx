@@ -16,7 +16,6 @@ import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
 import { DatabasePage } from "@/pages/database-page";
 import { EmployeesPage } from "@/pages/employees-page";
-import { ExpenseSectionPage } from "@/pages/expense-section-page";
 import { ExpensesPage } from "@/pages/expenses-page";
 import { HomePage } from "@/pages/home-page";
 import { InvoicePage } from "@/pages/invoice-page";
@@ -25,8 +24,8 @@ import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
 import { PatientTreatmentsPage } from "@/pages/patient-treatments-page";
 import { PatientsPage } from "@/pages/patients-page";
-import { RecurringExpensesPage } from "@/pages/recurring-expenses-page";
 import { RolesPage } from "@/pages/roles-page";
+import { RunningCostsPage } from "@/pages/running-costs-page";
 import { SubscriptionPage } from "@/pages/subscription-page";
 import { SuppliersPage } from "@/pages/suppliers-page";
 import { WorkHoursPage, WorkHoursSection } from "@/pages/work-hours-page";
@@ -48,9 +47,8 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  *              │ both work-hours pages only while they are turned on in Settings
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
  * /expenses    │ the clinic's expenses (this computer only): what was paid in a month, and what is owed
- * /expenses/recurring │ expenses paid again and again (rent, salaries, bills) and their payments
- * /expenses/purchases │ general purchases; /expenses/services: services and repairs
- * /expenses/supplies │ suppliers' invoices of medical supplies; /expenses/collaborations: of outside collaborators
+ * /expenses/running │ running costs: rent, bills, general purchases, repairs and services
+ * /expenses/invoices │ suppliers' invoices: medical supplies and work done outside, such as by labs
  * /expenses/invoices/$invoiceId │ one invoice: items, payments, history
  * /suppliers   │ suppliers and collaborators, shared with other clinics (never anything financial)
  * /database    │ backups and clearing the clinic database
@@ -208,34 +206,16 @@ const expensesRoute = createRoute({
   component: ExpensesPage,
 });
 
-const recurringExpensesRoute = createRoute({
+const runningCostsRoute = createRoute({
   getParentRoute: () => expensesSectionRoute,
-  path: "expenses/recurring",
-  component: RecurringExpensesPage,
+  path: "expenses/running",
+  component: RunningCostsPage,
 });
 
-const purchasesRoute = createRoute({
+const invoicesRoute = createRoute({
   getParentRoute: () => expensesSectionRoute,
-  path: "expenses/purchases",
-  component: () => <ExpenseSectionPage key="purchase" section="purchase" />,
-});
-
-const servicesRoute = createRoute({
-  getParentRoute: () => expensesSectionRoute,
-  path: "expenses/services",
-  component: () => <ExpenseSectionPage key="service" section="service" />,
-});
-
-const suppliesRoute = createRoute({
-  getParentRoute: () => expensesSectionRoute,
-  path: "expenses/supplies",
-  component: () => <InvoicesPage key="supplies" section="supplies" />,
-});
-
-const collaborationsRoute = createRoute({
-  getParentRoute: () => expensesSectionRoute,
-  path: "expenses/collaborations",
-  component: () => <InvoicesPage key="collaborations" section="collaborations" />,
+  path: "expenses/invoices",
+  component: InvoicesPage,
 });
 
 const invoiceRoute = createRoute({
@@ -290,11 +270,8 @@ const routeTree = rootRoute.addChildren([
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
     expensesSectionRoute.addChildren([
       expensesRoute,
-      recurringExpensesRoute,
-      purchasesRoute,
-      servicesRoute,
-      suppliesRoute,
-      collaborationsRoute,
+      runningCostsRoute,
+      invoicesRoute,
       invoiceRoute,
     ]),
     suppliersRoute,

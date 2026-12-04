@@ -2,18 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import type { PaymentMethod } from "@/lib/payments";
 
 /**
- * Suppliers' invoices (src-tauri/src/invoices.rs): medical supplies bought and the
- * work of outside collaborators, each with items and any number of payments.
+ * Suppliers' invoices (src-tauri/src/invoices.rs): medical supplies bought and
+ * work done outside the clinic, such as by labs, each with items and any number of payments.
  * Totals are always computed by Rust from the items and payments; nothing here is
  * trusted. Financial data: stored on this computer only, never sent to the server.
  * Every change is kept in the invoice's log.
  *
  * Each call throws a RustMessage (src/i18n/message.ts) on failure.
  */
-
-/** invoices::SECTIONS in Rust. */
-export const INVOICE_SECTIONS = ["supplies", "collaborations"] as const;
-export type InvoiceSection = (typeof INVOICE_SECTIONS)[number];
 
 export type InvoiceStatus = "canceled" | "unpaid" | "partial" | "paid" | "overpaid";
 
@@ -40,7 +36,6 @@ export interface Item extends ItemInput {
 }
 
 export interface InvoiceInput {
-  section: InvoiceSection;
   supplierId: string;
   /** Unix milliseconds. */
   issuedAt: number;
@@ -51,7 +46,6 @@ export interface InvoiceInput {
 export interface Invoice {
   id: string;
   number: number;
-  section: InvoiceSection;
   supplierId: string;
   supplierName: string;
   issuedAt: number;
@@ -105,7 +99,6 @@ export interface InvoiceDetails {
 
 /** Every field narrows the list. */
 export interface InvoiceFilter {
-  section?: InvoiceSection;
   supplierId?: string;
   /** Only those not canceled with something still owed. */
   openOnly?: boolean;

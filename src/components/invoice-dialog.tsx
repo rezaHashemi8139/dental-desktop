@@ -17,7 +17,6 @@ import {
   itemTotal,
   saveInvoice,
   type Invoice,
-  type InvoiceSection,
   type Item,
 } from "@/lib/invoices";
 import { listSuppliers, type Supplier } from "@/lib/suppliers";
@@ -42,15 +41,14 @@ const NO_UNIT = " none";
 const NEW_UNIT = " new";
 
 interface InvoiceFormProps {
-  section: InvoiceSection;
   /** The invoice being edited, with its items. */
   invoice?: { invoice: Invoice; items: Item[] };
   onSaved: (invoice: Invoice) => void;
 }
 
 /**
- * Records a supplier's invoice of `section` (medical supplies, or an outside
- * collaborator's work), or edits one: its items, each with a quantity and unit
+ * Records a supplier's invoice (medical supplies, or work done outside the
+ * clinic such as by a lab), or edits one: its items, each with a quantity and unit
  * price. Totals are shown while typing; Rust computes the saved ones.
  */
 export function InvoiceDialog({
@@ -67,7 +65,7 @@ export function InvoiceDialog({
   );
 }
 
-function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps & { onCancel: () => void }) {
+function InvoiceForm({ invoice, onSaved, onCancel }: InvoiceFormProps & { onCancel: () => void }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
   const [error, setError] = useState<RustMessage | null>(null);
@@ -118,7 +116,6 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
       const issuedAt = atLocalTime(values.issuedOn!, ISSUED_TIME);
       const saved = await saveInvoice(
         {
-          section,
           supplierId: values.supplierId,
           // An unchanged day keeps the time it was saved with.
           issuedAt: invoice && localIsoDate(invoice.invoice.issuedAt) === values.issuedOn ? invoice.invoice.issuedAt : issuedAt,
@@ -145,7 +142,7 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
         <DialogTitle>
           {invoice
             ? t("invoices.dialog.editTitle", { number: invoice.invoice.number.toLocaleString(language.code) })
-            : t(`invoices.dialog.addTitle.${section}`)}
+            : t("invoices.dialog.addTitle")}
         </DialogTitle>
         <DialogDescription>{t("payments.localOnly")}</DialogDescription>
       </DialogHeader>
@@ -157,7 +154,7 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
           render={({ field, fieldState }) => (
             <SelectField
               id="invoice-supplier"
-              label={t(`invoices.fields.supplier.${section}`)}
+              label={t("invoices.fields.supplier")}
               placeholder={
                 !suppliers
                   ? t("setup.placeholders.loading")

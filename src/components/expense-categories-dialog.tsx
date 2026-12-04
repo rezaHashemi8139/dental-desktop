@@ -6,12 +6,7 @@ import { useTranslation } from "react-i18next";
 import { expenseCategorySchema, type ExpenseCategoryValues } from "@/auth/schemas";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
-import {
-  deleteExpenseCategory,
-  saveExpenseCategory,
-  type CategorySection,
-  type ExpenseCategory,
-} from "@/lib/expenses";
+import { deleteExpenseCategory, saveExpenseCategory, type ExpenseCategory } from "@/lib/expenses";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -21,18 +16,16 @@ import { Input } from "@/components/ui/input";
 const NAME_MAX = 200;
 
 /**
- * The clinic's own categories of purchases or of services: adds, renames and
+ * The clinic's own expense categories: adds, renames and
  * deletes them. A category still used by an expense cannot be deleted.
  */
 export function ExpenseCategoriesDialog({
-  section,
   categories,
   open,
   onOpenChange,
   onChanged,
 }: {
-  section: CategorySection;
-  /** The section's categories, by name. */
+  /** By name. */
   categories: ExpenseCategory[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -59,7 +52,7 @@ export function ExpenseCategoriesDialog({
   async function submit(values: ExpenseCategoryValues) {
     setError(null);
     try {
-      await saveExpenseCategory(section, values.name, renaming?.id);
+      await saveExpenseCategory(values.name, renaming?.id);
       startRenaming(null);
       onChanged();
     } catch (e) {
@@ -91,7 +84,7 @@ export function ExpenseCategoriesDialog({
     >
       <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t(`expenses.categories.title.${section}`)}</DialogTitle>
+          <DialogTitle>{t("expenses.categories.title")}</DialogTitle>
           <DialogDescription>{t("expenses.categories.description")}</DialogDescription>
         </DialogHeader>
 

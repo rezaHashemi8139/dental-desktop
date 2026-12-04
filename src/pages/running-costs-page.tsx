@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
-import { deleteExpense, listExpenseCategories, type CategorySection, type Expense } from "@/lib/expenses";
+import { deleteExpense, listExpenseCategories, type Expense } from "@/lib/expenses";
 import { listLocalUsers } from "@/lib/patients";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { ExpenseCategoriesDialog } from "@/components/expense-categories-dialog";
@@ -23,10 +23,10 @@ import { Button } from "@/components/ui/button";
 type Open = { kind: "expense"; expense?: Expense } | { kind: "categories" };
 
 /**
- * /expenses/purchases and /expenses/services: general purchases, or services and
- * repairs, each in the clinic's own categories. Stored on this computer only.
+ * /expenses/running: the clinic's running costs, such as rent, bills, general
+ * purchases, repairs and services, in its own categories. Stored on this computer only.
  */
-export function ExpenseSectionPage({ section }: { section: CategorySection }) {
+export function RunningCostsPage() {
   const { t } = useTranslation();
   const session = useSession();
   const formatDate = useFormatDate();
@@ -37,8 +37,8 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
   const { data, error, reload } = usePatientData(
     useCallback(async () => {
       const [users, categories] = await Promise.all([listLocalUsers(), listExpenseCategories()]);
-      return { users, categories: categories.filter((category) => category.section === section) };
-    }, [section]),
+      return { users, categories };
+    }, []),
   );
 
   if (!session) return null;
@@ -67,8 +67,8 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
   return (
     <div className={EXPENSE_PAGE_CLASS}>
       <ExpensePageHeader
-        title={t(`expenses.sections.${section}.title`)}
-        description={t(`expenses.sections.${section}.description`)}
+        title={t("expenses.running.title")}
+        description={t("expenses.running.description")}
         actions={
           can(session, "expenses.record") && (
             <>
@@ -78,7 +78,7 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
               </Button>
               <Button onClick={() => setOpen({ kind: "expense" })}>
                 <PlusIcon data-icon="inline-start" />
-                {t(`expenses.add.${section}`)}
+                {t("expenses.add")}
               </Button>
             </>
           )
@@ -87,7 +87,6 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
       {error && <ExpensePageStatus error={error} />}
 
       <ExpenseList
-        section={section}
         version={version}
         userName={userNameIn(users)}
         canChange={(expense) => canChangeExpense(session, expense.recordedBy)}
@@ -98,14 +97,11 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
       <ExpenseDialog
         open={open?.kind === "expense"}
         onOpenChange={(next) => !next && close()}
-        section={section}
         expense={open?.kind === "expense" ? open.expense : undefined}
         categories={categories}
-        recurring={[]}
         onSaved={changed}
       />
       <ExpenseCategoriesDialog
-        section={section}
         categories={categories}
         open={open?.kind === "categories"}
         onOpenChange={(next) => !next && close()}

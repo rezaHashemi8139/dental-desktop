@@ -496,6 +496,24 @@ const MIGRATIONS: &[Migration] = &[
     CREATE INDEX invoice_log_invoice ON invoice_log (invoice_id, recorded_at);"),
     // 28: the clinic's own notes on a supplier. Local only: never sent (suppliers.rs).
     Migration::Sql("ALTER TABLE suppliers ADD COLUMN notes TEXT NOT NULL DEFAULT '';"),
+    // 29: expenses are no longer split into sections: recurring payments, purchases and services all
+    // become running costs, keeping their titles; categories of the same name merge. Invoices are no
+    // longer split either.
+    Migration::Sql("UPDATE expenses SET category_id = (
+        SELECT keep.id FROM expense_categories c JOIN expense_categories keep ON keep.name = c.name
+        WHERE c.id = expenses.category_id ORDER BY keep.rowid LIMIT 1)
+    WHERE category_id IS NOT NULL;
+    DELETE FROM expense_categories WHERE rowid NOT IN (SELECT min(rowid) FROM expense_categories GROUP BY name);
+    ALTER TABLE expense_categories DROP COLUMN section;
+    DROP INDEX expenses_section;
+    DROP INDEX expenses_recurring;
+    ALTER TABLE expenses DROP COLUMN section;
+    ALTER TABLE expenses DROP COLUMN recurring_id;
+    CREATE INDEX expenses_paid ON expenses (paid_at);
+    DROP TABLE recurring_expenses;
+    DROP INDEX invoices_issued;
+    ALTER TABLE invoices DROP COLUMN section;
+    CREATE INDEX invoices_issued ON invoices (issued_at);"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -600,7 +618,6 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "treatment_fees",
     "pending_members",
     "expense_categories",
-    "recurring_expenses",
     "expenses",
     "cities",
     "invoices",
@@ -1000,6 +1017,47 @@ mod tests {
 
         // Running it again (e.g. a table already made by another early build) changes nothing.
         work_day_notes(&conn).unwrap();
+    }
+
+    /// Migration 29 turns every expense into a running cost, keeping its title and
+    /// merging categories of the same name.
+    #[test]
+    fn expense_sections_migration_keeps_expenses() {
+        let dir = std::env::temp_dir().join(format!("dental-localdb-expense-sections-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join(DATABASE_FILE)).unwrap();
+        apply_key(&conn, &[13u8; 32]).unwrap();
+        conn.pragma_update(None, "user_version", 0).unwrap();
+        for migration in &MIGRATIONS[..28] {
+            match migration {
+                Migration::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Migration::Code(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.execute_batch(
+            "INSERT INTO expense_categories VALUES (x'01', 'purchase', 'Office', 1, 1), (x'02', 'service', 'Office', 1, 1);
+             INSERT INTO recurring_expenses (id, name, amount, interval_unit, interval_count, created_at, updated_at)
+                VALUES (x'09', 'Rent', 0, 'month', 1, 1, 1);
+             INSERT INTO expenses (id, section, category_id, recurring_id, title, amount, method, paid_at, recorded_by, created_at, updated_at)
+                VALUES (x'11', 'recurring', NULL, x'09', 'Rent', 5, 'cash', 1, x'aa', 1, 1),
+                       (x'12', 'service', x'02', NULL, 'Repair', 3, 'cash', 1, x'aa', 1, 1);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 28).unwrap();
+
+        migrate(&conn).unwrap();
+        assert!(!table_names(&conn, "main").unwrap().contains(&"recurring_expenses".to_string()));
+        let expenses: Vec<(String, Option<Vec<u8>>)> = conn
+            .prepare("SELECT title, category_id FROM expenses ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(expenses, [("Rent".to_string(), None), ("Repair".to_string(), Some(vec![1u8]))]);
+        let categories: i64 = conn.query_row("SELECT count(*) FROM expense_categories", [], |row| row.get(0)).unwrap();
+        assert_eq!(categories, 1, "same-named categories merge");
     }
 
     #[test]

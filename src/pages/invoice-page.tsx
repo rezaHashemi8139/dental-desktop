@@ -37,9 +37,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 
 const invoiceRoute = getRouteApi("/app/expenses-section/expenses/invoices/$invoiceId");
 
-/** The page of each section's invoices. */
-const SECTION_PAGES = { supplies: "/expenses/supplies", collaborations: "/expenses/collaborations" } as const;
-
 /** What is open over the page. */
 type Open = { kind: "edit" } | { kind: "payment"; payment?: InvoicePayment };
 
@@ -73,7 +70,6 @@ export function InvoicePage() {
   const canceled = invoice.status === "canceled";
   const canChange = (recordedBy: string) => canChangeExpense(session, recordedBy);
   const changeInvoice = !canceled && canChange(invoice.recordedBy);
-  const sectionPage = SECTION_PAGES[invoice.section];
   const close = () => setOpen(null);
   const changed = () => {
     close();
@@ -84,9 +80,9 @@ export function InvoicePage() {
   return (
     <div className={EXPENSE_PAGE_CLASS}>
       <Button asChild variant="ghost" size="sm" className="self-start">
-        <Link to={sectionPage}>
+        <Link to="/expenses/invoices">
           <ArrowRightIcon data-icon="inline-start" className="ltr:rotate-180" />
-          {t(`invoices.sections.${invoice.section}.title`)}
+          {t("invoices.title")}
         </Link>
       </Button>
 
@@ -140,7 +136,7 @@ export function InvoicePage() {
                         confirm: t("payments.deleteDialog.confirm"),
                         action: async () => {
                           await deleteInvoice(invoice.id);
-                          await navigate({ to: sectionPage });
+                          await navigate({ to: "/expenses/invoices" });
                         },
                       })
                     }
@@ -185,7 +181,6 @@ export function InvoicePage() {
       <InvoiceDialog
         open={open?.kind === "edit"}
         onOpenChange={(next) => !next && close()}
-        section={invoice.section}
         invoice={details}
         onSaved={changed}
       />
