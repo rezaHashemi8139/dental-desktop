@@ -499,6 +499,7 @@ export const supplierSchema = z.object({
   /** An id, or NO_CHOICE. */
   cityId: z.string(),
   address: z.string().trim(),
+  notes: z.string().trim(),
 });
 export type SupplierFormValues = z.input<typeof supplierSchema>;
 export type SupplierValues = z.infer<typeof supplierSchema>;

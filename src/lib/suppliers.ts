@@ -22,6 +22,8 @@ export const SUPPLIER_SEARCH_MIN = 3;
 /** Longest name and address (the server's limits). */
 export const SUPPLIER_NAME_MAX = 200;
 export const SUPPLIER_ADDRESS_MAX = 500;
+/** suppliers::MAX_NOTES_CHARS in Rust. */
+export const SUPPLIER_NOTES_MAX = 1000;
 
 export interface SupplierInput {
   kind: SupplierKind;
@@ -44,6 +46,8 @@ interface SupplierDetails extends SupplierInput {
 }
 
 export interface Supplier extends SupplierDetails {
+  /** The clinic's own notes: kept on this computer, never shared. */
+  notes: string;
   syncState: SyncState;
   /** Why the server refused it. */
   rejection: RustMessage | null;
@@ -81,7 +85,7 @@ export function supplierPage(query: string, page: number): Promise<SupplierPage>
 }
 
 /** Adds a supplier typed here, or changes one (`id`); the next sync sends it. */
-export function saveSupplier(supplier: SupplierInput, id?: string): Promise<Supplier> {
+export function saveSupplier(supplier: SupplierInput & Pick<Supplier, "notes">, id?: string): Promise<Supplier> {
   return invoke<Supplier>("save_supplier", { id: id ?? null, supplier });
 }
 

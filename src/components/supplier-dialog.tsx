@@ -12,6 +12,7 @@ import {
   SUPPLIER_ADDRESS_MAX,
   SUPPLIER_KINDS,
   SUPPLIER_NAME_MAX,
+  SUPPLIER_NOTES_MAX,
   supplierCities,
   type Supplier,
 } from "@/lib/suppliers";
@@ -37,7 +38,7 @@ const FIELD_ERRORS: Record<string, "mobile" | "landline"> = {
  * Adds a supplier or outside collaborator typed here, or edits one (`supplier`).
  * While a new one's name or phone is typed, the same supplier added by another
  * clinic is offered to pick instead. Only these details are shared with other
- * clinics that use the same supplier, never anything financial. The server
+ * clinics that use the same supplier, never the notes or anything financial. The server
  * refuses a supplier it already has under the same mobile, landline or name in
  * the same city.
  */
@@ -93,6 +94,7 @@ function SupplierForm({
       provinceId: NO_CHOICE,
       cityId: supplier?.cityId ? String(supplier.cityId) : NO_CHOICE,
       address: supplier?.address ?? "",
+      notes: supplier?.notes ?? "",
     },
   });
 
@@ -107,6 +109,7 @@ function SupplierForm({
           landline: values.landline,
           address: values.address,
           cityId: values.cityId === NO_CHOICE ? 0 : Number(values.cityId),
+          notes: values.notes,
         },
         supplier?.id,
       );
@@ -190,6 +193,15 @@ function SupplierForm({
         maxLength={SUPPLIER_ADDRESS_MAX}
         rows={2}
         {...register("address")}
+      />
+
+      <TextareaField
+        id="supplier-notes"
+        label={t("payments.fields.notes")}
+        error={fieldError(errors.notes)}
+        maxLength={SUPPLIER_NOTES_MAX}
+        rows={2}
+        {...register("notes")}
       />
 
       {error && (

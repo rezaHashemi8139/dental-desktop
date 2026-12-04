@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircleIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
+import { LoaderCircleIcon, PencilIcon, PlusIcon, SearchIcon, StickyNoteIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { useFormatMoney } from "@/i18n/currency";
@@ -231,6 +231,12 @@ function SupplierRow({
           </div>
         )}
       </div>
+      {supplier.notes && (
+        <p className="flex items-start gap-1 text-xs whitespace-pre-line text-muted-foreground">
+          <StickyNoteIcon className="mt-0.5 size-3.5 shrink-0" />
+          {supplier.notes}
+        </p>
+      )}
       {rejected && supplier.rejection && (
         <Alert variant="destructive">
           <TriangleAlertIcon />

@@ -753,6 +753,7 @@ mod tests {
             landline: String::new(),
             address: String::new(),
             city_id: 0,
+            notes: String::new(),
         };
         suppliers::save(db, None, &input, 1).unwrap().id
     }

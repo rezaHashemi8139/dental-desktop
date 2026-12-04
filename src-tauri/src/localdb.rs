@@ -494,6 +494,8 @@ const MIGRATIONS: &[Migration] = &[
         recorded_at INTEGER NOT NULL      -- unix milliseconds
     );
     CREATE INDEX invoice_log_invoice ON invoice_log (invoice_id, recorded_at);"),
+    // 28: the clinic's own notes on a supplier. Local only: never sent (suppliers.rs).
+    Migration::Sql("ALTER TABLE suppliers ADD COLUMN notes TEXT NOT NULL DEFAULT '';"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but

@@ -163,7 +163,7 @@ mod tests {
         expenses::save(&db, &session, None, &expense(100.0, 10), 1).unwrap();
         expenses::save(&db, &session, None, &expense(50.0, 5_000), 1).unwrap();
 
-        let lab = SupplierInput { kind: suppliers::KIND_WORKSHOP.into(), name: "Lab".into(), mobile: String::new(), landline: String::new(), address: String::new(), city_id: 0 };
+        let lab = SupplierInput { kind: suppliers::KIND_WORKSHOP.into(), name: "Lab".into(), mobile: String::new(), landline: String::new(), address: String::new(), city_id: 0, notes: String::new() };
         let lab = suppliers::save(&db, None, &lab, 1).unwrap();
         let invoice = InvoiceInput {
             section: SECTION_COLLABORATIONS.into(),

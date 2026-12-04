@@ -109,7 +109,7 @@ export function MoneyInput({ value, onChange, words: wordsAt = "below", classNam
           value={text}
           onChange={handleChange}
         />
-        <span className="pointer-events-none absolute inset-y-0 end-3 flex items-center text-xs text-muted-foreground">
+        <span className="pointer-events-none absolute inset-y-0 inset-e-3 flex items-center text-xs text-muted-foreground">
           {unit}
         </span>
       </div>

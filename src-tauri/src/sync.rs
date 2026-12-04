@@ -1233,6 +1233,7 @@ mod tests {
             landline: String::new(),
             address: String::new(),
             city_id: 0,
+            notes: String::new(),
         };
         let saved = crate::suppliers::save(&db, None, &input("Pars Dental", "09121234567"), 1000).unwrap();
         let id = hex::decode(&saved.id).unwrap();
@@ -1286,6 +1287,7 @@ mod tests {
             landline: String::new(),
             address: String::new(),
             city_id: 0,
+            notes: String::new(),
         };
         let listed = |db: &Connection| crate::suppliers::list(db, "").unwrap().len();
         // Never sent: there is nothing to tell the server.

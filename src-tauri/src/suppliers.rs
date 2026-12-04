@@ -4,7 +4,7 @@
 //! shares them with every clinic that uses the same supplier, so a clinic can find
 //! one another clinic already added (SupplierService in
 //! dental-server/proto/dental/v1/supplier.proto) instead of typing it again.
-//! Invoices and payments to suppliers stay local (invoices.rs).
+//! The clinic's notes on a supplier, invoices and payments to suppliers stay local (invoices.rs).
 //!
 //! A supplier has the same id here as on the server. Deleting one, only while it has
 //! no invoices, removes it from the clinic (on all its computers): it is hidden here
@@ -39,6 +39,7 @@ const PAGE_SIZE: i64 = 20;
 /// The server's limits (Supplier in supplier.proto).
 const MAX_NAME_CHARS: usize = 200;
 const MAX_ADDRESS_CHARS: usize = 500;
+const MAX_NOTES_CHARS: usize = 1000;
 /// The server refuses searches shorter than this (SearchSuppliersRequest.query).
 pub const MIN_SEARCH_CHARS: usize = 3;
 const MAX_SEARCH_CHARS: usize = 100;
@@ -188,6 +189,9 @@ pub struct SupplierInput {
     /// A city from `cached_cities`; 0 for none.
     #[serde(default)]
     pub city_id: u32,
+    /// The clinic's own notes: kept here, never sent to the server.
+    #[serde(default)]
+    pub notes: String,
 }
 
 /// The details as the server takes them.
@@ -214,6 +218,8 @@ pub struct Supplier {
     /// From the kept cities; empty if unknown.
     pub city_name: String,
     pub province_name: String,
+    /// The clinic's own notes (see SupplierInput).
+    pub notes: String,
     /// localdb::SYNC_*.
     pub sync_state: String,
     /// Why the server refused it; None unless sync_state is "rejected".
@@ -226,7 +232,7 @@ pub struct Supplier {
 
 const COLUMNS: &str = "s.id, s.kind, s.name, s.mobile, s.landline, s.address, s.city_id, coalesce(c.name, ''),
     coalesce(c.province_name, ''), s.sync_state, s.rejected_reason, s.existing_id,
-    s.created_at, s.updated_at";
+    s.created_at, s.updated_at, s.notes";
 const FROM: &str = "suppliers s LEFT JOIN cities c ON c.id = s.city_id";
 
 /// The message for a RejectedRecord.reason of a supplier.
@@ -259,6 +265,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Supplier> {
         existing_id: row.get::<_, Option<Vec<u8>>>(11)?.map(hex::encode),
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
+        notes: row.get(14)?,
     })
 }
 
@@ -383,6 +390,10 @@ fn check_unique(db: &Connection, id: &[u8], details: &Details) -> Result<(), Mes
 /// the server. A change clears a refusal: the server judges it again.
 pub fn save(db: &Connection, id: Option<&str>, input: &SupplierInput, now: i64) -> Result<Supplier, Message> {
     let details = check(db, input)?;
+    let notes = input.notes.trim();
+    if notes.chars().count() > MAX_NOTES_CHARS {
+        return Err(err("patients.errors.tooLong").with("max", MAX_NOTES_CHARS));
+    }
     let (target, state) = match id {
         None => (*secure::random_bytes::<16>(), SYNC_NEW),
         Some(hex_id) => {
@@ -394,11 +405,11 @@ pub fn save(db: &Connection, id: Option<&str>, input: &SupplierInput, now: i64) 
     };
     check_unique(db, &target, &details)?;
     db.execute(
-        "INSERT INTO suppliers (id, kind, name, mobile, landline, address, city_id, created_at, updated_at, sync_state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)
+        "INSERT INTO suppliers (id, kind, name, mobile, landline, address, city_id, created_at, updated_at, sync_state, notes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)
          ON CONFLICT (id) DO UPDATE SET kind = ?2, name = ?3, mobile = ?4, landline = ?5, address = ?6, city_id = ?7,
-            updated_at = ?8, sync_state = ?9, rejected_reason = '', existing_id = NULL",
-        params![target, details.kind, details.name, details.mobile, details.landline, details.address, details.city_id, now, state],
+            updated_at = ?8, sync_state = ?9, rejected_reason = '', existing_id = NULL, notes = ?10",
+        params![target, details.kind, details.name, details.mobile, details.landline, details.address, details.city_id, now, state, notes],
     )
     .map_err(internal)?;
     find(db, &target)?.ok_or_else(|| internal("saved supplier not found"))
@@ -510,8 +521,8 @@ fn insert_found(db: &Connection, id: &[u8; 16], found: &FoundInput, now: i64) ->
 }
 
 /// The supplier `id` was refused as a duplicate of `existing` (found on the server
-/// by `existing_query`): uses that one instead. Its invoices move to it, and it
-/// leaves the list. If `existing` is already here, it is only shown again if deleted.
+/// by `existing_query`): uses that one instead. Its invoices, and its notes if that one has
+/// none, move to it, and it leaves the list. If `existing` is already here, it is only shown again if deleted.
 pub fn use_existing(db: &Connection, id: &str, existing: &FoundInput, now: i64) -> Result<Supplier, Message> {
     let local = get(db, id)?;
     let existing_id = parse_id(&existing.id)?;
@@ -528,6 +539,7 @@ pub fn use_existing(db: &Connection, id: &str, existing: &FoundInput, now: i64) 
         insert_found(&tx, &existing_id, existing, now)?;
     }
     tx.execute("UPDATE invoices SET supplier_id = ?2 WHERE supplier_id = ?1", params![local_id, existing_id]).map_err(internal)?;
+    tx.execute("UPDATE suppliers SET notes = ?2 WHERE id = ?1 AND notes = ''", params![existing_id, local.notes]).map_err(internal)?;
     let saved = find(&tx, &existing_id)?.ok_or_else(|| internal("existing supplier not found"))?;
     tx.commit().map_err(internal)?;
     Ok(saved)
@@ -700,6 +712,7 @@ mod tests {
             landline: landline.into(),
             address: String::new(),
             city_id,
+            notes: String::new(),
         }
     }
 
@@ -747,8 +760,9 @@ mod tests {
 
         // A change of a supplier the server has waits to be sent again.
         db.execute("UPDATE suppliers SET sync_state = 'synced'", []).unwrap();
-        let changed = save(&db, Some(&saved.id), &input("Lab Pars", "09121234567", "02188001122", 11), 2).unwrap();
-        assert_eq!(changed.sync_state, SYNC_CHANGED);
+        let noted = SupplierInput { notes: "  Delivers on Tuesdays ".into(), ..input("Lab Pars", "09121234567", "02188001122", 11) };
+        let changed = save(&db, Some(&saved.id), &noted, 2).unwrap();
+        assert_eq!((changed.sync_state.as_str(), changed.notes.as_str()), (SYNC_CHANGED, "Delivers on Tuesdays"));
 
         for name in ["Lab A", "Lab B"] {
             save(&db, None, &input(name, "", "", 11), 3).unwrap();
@@ -771,6 +785,8 @@ mod tests {
         assert_eq!(delete(&db, &saved.id, 4).unwrap_err().key, "suppliers.errors.notFound");
         assert_eq!(save(&db, None, &input("X", "", "", 99), 4).unwrap_err().key, "suppliers.errors.unknownCity");
         assert_eq!(save(&db, None, &input("ـــ", "", "", 0), 4).unwrap_err().key, "suppliers.errors.invalidName");
+        let long_notes = SupplierInput { notes: "x".repeat(MAX_NOTES_CHARS + 1), ..input("Lab C", "", "", 11) };
+        assert_eq!(save(&db, None, &long_notes, 4).unwrap_err().key, "patients.errors.tooLong");
     }
 
     /// The server's uniqueness rules, checked here first.
