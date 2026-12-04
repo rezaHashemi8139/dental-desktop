@@ -90,7 +90,7 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
 
   useEffect(() => {
     let current = true;
-    listSuppliers("", false).then(
+    listSuppliers("").then(
       (list) => current && setSuppliers(list),
       (e) => current && setError(toRustMessage(e)),
     );

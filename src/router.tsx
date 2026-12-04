@@ -10,6 +10,7 @@ import { connectionStatus, type ConnectionMode } from "@/auth/session";
 import { canAny, getSession } from "@/auth/store";
 import { DATABASE_PERMISSIONS, WORK_HOURS_PERMISSIONS, type Permission } from "@/lib/roles";
 import { getClinicSettings } from "@/lib/clinic-settings";
+import { ExpensesSection } from "@/components/expense-parts";
 import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
@@ -193,52 +194,53 @@ const workHoursReportRoute = createRoute({
   component: WorkHoursReportPage,
 });
 
-const expensesRoute = createRoute({
+// The expenses pages share their tabs (ExpensesSection), for roles that see expenses.
+const expensesSectionRoute = createRoute({
   getParentRoute: () => appRoute,
-  path: "expenses",
+  id: "expenses-section",
   beforeLoad: requireAny("expenses.view"),
+  component: ExpensesSection,
+});
+
+const expensesRoute = createRoute({
+  getParentRoute: () => expensesSectionRoute,
+  path: "expenses",
   component: ExpensesPage,
 });
 
 const recurringExpensesRoute = createRoute({
-  getParentRoute: () => appRoute,
+  getParentRoute: () => expensesSectionRoute,
   path: "expenses/recurring",
-  beforeLoad: requireAny("expenses.view"),
   component: RecurringExpensesPage,
 });
 
 const purchasesRoute = createRoute({
-  getParentRoute: () => appRoute,
+  getParentRoute: () => expensesSectionRoute,
   path: "expenses/purchases",
-  beforeLoad: requireAny("expenses.view"),
   component: () => <ExpenseSectionPage key="purchase" section="purchase" />,
 });
 
 const servicesRoute = createRoute({
-  getParentRoute: () => appRoute,
+  getParentRoute: () => expensesSectionRoute,
   path: "expenses/services",
-  beforeLoad: requireAny("expenses.view"),
   component: () => <ExpenseSectionPage key="service" section="service" />,
 });
 
 const suppliesRoute = createRoute({
-  getParentRoute: () => appRoute,
+  getParentRoute: () => expensesSectionRoute,
   path: "expenses/supplies",
-  beforeLoad: requireAny("expenses.view"),
   component: () => <InvoicesPage key="supplies" section="supplies" />,
 });
 
 const collaborationsRoute = createRoute({
-  getParentRoute: () => appRoute,
+  getParentRoute: () => expensesSectionRoute,
   path: "expenses/collaborations",
-  beforeLoad: requireAny("expenses.view"),
   component: () => <InvoicesPage key="collaborations" section="collaborations" />,
 });
 
 const invoiceRoute = createRoute({
-  getParentRoute: () => appRoute,
+  getParentRoute: () => expensesSectionRoute,
   path: "expenses/invoices/$invoiceId",
-  beforeLoad: requireAny("expenses.view"),
   component: InvoicePage,
 });
 
@@ -286,13 +288,15 @@ const routeTree = rootRoute.addChildren([
     patientTreatmentsRoute,
     patientFinanceRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
-    expensesRoute,
-    recurringExpensesRoute,
-    purchasesRoute,
-    servicesRoute,
-    suppliesRoute,
-    collaborationsRoute,
-    invoiceRoute,
+    expensesSectionRoute.addChildren([
+      expensesRoute,
+      recurringExpensesRoute,
+      purchasesRoute,
+      servicesRoute,
+      suppliesRoute,
+      collaborationsRoute,
+      invoiceRoute,
+    ]),
     suppliersRoute,
     databaseRoute,
     employeesRoute,

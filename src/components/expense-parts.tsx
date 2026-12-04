@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { Link, type LinkProps } from "@tanstack/react-router";
+import { Link, Outlet, type LinkProps } from "@tanstack/react-router";
 import { LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Session } from "@/auth/session";
@@ -12,8 +12,21 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-/** Every expenses page has this width. */
-export const EXPENSE_PAGE_CLASS = "flex w-full max-w-5xl flex-col gap-4";
+/** The layout of every expenses page, under ExpensesSection's tabs. */
+export const EXPENSE_PAGE_CLASS = "flex flex-col gap-4";
+
+/**
+ * The expenses pages' frame (src/router.tsx): the tabs, then the page. It stays
+ * at the top of the page area, so switching tabs does not move them.
+ */
+export function ExpensesSection() {
+  return (
+    <div data-page-align="top" className="flex w-full max-w-5xl flex-col gap-4">
+      <ExpensesNav />
+      <Outlet />
+    </div>
+  );
+}
 
 /** Expenses and invoices: whoever recorded one, or a role that manages them all, may change it. */
 export function canChangeExpense(session: Session, recordedBy: string) {
@@ -30,7 +43,7 @@ const PAGES: { to: LinkProps["to"]; label: "dashboard" | "recurring" | "purchase
   { to: "/expenses/collaborations", label: "collaborations" },
 ];
 
-export function ExpensesNav() {
+function ExpensesNav() {
   const { t } = useTranslation();
   return (
     <nav aria-label={t("expenses.nav.label")} className="flex flex-wrap gap-1 rounded-lg border bg-muted/30 p-1">

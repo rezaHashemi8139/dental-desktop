@@ -430,7 +430,7 @@ const MIGRATIONS: &[Migration] = &[
         landline        TEXT NOT NULL DEFAULT '',  -- area code and number, 11 digits, or ''
         address         TEXT NOT NULL DEFAULT '',
         city_id         INTEGER NOT NULL DEFAULT 0,  -- the server's City.id; 0 for none
-        archived_at     INTEGER,          -- unix milliseconds: removed from this clinic's list. Local only.
+        archived_at     INTEGER,          -- unix milliseconds: deleted from this clinic's list, kept hidden so a sync does not bring it back. Local only.
         rejected_reason TEXT NOT NULL DEFAULT '',  -- RejectedRecord.reason while sync_state is 'rejected'
         existing_id     BLOB,             -- RejectedRecord.existing_id: the supplier it duplicates
         created_at      INTEGER NOT NULL, -- unix milliseconds

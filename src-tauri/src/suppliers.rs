@@ -6,8 +6,9 @@
 //! dental-server/proto/dental/v1/supplier.proto) instead of typing it again.
 //! Invoices and payments to suppliers stay local (invoices.rs).
 //!
-//! A supplier has the same id here as on the server. Removing one from the clinic's
-//! list only archives it here: the server and other clinics keep it.
+//! A supplier has the same id here as on the server. Deleting one, only while it has
+//! no invoices, hides it here (`archived_at`), so that a later sync does not bring
+//! it back: the server and other clinics keep it. Adding it again shows it again.
 //!
 //! The server keeps suppliers unique: two are the same when they have the same
 //! mobile, the same landline, or the same name (compared as `name_key`) in the same
@@ -30,6 +31,9 @@ pub const KIND_COMPANY: &str = "company";
 pub const KIND_WORKSHOP: &str = "workshop";
 /// What a supplier is (SUPPLIER_KINDS in src/lib/suppliers.ts).
 pub const KINDS: &[&str] = &[KIND_INDIVIDUAL, KIND_COMPANY, KIND_WORKSHOP];
+
+/// Suppliers per page of the list.
+const PAGE_SIZE: i64 = 20;
 
 /// The server's limits (Supplier in supplier.proto).
 const MAX_NAME_CHARS: usize = 200;
@@ -209,8 +213,6 @@ pub struct Supplier {
     /// From the kept cities; empty if unknown.
     pub city_name: String,
     pub province_name: String,
-    /// Removed from the clinic's list.
-    pub archived: bool,
     /// localdb::SYNC_*.
     pub sync_state: String,
     /// Why the server refused it; None unless sync_state is "rejected".
@@ -222,7 +224,7 @@ pub struct Supplier {
 }
 
 const COLUMNS: &str = "s.id, s.kind, s.name, s.mobile, s.landline, s.address, s.city_id, coalesce(c.name, ''),
-    coalesce(c.province_name, ''), s.archived_at IS NOT NULL, s.sync_state, s.rejected_reason, s.existing_id,
+    coalesce(c.province_name, ''), s.sync_state, s.rejected_reason, s.existing_id,
     s.created_at, s.updated_at";
 const FROM: &str = "suppliers s LEFT JOIN cities c ON c.id = s.city_id";
 
@@ -239,8 +241,8 @@ fn rejection_message(reason: &str) -> Message {
 }
 
 fn from_row(row: &Row) -> rusqlite::Result<Supplier> {
-    let sync_state: String = row.get(10)?;
-    let reason: String = row.get(11)?;
+    let sync_state: String = row.get(9)?;
+    let reason: String = row.get(10)?;
     Ok(Supplier {
         id: hex::encode(row.get::<_, Vec<u8>>(0)?),
         kind: row.get(1)?,
@@ -251,12 +253,11 @@ fn from_row(row: &Row) -> rusqlite::Result<Supplier> {
         city_id: row.get(6)?,
         city_name: row.get(7)?,
         province_name: row.get(8)?,
-        archived: row.get(9)?,
         rejection: (sync_state == SYNC_REJECTED).then(|| rejection_message(&reason)),
         sync_state,
-        existing_id: row.get::<_, Option<Vec<u8>>>(12)?.map(hex::encode),
-        created_at: row.get(13)?,
-        updated_at: row.get(14)?,
+        existing_id: row.get::<_, Option<Vec<u8>>>(11)?.map(hex::encode),
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
     })
 }
 
@@ -268,24 +269,49 @@ fn find(db: &Connection, id: &[u8]) -> Result<Option<Supplier>, Message> {
     db.query_row(&format!("SELECT {COLUMNS} FROM {FROM} WHERE s.id = ?1"), [id], from_row).optional().map_err(internal)
 }
 
-/// The clinic's suppliers whose name, mobile or landline contains `query` (all if
-/// empty), by name: those in its list, or the archived ones.
-pub fn list(db: &Connection, query: &str, archived: bool) -> Result<Vec<Supplier>, Message> {
+/// The clinic's suppliers (not deleted) whose name, mobile or landline contains `query`.
+const MATCHING: &str = "s.archived_at IS NULL
+    AND (?1 = '%%' OR s.name LIKE ?1 ESCAPE '\\'
+         OR (?2 <> '%%' AND (s.mobile LIKE ?2 ESCAPE '\\' OR s.landline LIKE ?2 ESCAPE '\\')))";
+
+/// `query`'s patterns for MATCHING: as typed, and as phone digits.
+fn patterns(query: &str) -> (String, String) {
     let query = query.trim();
-    let digits = phone_digits(query);
+    (contains_pattern(query), contains_pattern(&phone_digits(query)))
+}
+
+/// `limit` (-1 for all) of the suppliers matching `query` (all if empty) from `offset`, by name.
+fn select(db: &Connection, query: &str, limit: i64, offset: i64) -> Result<Vec<Supplier>, Message> {
+    let (text, digits) = patterns(query);
     let mut statement = db
-        .prepare(&format!(
-            "SELECT {COLUMNS} FROM {FROM}
-             WHERE (s.archived_at IS NOT NULL) = ?1
-               AND (?2 = '%%' OR s.name LIKE ?2 ESCAPE '\\'
-                    OR (?3 <> '%%' AND (s.mobile LIKE ?3 ESCAPE '\\' OR s.landline LIKE ?3 ESCAPE '\\')))
-             ORDER BY s.name, s.id"
-        ))
+        .prepare(&format!("SELECT {COLUMNS} FROM {FROM} WHERE {MATCHING} ORDER BY s.name, s.id LIMIT ?3 OFFSET ?4"))
         .map_err(internal)?;
-    let rows = statement
-        .query_map(params![archived, contains_pattern(query), contains_pattern(&digits)], from_row)
-        .map_err(internal)?;
+    let rows = statement.query_map(params![text, digits, limit, offset], from_row).map_err(internal)?;
     rows.collect::<rusqlite::Result<_>>().map_err(internal)
+}
+
+/// Every supplier of the clinic matching `query`, by name, e.g. to pick one.
+pub fn list(db: &Connection, query: &str) -> Result<Vec<Supplier>, Message> {
+    select(db, query, -1, 0)
+}
+
+/// One page of the supplier list, with how many match in all.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupplierPage {
+    pub suppliers: Vec<Supplier>,
+    pub total: i64,
+    pub page_size: i64,
+}
+
+/// Page `page` (from 1) of the suppliers matching `query`, by name.
+pub fn page(db: &Connection, query: &str, page: u32) -> Result<SupplierPage, Message> {
+    let (text, digits) = patterns(query);
+    let total = db
+        .query_row(&format!("SELECT count(*) FROM {FROM} WHERE {MATCHING}"), params![text, digits], |row| row.get(0))
+        .map_err(internal)?;
+    let offset = (i64::from(page.max(1)) - 1) * PAGE_SIZE;
+    Ok(SupplierPage { suppliers: select(db, query, PAGE_SIZE, offset)?, total, page_size: PAGE_SIZE })
 }
 
 /// Checks and normalizes typed details: trimmed, one line for the name, phones in the server's forms.
@@ -323,21 +349,20 @@ fn check(db: &Connection, input: &SupplierInput) -> Result<Details, Message> {
     })
 }
 
-/// Refuses details that would make the supplier `id` the same as another one here,
-/// by the server's rules (see the module documentation), naming that one; an
-/// archived one is named as such, to be restored instead.
+/// Refuses details that would make the supplier `id` the same as another one in the
+/// clinic's list, by the server's rules (see the module documentation), naming that one.
 fn check_unique(db: &Connection, id: &[u8], details: &Details) -> Result<(), Message> {
     let key = name_key(&details.name);
     let mut statement = db
-        .prepare("SELECT name, mobile, landline, city_id, archived_at IS NOT NULL FROM suppliers WHERE id != ?1")
+        .prepare("SELECT name, mobile, landline, city_id FROM suppliers WHERE id != ?1 AND archived_at IS NULL")
         .map_err(internal)?;
     let rows = statement
         .query_map([id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, u32>(3)?, row.get::<_, bool>(4)?))
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, u32>(3)?))
         })
         .map_err(internal)?;
     for row in rows {
-        let (name, mobile, landline, city_id, archived) = row.map_err(internal)?;
+        let (name, mobile, landline, city_id) = row.map_err(internal)?;
         let phoneless = (mobile.is_empty() && landline.is_empty()) || (details.mobile.is_empty() && details.landline.is_empty());
         let reason = if !details.mobile.is_empty() && mobile == details.mobile {
             "suppliers.errors.mobileTaken"
@@ -348,7 +373,6 @@ fn check_unique(db: &Connection, id: &[u8], details: &Details) -> Result<(), Mes
         } else {
             continue;
         };
-        let reason = if archived { "suppliers.errors.takenByArchived" } else { reason };
         return Err(err(reason).with("name", name));
     }
     Ok(())
@@ -380,15 +404,37 @@ pub fn save(db: &Connection, id: Option<&str>, input: &SupplierInput, now: i64) 
     find(db, &target)?.ok_or_else(|| internal("saved supplier not found"))
 }
 
-/// Removes a supplier from the clinic's list (`archived`), or puts it back. Its
-/// invoices and the server's record stay.
-pub fn set_archived(db: &Connection, id: &str, archived: bool, now: i64) -> Result<Supplier, Message> {
+/// Deletes a supplier from the clinic's list, refused while an invoice is in its
+/// name. It is only hidden here (see the module documentation).
+pub fn delete(db: &Connection, id: &str, now: i64) -> Result<(), Message> {
     let target = parse_id(id)?;
-    let archived_at = archived.then_some(now);
-    if db.execute("UPDATE suppliers SET archived_at = ?2 WHERE id = ?1", params![target, archived_at]).map_err(internal)? == 0 {
+    let invoices: i64 = db
+        .query_row("SELECT count(*) FROM invoices WHERE supplier_id = ?1", [target], |row| row.get(0))
+        .map_err(internal)?;
+    if invoices > 0 {
+        return Err(err("suppliers.errors.hasInvoices").with("count", invoices));
+    }
+    let hidden = db
+        .execute("UPDATE suppliers SET archived_at = ?2 WHERE id = ?1 AND archived_at IS NULL", params![target, now])
+        .map_err(internal)?;
+    if hidden == 0 {
         return Err(err("suppliers.errors.notFound"));
     }
-    find(db, &target)?.ok_or_else(|| err("suppliers.errors.notFound"))
+    Ok(())
+}
+
+/// Whether `id` is in the clinic's list (not deleted).
+pub fn listed(db: &Connection, id: &[u8]) -> Result<bool, Message> {
+    db.query_row("SELECT 1 FROM suppliers WHERE id = ?1 AND archived_at IS NULL", [id], |_| Ok(()))
+        .optional()
+        .map(|row| row.is_some())
+        .map_err(internal)
+}
+
+/// Shows again a deleted supplier that is added again.
+fn unhide(db: &Connection, id: &[u8]) -> Result<(), Message> {
+    db.execute("UPDATE suppliers SET archived_at = NULL WHERE id = ?1", [id]).map_err(internal)?;
+    Ok(())
 }
 
 /// A supplier found on the server, as the frontend sends it back to add it.
@@ -403,15 +449,19 @@ pub struct FoundInput {
     pub updated_at: i64,
 }
 
-/// Adds a supplier found on the server (`search`) to the clinic's list. The next
-/// push links the clinic to it without changing it; the pull after that brings the
-/// server's details.
+/// Adds a supplier found on the server (`search`) to the clinic's list, or shows
+/// again one deleted from it. The next push links the clinic to a new one without
+/// changing it; the pull after that brings the server's details.
 pub fn add_found(db: &Connection, found: &FoundInput, now: i64) -> Result<Supplier, Message> {
     let id = parse_id(&found.id)?;
-    if find(db, &id)?.is_some() {
+    if listed(db, &id)? {
         return Err(err("suppliers.errors.alreadyAdded"));
     }
-    insert_found(db, &id, found, now)?;
+    if find(db, &id)?.is_some() {
+        unhide(db, &id)?;
+    } else {
+        insert_found(db, &id, found, now)?;
+    }
     find(db, &id)?.ok_or_else(|| internal("added supplier not found"))
 }
 
@@ -429,7 +479,7 @@ fn insert_found(db: &Connection, id: &[u8; 16], found: &FoundInput, now: i64) ->
 
 /// The supplier `id` was refused as a duplicate of `existing` (found on the server
 /// by `existing_query`): uses that one instead. Its invoices move to it, and it
-/// leaves the list. If `existing` is already here, it only comes back to the list.
+/// leaves the list. If `existing` is already here, it is only shown again if deleted.
 pub fn use_existing(db: &Connection, id: &str, existing: &FoundInput, now: i64) -> Result<Supplier, Message> {
     let local = get(db, id)?;
     let existing_id = parse_id(&existing.id)?;
@@ -441,7 +491,7 @@ pub fn use_existing(db: &Connection, id: &str, existing: &FoundInput, now: i64) 
     // The local one goes first, so it does not count as a duplicate of the one replacing it.
     tx.execute("DELETE FROM suppliers WHERE id = ?1", [local_id]).map_err(internal)?;
     if find(&tx, &existing_id)?.is_some() {
-        tx.execute("UPDATE suppliers SET archived_at = NULL WHERE id = ?1", [existing_id]).map_err(internal)?;
+        unhide(&tx, &existing_id)?;
     } else {
         insert_found(&tx, &existing_id, existing, now)?;
     }
@@ -512,7 +562,7 @@ pub struct FoundPage {
     pub has_more: bool,
 }
 
-/// The supplier `id` (hex) if it is here, e.g. archived, as `found_from_proto` gives found ones.
+/// The supplier `id` (hex) if it is here, even deleted, as `found_from_proto` gives found ones.
 pub fn local_found(db: &Connection, id: &str) -> Result<Option<FoundSupplier>, Message> {
     Ok(find(db, &parse_id(id)?)?.map(|supplier| FoundSupplier {
         id: supplier.id,
@@ -558,15 +608,15 @@ pub fn kind_to_proto(kind: &str) -> proto::SupplierKind {
     }
 }
 
-/// The suppliers of a search response, without those already here (e.g. added
-/// offline and not sent yet), with their cities' names.
+/// The suppliers of a search response, without those already in the clinic's list
+/// (e.g. added offline and not sent yet), with their cities' names.
 pub fn found_from_proto(db: &Connection, response: proto::SearchSuppliersResponse) -> Result<FoundPage, Message> {
     let mut place = db.prepare_cached("SELECT name, province_name FROM cities WHERE id = ?1").map_err(internal)?;
     let mut suppliers = Vec::new();
     for result in response.results {
         let Some(supplier) = result.supplier else { continue };
         let Some(kind) = kind_from_proto(supplier.kind) else { continue };
-        if find(db, &supplier.id)?.is_some() {
+        if listed(db, &supplier.id)? {
             continue;
         }
         let (city_name, province_name) = place
@@ -654,23 +704,39 @@ mod tests {
     }
 
     #[test]
-    fn saves_lists_and_archives() {
+    fn saves_lists_and_deletes() {
         let db = database("save");
         let saved = save(&db, None, &input("  Lab   Pars ", "+989121234567", "", 11), 1).unwrap();
         assert_eq!((saved.name.as_str(), saved.mobile.as_str()), ("Lab Pars", "09121234567"));
         assert_eq!((saved.city_name.as_str(), saved.province_name.as_str(), saved.sync_state.as_str()), ("Rey", "Tehran", SYNC_NEW));
-        assert_eq!(list(&db, "pars", false).unwrap().len(), 1);
-        assert_eq!(list(&db, "0912 123", false).unwrap().len(), 1, "phones match as digits");
-        assert!(list(&db, "other", false).unwrap().is_empty());
+        assert_eq!(list(&db, "pars").unwrap().len(), 1);
+        assert_eq!(list(&db, "0912 123").unwrap().len(), 1, "phones match as digits");
+        assert!(list(&db, "other").unwrap().is_empty());
 
         // A change of a supplier the server has waits to be sent again.
         db.execute("UPDATE suppliers SET sync_state = 'synced'", []).unwrap();
         let changed = save(&db, Some(&saved.id), &input("Lab Pars", "09121234567", "02188001122", 11), 2).unwrap();
         assert_eq!(changed.sync_state, SYNC_CHANGED);
 
-        set_archived(&db, &saved.id, true, 3).unwrap();
-        assert!(list(&db, "", false).unwrap().is_empty());
-        assert_eq!(list(&db, "", true).unwrap()[0].id, saved.id);
+        for name in ["Lab A", "Lab B"] {
+            save(&db, None, &input(name, "", "", 11), 3).unwrap();
+        }
+        let first = page(&db, "lab", 1).unwrap();
+        assert_eq!((first.total, first.suppliers[0].name.as_str()), (3, "Lab A"));
+        assert!(page(&db, "lab", 2).unwrap().suppliers.is_empty());
+
+        // Deleted only without invoices, and then hidden from the list.
+        db.execute(
+            "INSERT INTO invoices (id, number, section, supplier_id, issued_at, recorded_by, created_at, updated_at)
+             VALUES (x'01', 1, 'supplies', ?1, 1, x'02', 1, 1)",
+            [parse_id(&saved.id).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(delete(&db, &saved.id, 3).unwrap_err().key, "suppliers.errors.hasInvoices");
+        db.execute("DELETE FROM invoices", []).unwrap();
+        delete(&db, &saved.id, 3).unwrap();
+        assert_eq!(page(&db, "", 1).unwrap().total, 2);
+        assert_eq!(delete(&db, &saved.id, 4).unwrap_err().key, "suppliers.errors.notFound");
         assert_eq!(save(&db, None, &input("X", "", "", 99), 4).unwrap_err().key, "suppliers.errors.unknownCity");
         assert_eq!(save(&db, None, &input("ـــ", "", "", 0), 4).unwrap_err().key, "suppliers.errors.invalidName");
     }
@@ -686,8 +752,9 @@ mod tests {
         let key = |input: SupplierInput| save(&db, None, &input, 2).unwrap_err().key;
         assert_eq!(key(input("Other", "09121234567", "", 40)), "suppliers.errors.mobileTaken");
         assert_eq!(key(input("Other", "", "02188001122", 40)), "suppliers.errors.landlineTaken");
-        set_archived(&db, &noor.id, true, 2).unwrap();
-        assert_eq!(key(input("Other", "", "02188001122", 40)), "suppliers.errors.takenByArchived");
+        // A deleted one no longer counts.
+        delete(&db, &noor.id, 2).unwrap();
+        save(&db, None, &input("Other", "", "02188001122", 40), 2).unwrap();
         // Same name and city, and one of the two has no phone.
         assert_eq!(key(input("lab  sina", "09350000000", "", 10)), "suppliers.errors.nameTaken");
         assert_eq!(key(input("LAB PARS", "", "", 10)), "suppliers.errors.nameTaken");
@@ -724,5 +791,9 @@ mod tests {
         let moved: Vec<u8> = db.query_row("SELECT supplier_id FROM invoices", [], |row| row.get(0)).unwrap();
         assert_eq!(moved, existing_id);
         assert_eq!(add_found(&db, &found, 3).unwrap_err().key, "suppliers.errors.alreadyAdded");
+        // Deleted, then found again: shown again.
+        db.execute("DELETE FROM invoices", []).unwrap();
+        delete(&db, &found.id, 3).unwrap();
+        assert_eq!(add_found(&db, &found, 4).unwrap().id, found.id);
     }
 }

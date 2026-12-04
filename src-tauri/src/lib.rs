@@ -607,15 +607,16 @@ fn supplier_balances(state: State<'_, AuthState>) -> Result<Vec<invoices::Suppli
 
 // --- Suppliers (suppliers.rs): their details synced and shared with other clinics -
 
-/// The clinic's suppliers matching `query`: those in its list, or the `archived` ones.
+/// Every supplier of the clinic matching `query`, e.g. to pick one.
 #[tauri::command]
-fn list_suppliers(state: State<'_, AuthState>, query: String, archived: bool) -> Result<Vec<suppliers::Supplier>, Message> {
-    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::list(&session.db, &query, archived))
+fn list_suppliers(state: State<'_, AuthState>, query: String) -> Result<Vec<suppliers::Supplier>, Message> {
+    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::list(&session.db, &query))
 }
 
+/// Page `page` (from 1) of the clinic's suppliers matching `query`.
 #[tauri::command]
-fn get_supplier(state: State<'_, AuthState>, id: String) -> Result<suppliers::Supplier, Message> {
-    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::get(&session.db, &id))
+fn supplier_page(state: State<'_, AuthState>, query: String, page: u32) -> Result<suppliers::SupplierPage, Message> {
+    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::page(&session.db, &query, page))
 }
 
 /// Adds a supplier typed here (no `id`), or changes one; the next sync sends it.
@@ -633,12 +634,10 @@ fn save_supplier(
     Ok(saved)
 }
 
-/// Removes a supplier from the clinic's list (`archived`), or puts it back. Local only.
+/// Deletes a supplier without invoices from the clinic's list. Local only.
 #[tauri::command]
-fn set_supplier_archived(state: State<'_, AuthState>, id: String, archived: bool) -> Result<suppliers::Supplier, Message> {
-    with_permission(&state, roles::SUPPLIERS_MANAGE, |session| {
-        suppliers::set_archived(&session.db, &id, archived, clock::now_millis())
-    })
+fn delete_supplier(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_permission(&state, roles::SUPPLIERS_MANAGE, |session| suppliers::delete(&session.db, &id, clock::now_millis()))
 }
 
 /// Iran's provinces and cities for a supplier's city: fetched while online and kept,
@@ -2267,9 +2266,9 @@ pub fn run() {
             delete_invoice_payment,
             supplier_balances,
             list_suppliers,
-            get_supplier,
             save_supplier,
-            set_supplier_archived,
+            supplier_page,
+            delete_supplier,
             supplier_cities,
             search_suppliers,
             add_found_supplier,

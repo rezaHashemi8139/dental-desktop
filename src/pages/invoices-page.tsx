@@ -12,7 +12,6 @@ import { cn } from "@/lib/utils";
 import {
   EXPENSE_PAGE_CLASS,
   ExpensePageHeader,
-  ExpensesNav,
   InvoiceStatusBadge,
   OWED_CLASS,
 } from "@/components/expense-parts";
@@ -76,7 +75,6 @@ export function InvoicesPage({ section }: { section: InvoiceSection }) {
 
   return (
     <div className={EXPENSE_PAGE_CLASS}>
-      <ExpensesNav />
       <ExpensePageHeader
         title={t(`invoices.sections.${section}.title`)}
         description={t(`invoices.sections.${section}.description`)}

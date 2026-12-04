@@ -1,84 +1,100 @@
-import { useEffect, useState } from "react";
-import { ArchiveIcon, ArchiveRestoreIcon, LoaderCircleIcon, PencilIcon, PlusIcon, SearchIcon, TriangleAlertIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { LoaderCircleIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { supplierBalances, type SupplierBalance } from "@/lib/invoices";
-import { listSuppliers, setSupplierArchived, type Supplier } from "@/lib/suppliers";
+import { deleteSupplier, supplierPage, type Supplier, type SupplierPage } from "@/lib/suppliers";
 import { useSyncStatus } from "@/lib/sync";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { OWED_CLASS } from "@/components/expense-parts";
 import { ExistingSupplierDialog } from "@/components/existing-supplier-dialog";
+import { ListPagination } from "@/components/list-pagination";
 import { SupplierDetails } from "@/components/supplier-details";
 import { SupplierDialog } from "@/components/supplier-dialog";
 import { SyncBadge } from "@/components/sync-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+
+/** How long typing must pause before searching. */
+const SEARCH_DELAY_MS = 250;
 
 /** What is open over the page. */
-type Open =
-  | { kind: "edit"; supplier?: Supplier }
-  | { kind: "existing"; supplier: Supplier };
+type Open = { kind: "edit"; supplier?: Supplier } | { kind: "existing"; supplier: Supplier };
 
 /**
- * /suppliers: the clinic's suppliers and outside collaborators. Their details are
- * shared with every clinic that uses the same one, so a supplier another clinic
- * added is offered while typing rather than typed again; what the
- * clinic owes each stays on this computer. Removing one only archives it here.
+ * /suppliers: the clinic's suppliers and outside collaborators, by name and a page
+ * at a time. Their details are shared with every clinic that uses the same one, so
+ * a supplier another clinic added is offered while typing rather than typed again;
+ * what the clinic owes each stays on this computer. A supplier with invoices
+ * cannot be deleted.
  */
 export function SuppliersPage() {
   const { t } = useTranslation();
   const session = useSession();
   const [query, setQuery] = useState("");
-  const [archived, setArchived] = useState(false);
-  const [suppliers, setSuppliers] = useState<Supplier[] | null>(null);
+  const [page, setPage] = useState(1);
+  // The page shown, with its number: `page` moves first, while the next one loads.
+  const [list, setList] = useState<(SupplierPage & { page: number }) | null>(null);
   const [balances, setBalances] = useState<Map<string, SupplierBalance>>(new Map());
   const [error, setError] = useState<RustMessage | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [version, setVersion] = useState(0);
   // Read again after each sync: the server may have refused a supplier, or another clinic changed one.
   const { lastSyncedAt } = useSyncStatus();
   const seeBalances = can(session, "expenses.view");
+  // The query last searched: only typing waits before searching, turning a page does not.
+  const searched = useRef(query);
 
   useEffect(() => {
     let current = true;
-    Promise.all([listSuppliers(query, archived), seeBalances ? supplierBalances() : []]).then(
-      ([list, owed]) => {
-        if (!current) return;
-        setSuppliers(list);
-        setBalances(new Map(owed.map((balance) => [balance.supplierId, balance])));
-        setError(null);
+    const timer = setTimeout(
+      () => {
+        searched.current = query;
+        Promise.all([supplierPage(query, page), seeBalances ? supplierBalances() : []]).then(
+          ([result, owed]) => {
+            if (!current) return;
+            // The list shrank (e.g. after deleting) and this page is past its end: show the last one.
+            const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
+            if (page > lastPage) {
+              setPage(lastPage);
+              return;
+            }
+            setList({ ...result, page });
+            setBalances(new Map(owed.map((balance) => [balance.supplierId, balance])));
+            setError(null);
+          },
+          (e) => current && setError(toRustMessage(e)),
+        );
       },
-      (e) => current && setError(toRustMessage(e)),
+      query === searched.current ? 0 : SEARCH_DELAY_MS,
     );
     return () => {
       current = false;
+      clearTimeout(timer);
     };
-  }, [query, archived, seeBalances, lastSyncedAt, version]);
+  }, [query, page, seeBalances, lastSyncedAt, version]);
 
   if (!session) return null;
   const manage = can(session, "suppliers.manage");
   const close = () => setOpen(null);
   const changed = () => {
     close();
+    setConfirm(null);
     setVersion((n) => n + 1);
   };
-
-  async function toggleArchived(supplier: Supplier) {
-    setError(null);
-    try {
-      await setSupplierArchived(supplier.id, !supplier.archived);
-      changed();
-    } catch (e) {
-      setError(toRustMessage(e));
-    }
-  }
+  const askDelete = (supplier: Supplier) =>
+    setConfirm({
+      title: t("suppliers.deleteDialog.title"),
+      description: t("suppliers.deleteDialog.description", { name: supplier.name }),
+      confirm: t("payments.deleteDialog.confirm"),
+      action: () => deleteSupplier(supplier.id),
+    });
 
   return (
     <Card className="w-full max-w-5xl">
@@ -97,56 +113,55 @@ export function SuppliersPage() {
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-48 flex-1">
-            <SearchIcon className="pointer-events-none absolute inset-s-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              className="ps-8"
-              type="search"
-              placeholder={t("suppliers.filter")}
-              aria-label={t("suppliers.filter")}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <Switch id="suppliers-archived" checked={archived} onCheckedChange={setArchived} />
-            <Label htmlFor="suppliers-archived" className="text-xs font-normal">
-              {t("suppliers.showArchived")}
-            </Label>
-          </div>
+        <div className="relative">
+          <SearchIcon className="pointer-events-none absolute inset-s-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            className="ps-8"
+            type="search"
+            placeholder={t("suppliers.filter")}
+            aria-label={t("suppliers.filter")}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+            }}
+          />
         </div>
 
-        {error && (
+        {error ? (
           <Alert variant="destructive">
             <AlertDescription>{translateMessage(error)}</AlertDescription>
           </Alert>
-        )}
-        {suppliers === null ? (
-          !error && (
-            <p className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-              <LoaderCircleIcon className="size-4 animate-spin" />
-              {t("patients.loading")}
-            </p>
-          )
-        ) : suppliers.length === 0 ? (
-          <p className="py-2 text-sm text-muted-foreground">
-            {query.trim() ? t("patients.noResults") : archived ? t("suppliers.emptyArchived") : t("suppliers.empty")}
+        ) : list === null ? (
+          <p className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
+            <LoaderCircleIcon className="size-4 animate-spin" />
+            {t("patients.loading")}
           </p>
+        ) : list.suppliers.length === 0 ? (
+          <p className="py-2 text-sm text-muted-foreground">{query.trim() ? t("patients.noResults") : t("suppliers.empty")}</p>
         ) : (
-          <ul className="flex flex-col divide-y rounded-lg border">
-            {suppliers.map((supplier) => (
-              <SupplierRow
-                key={supplier.id}
-                supplier={supplier}
-                balance={balances.get(supplier.id)}
-                manage={manage}
-                onEdit={() => setOpen({ kind: "edit", supplier })}
-                onResolve={() => setOpen({ kind: "existing", supplier })}
-                onArchive={() => toggleArchived(supplier)}
-              />
-            ))}
-          </ul>
+          <>
+            <ul className="flex flex-col divide-y rounded-lg border">
+              {list.suppliers.map((supplier) => (
+                <SupplierRow
+                  key={supplier.id}
+                  supplier={supplier}
+                  balance={balances.get(supplier.id)}
+                  manage={manage}
+                  onEdit={() => setOpen({ kind: "edit", supplier })}
+                  onResolve={() => setOpen({ kind: "existing", supplier })}
+                  onDelete={() => askDelete(supplier)}
+                />
+              ))}
+            </ul>
+            <ListPagination
+              page={list.page}
+              pageSize={list.pageSize}
+              total={list.total}
+              shown={list.suppliers.length}
+              onPageChange={setPage}
+            />
+          </>
         )}
       </CardContent>
 
@@ -162,6 +177,7 @@ export function SuppliersPage() {
         onReplaced={changed}
         onEdit={(supplier) => setOpen({ kind: "edit", supplier })}
       />
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} onDone={changed} />
     </Card>
   );
 }
@@ -172,7 +188,7 @@ function SupplierRow({
   manage,
   onEdit,
   onResolve,
-  onArchive,
+  onDelete,
 }: {
   supplier: Supplier;
   /** What the clinic owes it; absent without invoices, or when the role may not see expenses. */
@@ -180,7 +196,7 @@ function SupplierRow({
   manage: boolean;
   onEdit: () => void;
   onResolve: () => void;
-  onArchive: () => void;
+  onDelete: () => void;
 }) {
   const { t } = useTranslation();
   const formatMoney = useFormatMoney();
@@ -190,7 +206,6 @@ function SupplierRow({
       <div className="flex items-start gap-3">
         <SupplierDetails supplier={supplier}>
           <SyncBadge state={supplier.syncState} />
-          {supplier.archived && <Badge variant="outline">{t("suppliers.archived")}</Badge>}
         </SupplierDetails>
         {balance && balance.outstanding > 0 && (
           <span className="flex flex-col items-end gap-0.5">
@@ -206,11 +221,12 @@ function SupplierRow({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label={supplier.archived ? t("suppliers.restore") : t("suppliers.archive")}
-              title={supplier.archived ? t("suppliers.restore") : t("suppliers.archive")}
-              onClick={onArchive}
+              className="text-destructive"
+              aria-label={t("payments.delete")}
+              title={t("payments.delete")}
+              onClick={onDelete}
             >
-              {supplier.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
+              <Trash2Icon />
             </Button>
           </div>
         )}

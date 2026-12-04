@@ -34,7 +34,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-const invoiceRoute = getRouteApi("/app/expenses/invoices/$invoiceId");
+const invoiceRoute = getRouteApi("/app/expenses-section/expenses/invoices/$invoiceId");
 
 /** The page of each section's invoices. */
 const SECTION_PAGES = { supplies: "/expenses/supplies", collaborations: "/expenses/collaborations" } as const;

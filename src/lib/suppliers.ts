@@ -7,7 +7,8 @@ import type { SyncState } from "@/lib/patients";
  * The clinic's suppliers and outside collaborators (src-tauri/src/suppliers.rs).
  * Their details (never anything financial) are synced and shared with every clinic
  * that uses the same supplier, so one another clinic added can be found on the
- * server and added instead of typed again. Removing one only archives it here.
+ * server and added instead of typed again. Deleting one, only possible without
+ * invoices, removes it from the clinic's list only.
  *
  * Each call throws a RustMessage (src/i18n/message.ts) on failure.
  */
@@ -43,8 +44,6 @@ interface SupplierDetails extends SupplierInput {
 }
 
 export interface Supplier extends SupplierDetails {
-  /** Removed from the clinic's list. */
-  archived: boolean;
   syncState: SyncState;
   /** Why the server refused it. */
   rejection: RustMessage | null;
@@ -64,13 +63,21 @@ export interface FoundPage {
   hasMore: boolean;
 }
 
-/** The clinic's suppliers whose name or phone contains `query`, by name: those in its list, or the archived ones. */
-export function listSuppliers(query: string, archived = false): Promise<Supplier[]> {
-  return invoke<Supplier[]>("list_suppliers", { query, archived });
+export interface SupplierPage {
+  /** By name. */
+  suppliers: Supplier[];
+  total: number;
+  pageSize: number;
 }
 
-export function getSupplier(id: string): Promise<Supplier> {
-  return invoke<Supplier>("get_supplier", { id });
+/** Every supplier of the clinic whose name or phone contains `query`, by name, e.g. to pick one. */
+export function listSuppliers(query: string): Promise<Supplier[]> {
+  return invoke<Supplier[]>("list_suppliers", { query });
+}
+
+/** Page `page` (from 1) of the clinic's suppliers whose name or phone contains `query`. */
+export function supplierPage(query: string, page: number): Promise<SupplierPage> {
+  return invoke<SupplierPage>("supplier_page", { query, page });
 }
 
 /** Adds a supplier typed here, or changes one (`id`); the next sync sends it. */
@@ -78,8 +85,9 @@ export function saveSupplier(supplier: SupplierInput, id?: string): Promise<Supp
   return invoke<Supplier>("save_supplier", { id: id ?? null, supplier });
 }
 
-export function setSupplierArchived(id: string, archived: boolean): Promise<Supplier> {
-  return invoke<Supplier>("set_supplier_archived", { id, archived });
+/** Refused while an invoice is in its name. */
+export function deleteSupplier(id: string): Promise<void> {
+  return invoke("delete_supplier", { id });
 }
 
 /** Provinces and cities, also offline once fetched (sort them with sortByName). */

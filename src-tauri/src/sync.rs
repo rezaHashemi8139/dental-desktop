@@ -274,7 +274,7 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
     if sent.len() < BATCH {
         let mut statement = db.prepare(&format!(
             "SELECT id, kind, name, mobile, landline, address, city_id, updated_at
-             FROM suppliers WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
+             FROM suppliers WHERE {WAITING} AND archived_at IS NULL ORDER BY updated_at LIMIT ?1"
         ))?;
         for row in statement.query_map([(BATCH - sent.len()) as i64], supplier_to_proto)? {
             let (supplier, updated_at) = row?;

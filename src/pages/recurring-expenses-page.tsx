@@ -23,7 +23,6 @@ import {
   EXPENSE_PAGE_CLASS,
   ExpensePageHeader,
   ExpensePageStatus,
-  ExpensesNav,
 } from "@/components/expense-parts";
 import { usePatientData, userNameIn } from "@/components/patient-parts";
 import { RecurringExpenseDialog } from "@/components/recurring-expense-dialog";
@@ -69,7 +68,6 @@ export function RecurringExpensesPage() {
   );
 
   if (!session) return null;
-  if (error || !data) return <ExpensePageStatus error={error} />;
 
   const record = can(session, "expenses.record");
   const close = () => setOpen(null);
@@ -82,7 +80,6 @@ export function RecurringExpensesPage() {
 
   return (
     <div className={EXPENSE_PAGE_CLASS}>
-      <ExpensesNav />
       <ExpensePageHeader
         title={t("expenses.sections.recurring.title")}
         description={t("expenses.sections.recurring.description")}
@@ -102,18 +99,23 @@ export function RecurringExpensesPage() {
         }
       />
 
-      <RecurringCard
-        recurring={data.recurring}
-        canRecord={record}
-        onPay={(item) => setOpen({ kind: "payment", recurringId: item.id })}
-        onEdit={(item) => setOpen({ kind: "recurring", recurring: item })}
-        onChanged={changed}
-      />
+      {/* The header and payments show at once; the recurring expenses follow. */}
+      {error || !data ? (
+        <ExpensePageStatus error={error} />
+      ) : (
+        <RecurringCard
+          recurring={data.recurring}
+          canRecord={record}
+          onPay={(item) => setOpen({ kind: "payment", recurringId: item.id })}
+          onEdit={(item) => setOpen({ kind: "recurring", recurring: item })}
+          onChanged={changed}
+        />
+      )}
 
       <ExpenseList
         section="recurring"
         version={version}
-        userName={userNameIn(data.users)}
+        userName={userNameIn(data?.users ?? [])}
         canChange={(expense) => canChangeExpense(session, expense.recordedBy)}
         onEdit={(expense) => setOpen({ kind: "payment", expense })}
         onDelete={(expense) =>
@@ -143,7 +145,7 @@ export function RecurringExpensesPage() {
         expense={open?.kind === "payment" ? open.expense : undefined}
         recurringId={open?.kind === "payment" ? open.recurringId : undefined}
         categories={[]}
-        recurring={data.recurring}
+        recurring={data?.recurring ?? []}
         onSaved={changed}
       />
       <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} onDone={changed} />

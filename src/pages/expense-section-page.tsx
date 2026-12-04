@@ -15,7 +15,6 @@ import {
   EXPENSE_PAGE_CLASS,
   ExpensePageHeader,
   ExpensePageStatus,
-  ExpensesNav,
 } from "@/components/expense-parts";
 import { usePatientData, userNameIn } from "@/components/patient-parts";
 import { Button } from "@/components/ui/button";
@@ -43,7 +42,9 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
   );
 
   if (!session) return null;
-  if (error || !data) return <ExpensePageStatus error={error} />;
+  // The header and list show at once; the names and categories follow.
+  const users = data?.users ?? [];
+  const categories = data?.categories ?? [];
 
   const close = () => setOpen(null);
   const changed = () => {
@@ -65,7 +66,6 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
 
   return (
     <div className={EXPENSE_PAGE_CLASS}>
-      <ExpensesNav />
       <ExpensePageHeader
         title={t(`expenses.sections.${section}.title`)}
         description={t(`expenses.sections.${section}.description`)}
@@ -84,11 +84,12 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
           )
         }
       />
+      {error && <ExpensePageStatus error={error} />}
 
       <ExpenseList
         section={section}
         version={version}
-        userName={userNameIn(data.users)}
+        userName={userNameIn(users)}
         canChange={(expense) => canChangeExpense(session, expense.recordedBy)}
         onEdit={(expense) => setOpen({ kind: "expense", expense })}
         onDelete={askDelete}
@@ -99,13 +100,13 @@ export function ExpenseSectionPage({ section }: { section: CategorySection }) {
         onOpenChange={(next) => !next && close()}
         section={section}
         expense={open?.kind === "expense" ? open.expense : undefined}
-        categories={data.categories}
+        categories={categories}
         recurring={[]}
         onSaved={changed}
       />
       <ExpenseCategoriesDialog
         section={section}
-        categories={data.categories}
+        categories={categories}
         open={open?.kind === "categories"}
         onOpenChange={(next) => !next && close()}
         onChanged={() => {

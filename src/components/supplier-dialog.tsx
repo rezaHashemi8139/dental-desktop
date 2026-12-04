@@ -22,7 +22,7 @@ import { SupplierSuggestions } from "@/components/supplier-suggestions";
 import { TextareaField } from "@/components/textarea-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 /** Room for spaces and dashes in a phone number, which Rust drops. */
 const PHONE_INPUT_MAX = 20;
@@ -36,9 +36,10 @@ const FIELD_ERRORS: Record<string, "mobile" | "landline"> = {
 /**
  * Adds a supplier or outside collaborator typed here, or edits one (`supplier`).
  * While a new one's name or phone is typed, the same supplier added by another
- * clinic is offered to pick instead. Only these details are shared with other clinics that use the same supplier,
- * never anything financial. The server refuses a supplier it already has under
- * the same mobile, landline or name in the same city.
+ * clinic is offered to pick instead. Only these details are shared with other
+ * clinics that use the same supplier, never anything financial. The server
+ * refuses a supplier it already has under the same mobile, landline or name in
+ * the same city.
  */
 export function SupplierDialog({
   open,
@@ -53,7 +54,7 @@ export function SupplierDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg">
+      <DialogContent aria-describedby={undefined} className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg">
         {open && <SupplierForm supplier={supplier} onSaved={onSaved} onCancel={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
@@ -124,7 +125,6 @@ function SupplierForm({
     <form className="flex flex-col gap-4" onSubmit={handleSubmit(submit)} noValidate>
       <DialogHeader>
         <DialogTitle>{supplier ? t("suppliers.dialog.editTitle") : t("suppliers.dialog.addTitle")}</DialogTitle>
-        <DialogDescription>{t("suppliers.dialog.description")}</DialogDescription>
       </DialogHeader>
 
       <div className="grid gap-4 sm:grid-cols-[10rem_1fr]">

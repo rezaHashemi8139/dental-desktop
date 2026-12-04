@@ -23,7 +23,7 @@ use crate::message::Message;
 use crate::patients::contains_pattern;
 use crate::payments::{check_reference, is_valid_amount, MAX_AMOUNT, METHODS};
 use crate::roles::{self, EXPENSES_MANAGE_ALL};
-use crate::secure;
+use crate::{secure, suppliers};
 
 pub const SECTION_SUPPLIES: &str = "supplies";
 pub const SECTION_COLLABORATIONS: &str = "collaborations";
@@ -326,10 +326,9 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
         return Err(err("invoices.errors.invalidSection"));
     }
     let supplier = parse_id(&input.supplier_id, "suppliers.errors.notFound")?;
-    let supplier_archived: Option<bool> = db
-        .query_row("SELECT archived_at IS NOT NULL FROM suppliers WHERE id = ?1", [supplier], |row| row.get(0))
-        .optional()
-        .map_err(internal)?;
+    if !suppliers::listed(db, &supplier)? {
+        return Err(err("suppliers.errors.notFound"));
+    }
     if input.issued_at <= 0 {
         return Err(err("invoices.errors.invalidDate"));
     }
@@ -339,10 +338,6 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
     let tx = db.unchecked_transaction().map_err(internal)?;
     let (target, action) = match id {
         None => {
-            // A supplier removed from the list takes no new invoices.
-            if supplier_archived != Some(false) {
-                return Err(err("suppliers.errors.notFound"));
-            }
             let target = *secure::random_bytes::<16>();
             let number: i64 =
                 tx.query_row("SELECT coalesce(max(number), 0) + 1 FROM invoices", [], |row| row.get(0)).map_err(internal)?;
@@ -364,9 +359,6 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
             }
             if existing.canceled_at.is_some() {
                 return Err(err("invoices.errors.canceled"));
-            }
-            if supplier_archived.is_none() {
-                return Err(err("suppliers.errors.notFound"));
             }
             tx.execute(
                 "UPDATE invoices SET supplier_id = ?2, issued_at = ?3, notes = ?4, updated_at = ?5 WHERE id = ?1",
@@ -868,10 +860,6 @@ mod tests {
         other.section = "rent".into();
         assert_eq!(key(&other), "invoices.errors.invalidSection");
 
-        // An archived supplier takes no new invoices.
-        suppliers::set_archived(&db, &lab, true, 2).unwrap();
-        assert_eq!(key(&invoice(&lab, vec![item("X", 1.0, 1.0)])), "suppliers.errors.notFound");
-        suppliers::set_archived(&db, &lab, false, 3).unwrap();
 
         // Only the recorder, or a role managing all, changes an invoice or payment.
         let recorder = session(2, &[roles::EXPENSES_VIEW, roles::EXPENSES_RECORD]);

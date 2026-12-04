@@ -13,7 +13,6 @@ import {
   EXPENSE_PAGE_CLASS,
   ExpensePageHeader,
   ExpensePageStatus,
-  ExpensesNav,
   MoneyTotals,
   OWED_CLASS,
 } from "@/components/expense-parts";
@@ -60,7 +59,6 @@ export function ExpensesPage() {
 
   return (
     <div className={EXPENSE_PAGE_CLASS}>
-      <ExpensesNav />
       <ExpensePageHeader
         title={t("expenses.dashboard.title")}
         description={t("expenses.dashboard.description")}
