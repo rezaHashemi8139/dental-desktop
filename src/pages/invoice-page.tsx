@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowRightIcon, BanIcon, BanknoteIcon, HistoryIcon, PencilIcon, ReceiptIcon, Trash2Icon, WalletIcon } from "lucide-react";
+import { ArrowRightIcon, BanIcon, BanknoteIcon, HistoryIcon, PencilIcon, Trash2Icon, WalletIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
@@ -23,6 +23,7 @@ import {
   EXPENSE_PAGE_CLASS,
   ExpensePageStatus,
   InvoiceStatusBadge,
+  MoneyWords,
   MoneyTotals,
   OWED_CLASS,
   PAID_CLASS,
@@ -93,58 +94,62 @@ export function InvoicePage() {
         <CardHeader>
           <div className="flex flex-wrap items-start gap-3">
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <CardTitle className="flex flex-wrap items-center gap-2">
-                <ReceiptIcon className="size-4 text-muted-foreground" />
-                {t("invoices.details.title", { number })}
+              <CardTitle className="flex flex-wrap items-center gap-2 text-lg">
+                {invoice.supplierName}
                 <InvoiceStatusBadge status={invoice.status} />
               </CardTitle>
               <CardDescription>
-                {invoice.supplierName} · {formatDate(invoice.issuedAt, { dateStyle: "medium" })} ·{" "}
                 {t("payments.recordedBy", { name: userNameIn(users)(invoice.recordedBy) ?? t("treatments.unknown") })}
               </CardDescription>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {changeInvoice && can(session, "suppliers.view") && (
-                <Button variant="outline" onClick={() => setOpen({ kind: "edit" })}>
-                  <PencilIcon data-icon="inline-start" />
-                  {t("payments.edit")}
-                </Button>
-              )}
-              {changeInvoice && (
-                <Button
-                  variant="outline"
-                  onClick={() =>
-                    setConfirm({
-                      title: t("invoices.cancelDialog.title", { number }),
-                      description: t("invoices.cancelDialog.description"),
-                      confirm: t("invoices.cancelDialog.confirm"),
-                      action: () => cancelInvoice(invoice.id),
-                    })
-                  }
-                >
-                  <BanIcon data-icon="inline-start" />
-                  {t("invoices.cancel")}
-                </Button>
-              )}
-              {canChange(invoice.recordedBy) && details.payments.length === 0 && (
-                <Button
-                  variant="destructive"
-                  onClick={() =>
-                    setConfirm({
-                      title: t("invoices.deleteDialog.title", { number }),
-                      description: t("invoices.deleteDialog.description"),
-                      confirm: t("payments.deleteDialog.confirm"),
-                      action: async () => {
-                        await deleteInvoice(invoice.id);
-                        await navigate({ to: sectionPage });
-                      },
-                    })
-                  }
-                >
-                  <Trash2Icon data-icon="inline-start" />
-                  {t("payments.delete")}
-                </Button>
-              )}
+            <div className="flex flex-col items-end gap-2">
+              <span className="text-base font-medium">{formatDate(invoice.issuedAt, { dateStyle: "medium" })}</span>
+              <div className="flex flex-wrap justify-end gap-2">
+                {changeInvoice && can(session, "suppliers.view") && (
+                  <Button variant="outline" onClick={() => setOpen({ kind: "edit" })}>
+                    <PencilIcon data-icon="inline-start" />
+                    {t("payments.edit")}
+                  </Button>
+                )}
+                {changeInvoice && (
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setConfirm({
+                        title: t("invoices.cancelDialog.title", { number }),
+                        description: t("invoices.cancelDialog.description"),
+                        confirm: t("invoices.cancelDialog.confirm"),
+                        action: () => cancelInvoice(invoice.id),
+                      })
+                    }
+                  >
+                    <BanIcon data-icon="inline-start" />
+                    {t("invoices.cancel")}
+                  </Button>
+                )}
+                {/* Its payments go with it: each must be the user's to delete too. */}
+                {canChange(invoice.recordedBy) && details.payments.every((payment) => canChange(payment.recordedBy)) && (
+                  <Button
+                    variant="destructive"
+                    onClick={() =>
+                      setConfirm({
+                        title: t("invoices.deleteDialog.title", { number }),
+                        description: t(
+                          details.payments.length ? "invoices.deleteDialog.withPayments" : "invoices.deleteDialog.description",
+                        ),
+                        confirm: t("payments.deleteDialog.confirm"),
+                        action: async () => {
+                          await deleteInvoice(invoice.id);
+                          await navigate({ to: sectionPage });
+                        },
+                      })
+                    }
+                  >
+                    <Trash2Icon data-icon="inline-start" />
+                    {t("payments.delete")}
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
         </CardHeader>
@@ -158,7 +163,7 @@ export function InvoicePage() {
       <PaymentsCard
         details={details}
         userName={userNameIn(users)}
-        canAdd={!canceled && can(session, "expenses.record")}
+        canAdd={!canceled && invoice.remaining > 0 && can(session, "expenses.record")}
         canChange={(payment) => canChange(payment.recordedBy)}
         onAdd={() => setOpen({ kind: "payment" })}
         onEdit={(payment) => setOpen({ kind: "payment", payment })}
@@ -201,6 +206,7 @@ function InvoiceTotals({ invoice }: { invoice: Invoice }) {
   const remaining = invoice.status === "canceled" ? 0 : invoice.remaining;
   return (
     <MoneyTotals
+      words
       totals={[
         { label: t("invoices.totals.total"), value: invoice.total },
         { label: t("invoices.totals.paid"), value: invoice.paid, className: PAID_CLASS },
@@ -234,8 +240,14 @@ function ItemsTable({ details }: { details: InvoiceDetails }) {
               <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">
                 {item.quantity.toLocaleString(language.code)} {item.unit}
               </td>
-              <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">{formatMoney(item.unitPrice)}</td>
-              <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">{formatMoney(item.total)}</td>
+              <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">
+                {formatMoney(item.unitPrice)}
+                <MoneyWords value={item.unitPrice} />
+              </td>
+              <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">
+                {formatMoney(item.total)}
+                <MoneyWords value={item.total} />
+              </td>
             </tr>
           ))}
         </tbody>
@@ -294,6 +306,7 @@ function PaymentsCard({
                       <span className="font-semibold tabular-nums">{formatMoney(payment.amount)}</span>
                       <Badge variant="secondary">{t(`payments.methods.${payment.method}`)}</Badge>
                     </div>
+                    <MoneyWords value={payment.amount} />
                     <div className="text-xs text-muted-foreground">
                       {formatDate(payment.paidAt, { dateStyle: "medium", timeStyle: "short" })}
                       {" · "}

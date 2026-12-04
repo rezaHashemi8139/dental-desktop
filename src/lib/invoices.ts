@@ -173,3 +173,8 @@ export function deleteInvoicePayment(id: string): Promise<void> {
 export function supplierBalances(): Promise<SupplierBalance[]> {
   return invoke<SupplierBalance[]>("supplier_balances");
 }
+
+/** The units already written on invoice items, the most used first. */
+export function invoiceUnits(): Promise<string[]> {
+  return invoke<string[]>("invoice_units");
+}

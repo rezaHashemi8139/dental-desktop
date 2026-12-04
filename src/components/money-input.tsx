@@ -18,20 +18,17 @@ interface MoneyInputProps extends Omit<ComponentProps<typeof Input>, "value" | "
   value: number | null;
   /** Called with the stored amount: typing 125,000 with Toman gives 1,250,000. */
   onChange: (stored: number | null) => void;
-  /**
-   * Where the amount in words goes: below the input (the default), or only in its
-   * tooltip, e.g. in a row of inputs that must stay on one line.
-   */
-  words?: "below" | "tooltip";
+  /** Whether the currency unit shows inside the input; hide it where the label names it. */
+  showUnit?: boolean;
 }
 
 /**
  * Amount input in the currency chosen in Settings. Takes and returns stored
  * numbers; the user sees and types the chosen currency (see src/i18n/currency.ts).
  * Accepts Persian, Arabic and Latin digits, groups the digits in threes while
- * typing, and shows the amount in words (see `words`).
+ * typing, and shows the amount in words below.
  */
-export function MoneyInput({ value, onChange, words: wordsAt = "below", className, ref, ...inputProps }: MoneyInputProps) {
+export function MoneyInput({ value, onChange, showUnit = true, className, ref, ...inputProps }: MoneyInputProps) {
   const { language } = useLanguage();
   const { currency } = useCurrency();
   const unit = useCurrencyUnit();
@@ -100,20 +97,21 @@ export function MoneyInput({ value, onChange, words: wordsAt = "below", classNam
     <div className="flex flex-col gap-1">
       <div className="relative">
         <Input
-          title={wordsAt === "tooltip" ? (words ?? undefined) : undefined}
           {...inputProps}
           ref={setRefs}
           inputMode="decimal"
           autoComplete="off"
-          className={cn("pe-16", className)}
+          className={cn(showUnit && "pe-16", className)}
           value={text}
           onChange={handleChange}
         />
-        <span className="pointer-events-none absolute inset-y-0 inset-e-3 flex items-center text-xs text-muted-foreground">
-          {unit}
-        </span>
+        {showUnit && (
+          <span className="pointer-events-none absolute inset-y-0 inset-e-3 flex items-center text-xs text-muted-foreground">
+            {unit}
+          </span>
+        )}
       </div>
-      {words && wordsAt === "below" && <p className="text-xs text-muted-foreground">{words}</p>}
+      {words && <p className="text-xs text-muted-foreground">{words}</p>}
     </div>
   );
 }

@@ -605,6 +605,12 @@ fn supplier_balances(state: State<'_, AuthState>) -> Result<Vec<invoices::Suppli
     with_permission(&state, roles::EXPENSES_VIEW, |session| invoices::supplier_balances(&session.db))
 }
 
+/// The units already written on invoice items, to pick from.
+#[tauri::command]
+fn invoice_units(state: State<'_, AuthState>) -> Result<Vec<String>, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| invoices::units(&session.db))
+}
+
 // --- Suppliers (suppliers.rs): their details synced and shared with other clinics -
 
 /// Every supplier of the clinic matching `query`, e.g. to pick one.
@@ -2265,6 +2271,7 @@ pub fn run() {
             save_invoice_payment,
             delete_invoice_payment,
             supplier_balances,
+            invoice_units,
             list_suppliers,
             save_supplier,
             supplier_page,

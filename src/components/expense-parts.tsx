@@ -4,7 +4,7 @@ import { LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Session } from "@/auth/session";
 import { can } from "@/auth/store";
-import { useFormatMoney } from "@/i18n/currency";
+import { useFormatMoney, useMoneyInWords } from "@/i18n/currency";
 import { translateMessage, type RustMessage } from "@/i18n/message";
 import type { InvoiceStatus } from "@/lib/invoices";
 import { cn } from "@/lib/utils";
@@ -83,8 +83,8 @@ export interface MoneyTotal {
   className?: string;
 }
 
-/** Amounts side by side, e.g. invoiced, paid and remaining. */
-export function MoneyTotals({ totals }: { totals: MoneyTotal[] }) {
+/** Amounts side by side, e.g. invoiced, paid and remaining; with `words`, each also in words. */
+export function MoneyTotals({ totals, words }: { totals: MoneyTotal[]; words?: boolean }) {
   const formatMoney = useFormatMoney();
   return (
     <dl
@@ -97,10 +97,21 @@ export function MoneyTotals({ totals }: { totals: MoneyTotal[] }) {
           <dd className={cn("truncate text-sm font-semibold tabular-nums sm:text-base", total.className)}>
             {formatMoney(total.value)}
           </dd>
+          {words && (
+            <dd>
+              <MoneyWords value={total.value} />
+            </dd>
+          )}
         </div>
       ))}
     </dl>
   );
+}
+
+/** An amount in words, small and faint, to read under its figure. */
+export function MoneyWords({ value }: { value: number }) {
+  const words = useMoneyInWords()(value);
+  return words && <span className="block text-xs font-normal whitespace-normal text-muted-foreground/70">{words}</span>;
 }
 
 /** The colors of an amount still owed and of an amount paid. */

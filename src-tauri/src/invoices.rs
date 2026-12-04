@@ -1,13 +1,13 @@
 //! Suppliers' invoices (suppliers.rs): medical materials bought, and work of outside
 //! collaborators such as labs. An invoice has items (name, unit, quantity, unit
-//! price) and is paid by any number of payments. Nothing derived is stored: an
+//! price) and is paid by any number of payments, never more than its total. Nothing derived is stored: an
 //! item's total is its quantity times its unit price, an invoice's total the sum of
 //! its items, what was paid the sum of its payments, and what remains the
 //! difference, so changing or deleting anything can never leave a total behind.
 //!
 //! Every change to an invoice or its payments is kept in `invoice_log`, with the
-//! record as it became (or was, for a deletion). An invoice with payments is
-//! canceled rather than deleted.
+//! record as it became (or was, for a deletion). Deleting an invoice deletes its
+//! payments too.
 //!
 //! Financial data: kept in the local database only (localdb::LOCAL_ONLY_TABLES),
 //! never sent to the server. Who may see and record invoices depends on their role
@@ -162,6 +162,14 @@ pub struct InvoiceSummary {
     pub recorded_by: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Refused with `key` when more was paid on `invoice` than its total.
+fn check_not_overpaid(invoice: &InvoiceSummary, key: &str) -> Result<(), Message> {
+    if invoice.paid > invoice.total + MONEY_EPSILON {
+        return Err(err(key));
+    }
+    Ok(())
 }
 
 /// What is owed, by the totals of an invoice: (remaining, status).
@@ -319,7 +327,8 @@ fn check_items(items: &[ItemInput]) -> Result<Vec<ItemInput>, Message> {
 }
 
 /// Records an invoice (no `id`), with the next number, or changes one that is not
-/// canceled: its items are replaced by `input`'s. It stays in its section.
+/// canceled: its items are replaced by `input`'s, refused if they total less than was paid.
+/// It stays in its section.
 pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &InvoiceInput, now: i64) -> Result<InvoiceSummary, Message> {
     let section = input.section.as_str();
     if !SECTIONS.contains(&section) {
@@ -378,6 +387,7 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
         .map_err(internal)?;
     }
     let saved = find(&tx, &target)?.ok_or_else(|| internal("saved invoice not found"))?;
+    check_not_overpaid(&saved, "invoices.errors.totalBelowPaid")?;
     log_invoice(&tx, session, &target, action, &saved, now)?;
     tx.commit().map_err(internal)?;
     Ok(saved)
@@ -406,14 +416,16 @@ pub fn delete(db: &Connection, session: &SessionInfo, id: &str, now: i64) -> Res
     let target = parse_id(id, "invoices.errors.notFound")?;
     let existing = find(db, &target)?.ok_or_else(|| err("invoices.errors.notFound"))?;
     check_change(session, &existing.recorded_by)?;
-    let payments: i64 = db
-        .query_row("SELECT count(*) FROM invoice_payments WHERE invoice_id = ?1", [target], |row| row.get(0))
-        .map_err(internal)?;
-    if payments > 0 {
-        return Err(err("invoices.errors.hasPayments"));
+    let payments = payments_of(db, &target)?;
+    for payment in &payments {
+        check_change(session, &payment.recorded_by)?;
     }
     let tx = db.unchecked_transaction().map_err(internal)?;
+    for payment in &payments {
+        log_payment(&tx, session, &target, payment, ACTION_DELETE, now)?;
+    }
     log_invoice(&tx, session, &target, ACTION_DELETE, &existing, now)?;
+    tx.execute("DELETE FROM invoice_payments WHERE invoice_id = ?1", [target]).map_err(internal)?;
     tx.execute("DELETE FROM invoice_items WHERE invoice_id = ?1", [target]).map_err(internal)?;
     tx.execute("DELETE FROM invoices WHERE id = ?1", [target]).map_err(internal)?;
     tx.commit().map_err(internal)
@@ -543,7 +555,7 @@ fn find_payment(db: &Connection, id: &[u8]) -> Result<Option<Payment>, Message> 
 }
 
 /// Records a payment of an invoice that is not canceled (no `id`), or changes one.
-/// More than what remains may be paid: the invoice is then overpaid.
+/// Refused if the invoice's payments would then total more than the invoice.
 pub fn save_payment(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &PaymentInput, now: i64) -> Result<Payment, Message> {
     let invoice = parse_id(&input.invoice_id, "invoices.errors.notFound")?;
     let existing_invoice = find(db, &invoice)?.ok_or_else(|| err("invoices.errors.notFound"))?;
@@ -595,6 +607,7 @@ pub fn save_payment(db: &Connection, session: &SessionInfo, id: Option<&str>, in
             (target, ACTION_UPDATE)
         }
     };
+    check_not_overpaid(&find(&tx, &invoice)?.ok_or_else(|| internal("paid invoice not found"))?, "invoices.errors.overpaid")?;
     let saved = find_payment(&tx, &target)?.ok_or_else(|| internal("saved payment not found"))?;
     log_payment(&tx, session, &invoice, &saved, action, now)?;
     tx.commit().map_err(internal)?;
@@ -640,15 +653,19 @@ pub struct InvoiceDetails {
     pub log: Vec<LogEntry>,
 }
 
+/// The payments of `invoice`, the latest first.
+fn payments_of(db: &Connection, invoice: &[u8]) -> Result<Vec<Payment>, Message> {
+    db.prepare(&format!(
+        "SELECT {PAYMENT_COLUMNS} FROM invoice_payments WHERE invoice_id = ?1 ORDER BY paid_at DESC, created_at DESC"
+    ))
+    .and_then(|mut statement| statement.query_map([invoice], payment_from_row)?.collect())
+    .map_err(internal)
+}
+
 pub fn details(db: &Connection, id: &str) -> Result<InvoiceDetails, Message> {
     let target = parse_id(id, "invoices.errors.notFound")?;
     let invoice = find(db, &target)?.ok_or_else(|| err("invoices.errors.notFound"))?;
-    let payments = db
-        .prepare(&format!(
-            "SELECT {PAYMENT_COLUMNS} FROM invoice_payments WHERE invoice_id = ?1 ORDER BY paid_at DESC, created_at DESC"
-        ))
-        .and_then(|mut statement| statement.query_map([target], payment_from_row)?.collect())
-        .map_err(internal)?;
+    let payments = payments_of(db, &target)?;
     let log = db
         .prepare(
             "SELECT entity, entity_id, action, recorded_by, recorded_at FROM invoice_log WHERE invoice_id = ?1
@@ -711,6 +728,15 @@ pub fn supplier_balances(db: &Connection) -> Result<Vec<SupplierBalance>, Messag
     let mut balances: Vec<SupplierBalance> = rows.collect::<rusqlite::Result<_>>().map_err(internal)?;
     balances.sort_by(|a, b| b.outstanding.total_cmp(&a.outstanding).then_with(|| a.supplier_name.cmp(&b.supplier_name)));
     Ok(balances)
+}
+
+/// The units written on invoice items so far, the most used first, to pick from on the next ones.
+pub fn units(db: &Connection) -> Result<Vec<String>, Message> {
+    let mut statement = db
+        .prepare("SELECT unit FROM invoice_items WHERE unit <> '' GROUP BY unit ORDER BY count(*) DESC, unit")
+        .map_err(internal)?;
+    let rows = statement.query_map([], |row| row.get(0)).map_err(internal)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(internal)
 }
 
 #[cfg(test)]
@@ -795,14 +821,18 @@ mod tests {
         save_payment(&db, &user, None, &payment(&first.id, 2_750_166.67), 4).unwrap();
         assert_eq!(details(&db, &first.id).unwrap().invoice.status, STATUS_PAID);
 
-        // Changing a payment changes what remains at once; paying more is overpaying.
-        save_payment(&db, &user, Some(&paid.id), &payment(&first.id, 1_500_000.0), 5).unwrap();
-        let over = details(&db, &first.id).unwrap().invoice;
-        assert_eq!((over.remaining, over.status.as_str()), (-500_000.0, STATUS_OVERPAID));
+        // Payments never total more than the invoice; a change of one counts at once.
+        let overpaid = |id: Option<&str>, amount: f64| save_payment(&db, &user, id, &payment(&first.id, amount), 5).unwrap_err().key;
+        assert_eq!(overpaid(Some(&paid.id), 1_500_000.0), "invoices.errors.overpaid");
+        assert_eq!(overpaid(None, 0.01), "invoices.errors.overpaid");
+        save_payment(&db, &user, Some(&paid.id), &payment(&first.id, 500_000.0), 5).unwrap();
+        assert_eq!(details(&db, &first.id).unwrap().invoice.remaining, 500_000.0);
         delete_payment(&db, &user, &paid.id, 6).unwrap();
         assert_eq!(details(&db, &first.id).unwrap().invoice.remaining, 1_000_000.0);
 
-        // Editing replaces the items.
+        // Editing replaces the items, never below what was paid.
+        let below = save(&db, &user, Some(&first.id), &invoice(&lab, vec![item("Gloves", 1.0, 1_000.0)]), 7);
+        assert_eq!(below.unwrap_err().key, "invoices.errors.totalBelowPaid");
         let edited = save(&db, &user, Some(&first.id), &invoice(&lab, vec![item("Gloves", 1.0, 2_750_166.67)]), 7).unwrap();
         assert_eq!((edited.number, edited.total, edited.status.as_str()), (1, 2_750_166.67, STATUS_PAID));
         assert_eq!(details(&db, &first.id).unwrap().items.len(), 1);
@@ -817,6 +847,18 @@ mod tests {
     }
 
     #[test]
+    fn units_come_from_the_items() {
+        let db = database("units");
+        let user = manager();
+        let lab = supplier(&db, "Lab");
+        assert!(units(&db).unwrap().is_empty());
+        let unit = |unit: &str| ItemInput { unit: unit.into(), ..item("Glue", 1.0, 1.0) };
+        save(&db, &user, None, &invoice(&lab, vec![unit(" gram "), unit("box"), unit("")]), 1).unwrap();
+        save(&db, &user, None, &invoice(&lab, vec![unit("gram")]), 2).unwrap();
+        assert_eq!(units(&db).unwrap(), ["gram", "box"], "trimmed, the most used first, none without a unit");
+    }
+
+    #[test]
     fn canceling_and_deleting_keep_the_history() {
         let db = database("cancel");
         let user = manager();
@@ -825,7 +867,6 @@ mod tests {
         let paid = save(&db, &user, None, &invoice(&lab, vec![item("Bridge", 1.0, 5_000.0)]), 2).unwrap();
         save_payment(&db, &user, None, &payment(&paid.id, 2_000.0), 3).unwrap();
 
-        assert_eq!(delete(&db, &user, &paid.id, 4).unwrap_err().key, "invoices.errors.hasPayments");
         let canceled = cancel(&db, &user, &paid.id, 4).unwrap();
         assert_eq!((canceled.status.as_str(), canceled.remaining), (STATUS_CANCELED, -2_000.0));
         assert_eq!(save_payment(&db, &user, None, &payment(&paid.id, 1.0), 5).unwrap_err().key, "invoices.errors.canceled");
@@ -843,6 +884,19 @@ mod tests {
         assert_eq!(kept, 2, "created and deleted");
         let items: i64 = db.query_row("SELECT count(*) FROM invoice_items", [], |row| row.get(0)).unwrap();
         assert_eq!(items, 1, "only the canceled invoice's");
+
+        // Deleting one with payments deletes them too; the log keeps them.
+        delete(&db, &user, &paid.id, 7).unwrap();
+        let payments: i64 = db.query_row("SELECT count(*) FROM invoice_payments", [], |row| row.get(0)).unwrap();
+        assert_eq!(payments, 0);
+        let logged: Vec<(String, String)> = db
+            .prepare("SELECT entity, action FROM invoice_log WHERE invoice_id = ?1 AND recorded_at = 7 ORDER BY rowid")
+            .unwrap()
+            .query_map([parse_id(&paid.id, "").unwrap()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(logged, [(ENTITY_PAYMENT.to_owned(), ACTION_DELETE.to_owned()), (ENTITY_INVOICE.to_owned(), ACTION_DELETE.to_owned())]);
     }
 
     #[test]
@@ -872,5 +926,9 @@ mod tests {
         assert_eq!(save_payment(&db, &stranger, Some(&paid.id), &payment(&saved.id, 1.0), 6).unwrap_err().key, "invoices.errors.notAllowed");
         delete_payment(&db, &user, &paid.id, 7).unwrap();
         assert_eq!(save_payment(&db, &user, None, &payment(&saved.id, 0.0), 8).unwrap_err().key, "payments.errors.invalidAmount");
+        // Deleting an invoice deletes its payments: each must be the session's to change.
+        save_payment(&db, &user, None, &payment(&saved.id, 5.0), 9).unwrap();
+        assert_eq!(delete(&db, &recorder, &saved.id, 10).unwrap_err().key, "invoices.errors.notAllowed");
+        delete(&db, &user, &saved.id, 10).unwrap();
     }
 }

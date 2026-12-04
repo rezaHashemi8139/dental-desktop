@@ -20,7 +20,8 @@ interface InvoicePaymentFormProps {
 
 /**
  * Records a payment of a supplier's invoice, or edits one (`payment`). A new one
- * starts at what is still owed; paying more is allowed. Saved on this computer only.
+ * starts at what is still owed; the payments may not total more than the invoice.
+ * Saved on this computer only.
  */
 export function InvoicePaymentDialog({
   open,
@@ -72,7 +73,9 @@ function InvoicePaymentForm({ invoice, payment, onSaved, onCancel }: InvoicePaym
       );
       onSaved();
     } catch (e) {
-      setError(toRustMessage(e));
+      const message = toRustMessage(e);
+      if (message.key === "invoices.errors.overpaid") form.setError("amount", { message: message.key }, { shouldFocus: true });
+      else setError(message);
     }
   }
 

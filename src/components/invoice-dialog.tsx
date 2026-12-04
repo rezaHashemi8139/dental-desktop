@@ -5,7 +5,7 @@ import { LoaderCircleIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { invoiceSchema, type InvoiceFormValues, type InvoiceValues } from "@/auth/schemas";
 import { atLocalTime, localIsoDate } from "@/i18n/calendar";
-import { parseAmount, useFormatMoney } from "@/i18n/currency";
+import { parseAmount, useCurrencyUnit, useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
 import { fieldError } from "@/lib/form";
@@ -13,6 +13,7 @@ import {
   INVOICE_ITEMS_MAX,
   ITEM_NAME_MAX,
   ITEM_UNIT_MAX,
+  invoiceUnits,
   itemTotal,
   saveInvoice,
   type Invoice,
@@ -28,6 +29,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 /** Longest notes (MAX_NOTES_CHARS in src-tauri/src/invoices.rs). */
 const NOTES_MAX = 1000;
@@ -35,6 +37,9 @@ const NOTES_MAX = 1000;
 const QUANTITY_INPUT_MAX = 16;
 /** The time of day an invoice's date is saved at. */
 const ISSUED_TIME = "12:00";
+/** UnitField's choices besides the units: a unit is trimmed, so it never starts with a space. */
+const NO_UNIT = " none";
+const NEW_UNIT = " new";
 
 interface InvoiceFormProps {
   section: InvoiceSection;
@@ -68,6 +73,9 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
   const [error, setError] = useState<RustMessage | null>(null);
   // The clinic's suppliers that are not archived; null while loading.
   const [suppliers, setSuppliers] = useState<Supplier[] | null>(null);
+  const [units, setUnits] = useState<string[]>([]);
+  const currencyUnit = useCurrencyUnit();
+  const unitPriceLabel = `${t("invoices.items.unitPrice")} (${currencyUnit})`;
   const quantityText = (quantity: number) => quantity.toLocaleString(language.code, { useGrouping: false });
   const emptyItem = { name: "", unit: "", quantity: quantityText(1), unitPrice: null };
   const {
@@ -93,6 +101,11 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
     listSuppliers("").then(
       (list) => current && setSuppliers(list),
       (e) => current && setError(toRustMessage(e)),
+    );
+    // Without them, units are typed.
+    invoiceUnits().then(
+      (list) => current && setUnits(list),
+      () => {},
     );
     return () => {
       current = false;
@@ -182,7 +195,7 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
           <span>{t("invoices.items.name")}</span>
           <span>{t("invoices.items.unit")}</span>
           <span>{t("invoices.items.quantity")}</span>
-          <span>{t("invoices.items.unitPrice")}</span>
+          <span>{unitPriceLabel}</span>
           <span className="text-end">{t("invoices.items.total")}</span>
         </div>
         {items.fields.map((field, index) => {
@@ -190,7 +203,8 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
           const rowError = itemErrors?.name ?? itemErrors?.quantity ?? itemErrors?.unitPrice;
           return (
             <div key={field.id} className="flex flex-col gap-1">
-              <div className="grid grid-cols-2 items-center gap-2 sm:grid-cols-[1fr_6rem_6rem_9rem_7rem_2rem]">
+              {/* Aligned at the top: the price's amount in words below it leaves the inputs on one line. */}
+              <div className="grid grid-cols-2 items-start gap-2 sm:grid-cols-[1fr_6rem_6rem_9rem_7rem_2rem]">
                 <Input
                   className="col-span-2 sm:col-span-1"
                   placeholder={t("invoices.items.name")}
@@ -199,11 +213,10 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
                   maxLength={ITEM_NAME_MAX}
                   {...register(`items.${index}.name`)}
                 />
-                <Input
-                  placeholder={t("invoices.items.unitPlaceholder")}
-                  aria-label={t("invoices.items.unit")}
-                  maxLength={ITEM_UNIT_MAX}
-                  {...register(`items.${index}.unit`)}
+                <Controller
+                  control={control}
+                  name={`items.${index}.unit`}
+                  render={({ field: unit }) => <UnitField units={units} value={unit.value} onChange={unit.onChange} />}
                 />
                 <Input
                   inputMode="decimal"
@@ -217,9 +230,9 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
                   name={`items.${index}.unitPrice`}
                   render={({ field: price }) => (
                     <MoneyInput
-                      words="tooltip"
+                      showUnit={false}
                       ref={price.ref}
-                      aria-label={t("invoices.items.unitPrice")}
+                      aria-label={unitPriceLabel}
                       aria-invalid={!!itemErrors?.unitPrice}
                       value={price.value}
                       onChange={price.onChange}
@@ -231,7 +244,7 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  className="text-destructive"
+                  className="mt-1 text-destructive"
                   aria-label={t("invoices.items.remove")}
                   title={t("invoices.items.remove")}
                   disabled={items.fields.length === 1}
@@ -290,6 +303,49 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
 
 type FormControl = Control<InvoiceFormValues, unknown, InvoiceValues>;
 
+/** An item's unit, picked from those used before; "new unit" turns the list into an input. */
+function UnitField({ units, value, onChange }: { units: string[]; value: string; onChange: (unit: string) => void }) {
+  const { t } = useTranslation();
+  const [typing, setTyping] = useState(false);
+
+  if (typing || units.length === 0 || (value !== "" && !units.includes(value))) {
+    return (
+      <Input
+        autoFocus={typing}
+        placeholder={t("invoices.items.unitPlaceholder")}
+        aria-label={t("invoices.items.unit")}
+        maxLength={ITEM_UNIT_MAX}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        // Left empty: back to the list.
+        onBlur={() => value.trim() === "" && setTyping(false)}
+      />
+    );
+  }
+  return (
+    <Select
+      value={value}
+      onValueChange={(next) => {
+        if (next === NEW_UNIT) setTyping(true);
+        else onChange(next === NO_UNIT ? "" : next);
+      }}
+    >
+      <SelectTrigger aria-label={t("invoices.items.unit")}>
+        <SelectValue placeholder={t("invoices.items.unit")} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={NO_UNIT}>{t("invoices.items.noUnit")}</SelectItem>
+        {units.map((unit) => (
+          <SelectItem key={unit} value={unit}>
+            {unit}
+          </SelectItem>
+        ))}
+        <SelectItem value={NEW_UNIT}>{t("invoices.items.newUnit")}</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
 /** An item's total as typed so far; 0 while its quantity or price is not a number yet. */
 function typedTotal(item: InvoiceFormValues["items"][number], languageCode: string): number {
   const quantity = parseAmount(item.quantity, languageCode);
@@ -300,7 +356,7 @@ function ItemTotal({ control, index }: { control: FormControl; index: number }) 
   const { language } = useLanguage();
   const formatMoney = useFormatMoney();
   const item = useWatch({ control, name: `items.${index}` });
-  return <span className="truncate text-end text-sm tabular-nums">{formatMoney(typedTotal(item, language.code))}</span>;
+  return <span className="truncate text-end text-sm leading-9 tabular-nums">{formatMoney(typedTotal(item, language.code))}</span>;
 }
 
 function InvoiceTotal({ control }: { control: FormControl }) {
