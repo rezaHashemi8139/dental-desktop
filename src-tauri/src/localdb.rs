@@ -383,6 +383,117 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql("ALTER TABLE pending_members ADD COLUMN medical_code TEXT NOT NULL DEFAULT '';  -- '' for none"),
     // 24: a patient's optional landline phone, synced like their phone ('' for none).
     Migration::Sql("ALTER TABLE patients ADD COLUMN landline TEXT NOT NULL DEFAULT '';"),
+    // 25: the clinic's own expenses: recurring ones, general purchases, services (expenses.rs). Financial: local only.
+    Migration::Sql("CREATE TABLE expense_categories (
+        id         BLOB PRIMARY KEY,      -- random, 16 bytes
+        section    TEXT NOT NULL,         -- one of expenses::CATEGORY_SECTIONS
+        name       TEXT NOT NULL,
+        created_at INTEGER NOT NULL,      -- unix milliseconds
+        updated_at INTEGER NOT NULL       -- unix milliseconds
+    );
+    CREATE TABLE recurring_expenses (
+        id             BLOB PRIMARY KEY,  -- random, 16 bytes
+        name           TEXT NOT NULL,     -- e.g. rent, electricity
+        amount         REAL NOT NULL,     -- usual stored amount (src/i18n/currency.ts); 0 if it varies
+        interval_unit  TEXT NOT NULL,     -- one of expenses::INTERVAL_UNITS
+        interval_count INTEGER NOT NULL,  -- paid every interval_count interval_units
+        notes          TEXT NOT NULL DEFAULT '',
+        archived_at    INTEGER,           -- unix milliseconds: no longer paid; NULL while in use
+        created_at     INTEGER NOT NULL,  -- unix milliseconds
+        updated_at     INTEGER NOT NULL   -- unix milliseconds
+    );
+    CREATE TABLE expenses (
+        id           BLOB PRIMARY KEY,    -- random, 16 bytes
+        section      TEXT NOT NULL,       -- one of expenses::SECTIONS
+        category_id  BLOB,                -- expense_categories.id of the same section, if any
+        recurring_id BLOB,                -- recurring_expenses.id, for a payment of a recurring expense
+        title        TEXT NOT NULL,
+        amount       REAL NOT NULL,       -- stored amount (src/i18n/currency.ts), always positive
+        method       TEXT NOT NULL,       -- one of payments::METHODS
+        paid_at      INTEGER NOT NULL,    -- unix milliseconds
+        reference    TEXT NOT NULL DEFAULT '',  -- tracking code; '' for none
+        payee        TEXT NOT NULL DEFAULT '',  -- who was paid, e.g. a repair shop; '' if not given
+        notes        TEXT NOT NULL DEFAULT '',
+        recorded_by  BLOB NOT NULL,       -- server user id (users.id) of who recorded it
+        created_at   INTEGER NOT NULL,    -- unix milliseconds
+        updated_at   INTEGER NOT NULL     -- unix milliseconds
+    );
+    CREATE INDEX expenses_section ON expenses (section, paid_at);
+    CREATE INDEX expenses_recurring ON expenses (recurring_id, paid_at);"),
+    // 26: suppliers of materials and outside collaborators (labs...), synced (suppliers.rs, sync.rs):
+    // their details are shared with every clinic that uses them. Never anything financial.
+    Migration::Sql("CREATE TABLE suppliers (
+        id              BLOB PRIMARY KEY, -- the same id as on the server, random 16 bytes
+        kind            TEXT NOT NULL,    -- one of suppliers::KINDS
+        name            TEXT NOT NULL,
+        mobile          TEXT NOT NULL DEFAULT '',  -- '09' and 9 digits, or ''
+        landline        TEXT NOT NULL DEFAULT '',  -- area code and number, 11 digits, or ''
+        address         TEXT NOT NULL DEFAULT '',
+        city_id         INTEGER NOT NULL DEFAULT 0,  -- the server's City.id; 0 for none
+        archived_at     INTEGER,          -- unix milliseconds: removed from this clinic's list. Local only.
+        rejected_reason TEXT NOT NULL DEFAULT '',  -- RejectedRecord.reason while sync_state is 'rejected'
+        existing_id     BLOB,             -- RejectedRecord.existing_id: the supplier it duplicates
+        created_at      INTEGER NOT NULL, -- unix milliseconds
+        updated_at      INTEGER NOT NULL, -- unix milliseconds; the latest change wins when syncing
+        sync_state      TEXT NOT NULL DEFAULT 'new'
+    );
+    -- The server's provinces and cities, kept for picking a supplier's city offline (suppliers.rs). Local only.
+    CREATE TABLE cities (
+        id            INTEGER PRIMARY KEY, -- City.id
+        name          TEXT NOT NULL,
+        province_id   INTEGER NOT NULL,
+        province_name TEXT NOT NULL
+    );"),
+    // 27: invoices of suppliers, their items, and what was paid on them (invoices.rs), with a log of
+    // every change to them. Financial: local only.
+    Migration::Sql("CREATE TABLE invoices (
+        id          BLOB PRIMARY KEY,     -- random, 16 bytes
+        number      INTEGER NOT NULL,     -- shown to users: one more than the highest so far
+        section     TEXT NOT NULL,        -- one of invoices::SECTIONS
+        supplier_id BLOB NOT NULL,        -- suppliers.id
+        issued_at   INTEGER NOT NULL,     -- unix milliseconds
+        notes       TEXT NOT NULL DEFAULT '',
+        canceled_at INTEGER,              -- unix milliseconds; its items then count for nothing
+        recorded_by BLOB NOT NULL,        -- server user id (users.id) of who recorded it
+        created_at  INTEGER NOT NULL,     -- unix milliseconds
+        updated_at  INTEGER NOT NULL      -- unix milliseconds
+    );
+    CREATE INDEX invoices_supplier ON invoices (supplier_id, issued_at);
+    CREATE INDEX invoices_issued ON invoices (section, issued_at);
+    CREATE TABLE invoice_items (
+        id         BLOB PRIMARY KEY,      -- random, 16 bytes
+        invoice_id BLOB NOT NULL,         -- invoices.id
+        position   INTEGER NOT NULL,      -- order on the invoice, from 0
+        name       TEXT NOT NULL,
+        unit       TEXT NOT NULL DEFAULT '',  -- e.g. piece, box, kg; '' if not given
+        quantity   REAL NOT NULL,
+        unit_price REAL NOT NULL          -- stored amount (src/i18n/currency.ts); the item's total is computed
+    );
+    CREATE INDEX invoice_items_invoice ON invoice_items (invoice_id, position);
+    CREATE TABLE invoice_payments (
+        id          BLOB PRIMARY KEY,     -- random, 16 bytes
+        invoice_id  BLOB NOT NULL,        -- invoices.id
+        amount      REAL NOT NULL,        -- stored amount (src/i18n/currency.ts), always positive
+        method      TEXT NOT NULL,        -- one of payments::METHODS
+        paid_at     INTEGER NOT NULL,     -- unix milliseconds
+        reference   TEXT NOT NULL DEFAULT '',  -- tracking code; '' for none
+        notes       TEXT NOT NULL DEFAULT '',  -- what it was for
+        recorded_by BLOB NOT NULL,        -- server user id (users.id) of who recorded it
+        created_at  INTEGER NOT NULL,     -- unix milliseconds
+        updated_at  INTEGER NOT NULL      -- unix milliseconds
+    );
+    CREATE INDEX invoice_payments_invoice ON invoice_payments (invoice_id, paid_at);
+    CREATE TABLE invoice_log (
+        id          BLOB PRIMARY KEY,     -- random, 16 bytes
+        invoice_id  BLOB NOT NULL,        -- the invoice it is about
+        entity      TEXT NOT NULL,        -- 'invoice' or 'payment'
+        entity_id   BLOB NOT NULL,        -- invoices.id or invoice_payments.id
+        action      TEXT NOT NULL,        -- one of invoices::LOG_ACTIONS
+        data        TEXT NOT NULL,        -- JSON: the record after the change; before it for a deletion
+        recorded_by BLOB NOT NULL,        -- server user id (users.id) of who made the change
+        recorded_at INTEGER NOT NULL      -- unix milliseconds
+    );
+    CREATE INDEX invoice_log_invoice ON invoice_log (invoice_id, recorded_at);"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -465,7 +576,7 @@ pub const SYNC_SYNCED: &str = "synced";
 pub const SYNC_REJECTED: &str = "rejected";
 
 /// Tables whose rows are sent to the server (sync.rs). Each has `updated_at` and `sync_state`.
-pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts", "appointments"];
+pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts", "appointments", "suppliers"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
 /// sync bookkeeping, users added offline, working hours, reminders, clinic settings, and **every financial table** (fees,
@@ -475,8 +586,26 @@ pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts",
 /// Every table must be in exactly one of the two lists; a test checks it, so a
 /// new table cannot be added without deciding whether it is synced.
 #[allow(dead_code)] // Read by the test that checks every table is classified.
-pub const LOCAL_ONLY_TABLES: &[&str] =
-    &["users", "roles", "sync_cursors", "work_hours", "work_day_notes", "patient_payments", "reminders", "clinic_settings", "treatment_fees", "pending_members"];
+pub const LOCAL_ONLY_TABLES: &[&str] = &[
+    "users",
+    "roles",
+    "sync_cursors",
+    "work_hours",
+    "work_day_notes",
+    "patient_payments",
+    "reminders",
+    "clinic_settings",
+    "treatment_fees",
+    "pending_members",
+    "expense_categories",
+    "recurring_expenses",
+    "expenses",
+    "cities",
+    "invoices",
+    "invoice_items",
+    "invoice_payments",
+    "invoice_log",
+];
 
 /// The schema version this app writes: how many migrations it has.
 pub fn latest_schema_version() -> i64 {

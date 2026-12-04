@@ -10,6 +10,9 @@ mod clock;
 mod connectivity;
 mod device;
 mod employment;
+mod expense_summary;
+mod expenses;
+mod invoices;
 mod languages;
 mod localdb;
 mod lockdown;
@@ -29,6 +32,7 @@ mod roles;
 mod secure;
 mod settings;
 mod setup;
+mod suppliers;
 mod sync;
 mod treatment_fees;
 mod update;
@@ -456,6 +460,291 @@ fn delete_payment(state: State<'_, AuthState>, id: String) -> Result<(), Message
 #[tauri::command]
 fn list_treatment_fees(state: State<'_, AuthState>, patient_id: String) -> Result<treatment_fees::FeeList, Message> {
     with_permission(&state, roles::FINANCE_VIEW, |session| treatment_fees::list(&session.db, &patient_id))
+}
+
+// --- Clinic expenses (expenses.rs, invoices.rs, expense_summary.rs): financial, local only -
+
+#[tauri::command]
+fn list_expense_categories(state: State<'_, AuthState>) -> Result<Vec<expenses::Category>, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| expenses::list_categories(&session.db))
+}
+
+/// Makes a category of purchases or services (no `id`), or renames one.
+#[tauri::command]
+fn save_expense_category(
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    section: String,
+    name: String,
+) -> Result<expenses::Category, Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        expenses::save_category(&session.db, id.as_deref(), &section, &name, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn delete_expense_category(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| expenses::delete_category(&session.db, &id))
+}
+
+#[tauri::command]
+fn list_recurring_expenses(state: State<'_, AuthState>) -> Result<Vec<expenses::Recurring>, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| expenses::list_recurring(&session.db))
+}
+
+/// Defines a recurring expense (no `id`), or changes one.
+#[tauri::command]
+fn save_recurring_expense(
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    recurring: expenses::RecurringInput,
+) -> Result<expenses::Recurring, Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        expenses::save_recurring(&session.db, id.as_deref(), &recurring, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn set_recurring_expense_archived(
+    state: State<'_, AuthState>,
+    id: String,
+    archived: bool,
+) -> Result<expenses::Recurring, Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        expenses::set_recurring_archived(&session.db, &id, archived, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn list_expenses(state: State<'_, AuthState>, filter: expenses::ExpenseFilter) -> Result<expenses::ExpensePage, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| expenses::list(&session.db, &filter))
+}
+
+/// Records (no `id`) or changes an expense.
+#[tauri::command]
+fn save_expense(
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    expense: expenses::ExpenseInput,
+) -> Result<expenses::ExpenseRecord, Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        expenses::save(&session.db, &session.info, id.as_deref(), &expense, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn delete_expense(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| expenses::delete(&session.db, &session.info, &id))
+}
+
+/// What was paid in [from, to) (unix milliseconds), and what is owed to suppliers now.
+#[tauri::command]
+fn expense_summary(state: State<'_, AuthState>, from: i64, to: i64) -> Result<expense_summary::Summary, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| expense_summary::summary(&session.db, from, to))
+}
+
+#[tauri::command]
+fn list_invoices(state: State<'_, AuthState>, filter: invoices::InvoiceFilter) -> Result<invoices::InvoicePage, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| invoices::list(&session.db, &filter))
+}
+
+#[tauri::command]
+fn invoice_details(state: State<'_, AuthState>, id: String) -> Result<invoices::InvoiceDetails, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| invoices::details(&session.db, &id))
+}
+
+/// Records (no `id`) or changes a supplier's invoice; picking its supplier needs seeing them.
+#[tauri::command]
+fn save_invoice(
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    invoice: invoices::InvoiceInput,
+) -> Result<invoices::InvoiceSummary, Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        roles::require(&session.info, roles::SUPPLIERS_VIEW)?;
+        invoices::save(&session.db, &session.info, id.as_deref(), &invoice, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn cancel_invoice(state: State<'_, AuthState>, id: String) -> Result<invoices::InvoiceSummary, Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        invoices::cancel(&session.db, &session.info, &id, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn delete_invoice(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        invoices::delete(&session.db, &session.info, &id, clock::now_millis())
+    })
+}
+
+/// Records (no `id`) or changes a payment of a supplier's invoice.
+#[tauri::command]
+fn save_invoice_payment(
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    payment: invoices::PaymentInput,
+) -> Result<invoices::Payment, Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        invoices::save_payment(&session.db, &session.info, id.as_deref(), &payment, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn delete_invoice_payment(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_permission(&state, roles::EXPENSES_RECORD, |session| {
+        invoices::delete_payment(&session.db, &session.info, &id, clock::now_millis())
+    })
+}
+
+/// What the clinic owes each supplier with invoices.
+#[tauri::command]
+fn supplier_balances(state: State<'_, AuthState>) -> Result<Vec<invoices::SupplierBalance>, Message> {
+    with_permission(&state, roles::EXPENSES_VIEW, |session| invoices::supplier_balances(&session.db))
+}
+
+// --- Suppliers (suppliers.rs): their details synced and shared with other clinics -
+
+/// The clinic's suppliers matching `query`: those in its list, or the `archived` ones.
+#[tauri::command]
+fn list_suppliers(state: State<'_, AuthState>, query: String, archived: bool) -> Result<Vec<suppliers::Supplier>, Message> {
+    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::list(&session.db, &query, archived))
+}
+
+#[tauri::command]
+fn get_supplier(state: State<'_, AuthState>, id: String) -> Result<suppliers::Supplier, Message> {
+    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::get(&session.db, &id))
+}
+
+/// Adds a supplier typed here (no `id`), or changes one; the next sync sends it.
+#[tauri::command]
+fn save_supplier(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    supplier: suppliers::SupplierInput,
+) -> Result<suppliers::Supplier, Message> {
+    let saved = with_permission(&state, roles::SUPPLIERS_MANAGE, |session| {
+        suppliers::save(&session.db, id.as_deref(), &supplier, clock::now_millis())
+    })?;
+    request_sync(&app);
+    Ok(saved)
+}
+
+/// Removes a supplier from the clinic's list (`archived`), or puts it back. Local only.
+#[tauri::command]
+fn set_supplier_archived(state: State<'_, AuthState>, id: String, archived: bool) -> Result<suppliers::Supplier, Message> {
+    with_permission(&state, roles::SUPPLIERS_MANAGE, |session| {
+        suppliers::set_archived(&session.db, &id, archived, clock::now_millis())
+    })
+}
+
+/// Iran's provinces and cities for a supplier's city: fetched while online and kept,
+/// so they are there offline too (empty until fetched once).
+#[tauri::command]
+async fn supplier_cities(state: State<'_, AuthState>) -> Result<Vec<setup::Province>, Message> {
+    let online = with_permission(&state, roles::SUPPLIERS_VIEW, |session| Ok(session.token().is_some()))?;
+    if online {
+        if let Ok(provinces) = setup::cities(&state.ctx).await {
+            with_session(&state, |session| suppliers::store_cities(&session.db, &provinces))?;
+            return Ok(provinces);
+        }
+    }
+    with_session(&state, |session| suppliers::cached_cities(&session.db))
+}
+
+/// The online session's token for searching suppliers on the server.
+fn supplier_search_token(state: &AuthState) -> Result<Zeroizing<String>, Message> {
+    with_permission(state, roles::SUPPLIERS_MANAGE, |session| {
+        session.token().map(|token| Zeroizing::new(token.to_owned())).ok_or_else(|| Message::new("suppliers.errors.needsServer"))
+    })
+}
+
+/// Page `page` of the server's suppliers matching `query` that are not in the clinic's list.
+async fn find_suppliers(
+    app: &AppHandle,
+    state: &AuthState,
+    token: &str,
+    query: &str,
+    page: u32,
+) -> Result<suppliers::FoundPage, Message> {
+    let request = suppliers::search_request(query, page)?;
+    match state.ctx.api.search_suppliers(token, &request).await {
+        Ok(response) => with_session(state, |session| suppliers::found_from_proto(&session.db, response)),
+        Err(api::ApiError::Network(e)) => Err(Message::error("errors.network", e)),
+        Err(api::ApiError::Server { code, reason }) => {
+            let error = auth::server_error(&code, &reason);
+            check_server_error(app, state, token, &error);
+            Err(error)
+        }
+    }
+}
+
+/// Searches the suppliers other clinics added (online only), to add one instead of typing it.
+#[tauri::command]
+async fn search_suppliers(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    query: String,
+    page: u32,
+) -> Result<suppliers::FoundPage, Message> {
+    let token = supplier_search_token(&state)?;
+    find_suppliers(&app, &state, &token, &query, page).await
+}
+
+/// Adds a supplier found with `search_suppliers` to the clinic's list.
+#[tauri::command]
+fn add_found_supplier(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    supplier: suppliers::FoundInput,
+) -> Result<suppliers::Supplier, Message> {
+    let added = with_permission(&state, roles::SUPPLIERS_MANAGE, |session| {
+        suppliers::add_found(&session.db, &supplier, clock::now_millis())
+    })?;
+    request_sync(&app);
+    Ok(added)
+}
+
+/// The supplier that the server says the supplier `id` duplicates: here already, or on the server.
+#[tauri::command]
+async fn find_existing_supplier(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    id: String,
+) -> Result<suppliers::FoundSupplier, Message> {
+    let (query, existing, local) = with_permission(&state, roles::SUPPLIERS_MANAGE, |session| {
+        let (query, existing) = suppliers::existing_query(&session.db, &id)?;
+        let local = suppliers::local_found(&session.db, &existing)?;
+        Ok((query, existing, local))
+    })?;
+    if let Some(found) = local {
+        return Ok(found);
+    }
+    let token = supplier_search_token(&state)?;
+    find_suppliers(&app, &state, &token, &query, 1)
+        .await?
+        .suppliers
+        .into_iter()
+        .find(|found| found.id == existing)
+        .ok_or_else(|| Message::new("suppliers.errors.existingNotFound"))
+}
+
+/// Uses `existing` (from `find_existing_supplier`) instead of the refused supplier `id`.
+#[tauri::command]
+fn use_existing_supplier(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    id: String,
+    existing: suppliers::FoundInput,
+) -> Result<suppliers::Supplier, Message> {
+    let used = with_permission(&state, roles::SUPPLIERS_MANAGE, |session| {
+        suppliers::use_existing(&session.db, &id, &existing, clock::now_millis())
+    })?;
+    request_sync(&app);
+    Ok(used)
 }
 
 /// Adds a user to the clinic on the server (members.rs), then to this computer's
@@ -1959,6 +2248,33 @@ pub fn run() {
             save_payment,
             delete_payment,
             list_treatment_fees,
+            list_expense_categories,
+            save_expense_category,
+            delete_expense_category,
+            list_recurring_expenses,
+            save_recurring_expense,
+            set_recurring_expense_archived,
+            list_expenses,
+            save_expense,
+            delete_expense,
+            expense_summary,
+            list_invoices,
+            invoice_details,
+            save_invoice,
+            cancel_invoice,
+            delete_invoice,
+            save_invoice_payment,
+            delete_invoice_payment,
+            supplier_balances,
+            list_suppliers,
+            get_supplier,
+            save_supplier,
+            set_supplier_archived,
+            supplier_cities,
+            search_suppliers,
+            add_found_supplier,
+            find_existing_supplier,
+            use_existing_supplier,
             create_member,
             find_member,
             add_found_member,

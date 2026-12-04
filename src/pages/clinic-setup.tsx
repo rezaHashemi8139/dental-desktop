@@ -8,6 +8,7 @@ import { clinicSchema, clinicWithIdentitySchema, type ClinicValues } from "@/aut
 import {
   listCities,
   setupClinic,
+  sortByName,
   type FreeTrial,
   type MyClinic,
   type PendingSetup,
@@ -390,15 +391,6 @@ function NewClinicForm({ setup, connect, onBack }: NewClinicFormProps) {
       </div>
     </form>
   );
-}
-
-/** Persian names, so Persian alphabetical order whatever the interface language. */
-const nameOrder = new Intl.Collator("fa");
-
-function sortByName(provinces: Province[]): Province[] {
-  return provinces
-    .map((province) => ({ ...province, cities: [...province.cities].sort((a, b) => nameOrder.compare(a.name, b.name)) }))
-    .sort((a, b) => nameOrder.compare(a.name, b.name));
 }
 
 interface CityFieldsProps {

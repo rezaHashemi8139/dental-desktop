@@ -335,6 +335,15 @@ impl Api {
         self.call_with_timeout("SyncService", "Pull", &request, Some(token), SYNC_TIMEOUT).await
     }
 
+    /// Suppliers on the server the clinic does not use yet (suppliers.rs).
+    pub async fn search_suppliers(
+        &self,
+        token: &str,
+        request: &proto::SearchSuppliersRequest,
+    ) -> Result<proto::SearchSuppliersResponse, ApiError> {
+        self.call("SupplierService", "SearchSuppliers", request, Some(token)).await
+    }
+
     /// A patient's history in every clinic. The server logs the view.
     pub async fn patient_history(
         &self,

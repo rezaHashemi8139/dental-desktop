@@ -1,0 +1,130 @@
+import type { ComponentProps, ReactNode } from "react";
+import { Link, type LinkProps } from "@tanstack/react-router";
+import { LoaderCircleIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type { Session } from "@/auth/session";
+import { can } from "@/auth/store";
+import { useFormatMoney } from "@/i18n/currency";
+import { translateMessage, type RustMessage } from "@/i18n/message";
+import type { InvoiceStatus } from "@/lib/invoices";
+import { cn } from "@/lib/utils";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+
+/** Every expenses page has this width. */
+export const EXPENSE_PAGE_CLASS = "flex w-full max-w-5xl flex-col gap-4";
+
+/** Expenses and invoices: whoever recorded one, or a role that manages them all, may change it. */
+export function canChangeExpense(session: Session, recordedBy: string) {
+  return can(session, "expenses.record") && (recordedBy === session.userId || can(session, "expenses.manageAll"));
+}
+
+/** The expenses pages, as links under the sidebar's "Expenses". */
+const PAGES: { to: LinkProps["to"]; label: "dashboard" | "recurring" | "purchases" | "services" | "supplies" | "collaborations" }[] = [
+  { to: "/expenses", label: "dashboard" },
+  { to: "/expenses/recurring", label: "recurring" },
+  { to: "/expenses/purchases", label: "purchases" },
+  { to: "/expenses/services", label: "services" },
+  { to: "/expenses/supplies", label: "supplies" },
+  { to: "/expenses/collaborations", label: "collaborations" },
+];
+
+export function ExpensesNav() {
+  const { t } = useTranslation();
+  return (
+    <nav aria-label={t("expenses.nav.label")} className="flex flex-wrap gap-1 rounded-lg border bg-muted/30 p-1">
+      {PAGES.map((page) => (
+        <Button
+          key={page.label}
+          asChild
+          variant="ghost"
+          size="sm"
+          className="data-[status=active]:bg-background data-[status=active]:text-foreground data-[status=active]:shadow-sm"
+        >
+          <Link to={page.to} activeOptions={{ exact: true }}>
+            {t(`expenses.nav.${page.label}`)}
+          </Link>
+        </Button>
+      ))}
+    </nav>
+  );
+}
+
+/** A page's title and description, with its actions beside them. */
+export function ExpensePageHeader({ title, description, actions }: { title: string; description: string; actions?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-start gap-3">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <h1 className="text-lg font-semibold">{title}</h1>
+        <p className="text-sm text-muted-foreground">{description}</p>
+      </div>
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+export interface MoneyTotal {
+  label: string;
+  value: number;
+  className?: string;
+}
+
+/** Amounts side by side, e.g. invoiced, paid and remaining. */
+export function MoneyTotals({ totals }: { totals: MoneyTotal[] }) {
+  const formatMoney = useFormatMoney();
+  return (
+    <dl
+      className="grid divide-x rounded-lg border bg-muted/30 rtl:divide-x-reverse"
+      style={{ gridTemplateColumns: `repeat(${totals.length}, minmax(0, 1fr))` }}
+    >
+      {totals.map((total) => (
+        <div key={total.label} className="flex min-w-0 flex-col gap-1 p-3">
+          <dt className="text-xs text-muted-foreground">{total.label}</dt>
+          <dd className={cn("truncate text-sm font-semibold tabular-nums sm:text-base", total.className)}>
+            {formatMoney(total.value)}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** The colors of an amount still owed and of an amount paid. */
+export const OWED_CLASS = "text-destructive";
+export const PAID_CLASS = "text-emerald-700 dark:text-emerald-400";
+
+/** The value of a list's "none" choice: a list item's value cannot be "". */
+export const NO_CHOICE = "none";
+
+/** What a page shows while its data loads, or why it could not be loaded. */
+export function ExpensePageStatus({ error }: { error: RustMessage | null }) {
+  const { t } = useTranslation();
+  if (error) {
+    return (
+      <Alert variant="destructive" className="max-w-5xl">
+        <AlertDescription>{translateMessage(error)}</AlertDescription>
+      </Alert>
+    );
+  }
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted-foreground">
+      <LoaderCircleIcon className="size-4 animate-spin" />
+      {t("patients.loading")}
+    </p>
+  );
+}
+
+/** How each invoice status is shown. */
+const STATUS_VARIANTS: Record<InvoiceStatus, ComponentProps<typeof Badge>["variant"]> = {
+  canceled: "outline",
+  unpaid: "destructive",
+  partial: "secondary",
+  paid: "default",
+  overpaid: "secondary",
+};
+
+export function InvoiceStatusBadge({ status }: { status: InvoiceStatus }) {
+  const { t } = useTranslation();
+  return <Badge variant={STATUS_VARIANTS[status]}>{t(`invoices.statuses.${status}`)}</Badge>;
+}

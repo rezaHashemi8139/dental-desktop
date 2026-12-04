@@ -2,12 +2,16 @@ import { z } from "zod";
 import type { ParseKeys } from "i18next";
 import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from "./session";
 import { IDENTITY_CODE_PATTERN, LICENSE_NUMBER_PATTERN, PHONE_PATTERN, POSTAL_CODE_PATTERN } from "./setup";
+import { parseAmount } from "@/i18n/currency";
 import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
 import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
 import { MAX_EMPLOYMENT_REASON } from "@/lib/employment";
+import { INTERVAL_UNITS, RECURRING_INTERVAL_MAX, type ExpenseSection } from "@/lib/expenses";
+import { ITEM_QUANTITY_MAX } from "@/lib/invoices";
 import { MEDICAL_CODE_PATTERN } from "@/lib/members";
 import { BLOOD_TYPES } from "@/lib/patients";
+import { SUPPLIER_KINDS } from "@/lib/suppliers";
 import {
   PAYMENT_KINDS,
   PAYMENT_METHODS,
@@ -371,17 +375,19 @@ export const doctorMedicalCodeSchema = z
   .refine((v) => v.medicalCode !== "", medicalCodeMissing);
 export type DoctorMedicalCodeValues = z.infer<typeof doctorMedicalCodeSchema>;
 
-// --- Patient payments and refunds (src/components/payment-dialog.tsx) ------
+// --- Payments (src/components/payment-dialog.tsx, payment-fields.tsx) ------
 
-/** Rust checks everything again (src-tauri/src/payments.rs). */
-export const patientPaymentSchema = z.object({
-  kind: z.enum(PAYMENT_KINDS),
+/**
+ * When, how much and how money moved: patient payments, expenses and invoice
+ * payments alike. Rust checks everything again (src-tauri/src/payments.rs).
+ */
+const moneyMovementFields = {
   paidOn: z
     .string()
     .nullable()
     .refine((v) => !!v, message("payments.errors.invalidDate")),
   /** "HH:MM", 24 hours. */
-  paidTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, message("payments.errors.invalidTime")),
+  paidTime: z.string().regex(TIME_PATTERN, message("payments.errors.invalidTime")),
   /** A stored amount from <MoneyInput>; null while empty. */
   amount: z
     .number()
@@ -399,7 +405,14 @@ export const patientPaymentSchema = z.object({
         .regex(PATIENT_PAYMENT_REFERENCE_PATTERN, message("payments.errors.invalidReference")),
     ),
   notes: z.string().trim(),
-});
+};
+
+export const moneyMovementSchema = z.object(moneyMovementFields);
+/** As the form holds them (the date may be null while being typed). */
+export type MoneyMovementFormValues = z.input<typeof moneyMovementSchema>;
+export type MoneyMovementValues = z.infer<typeof moneyMovementSchema>;
+
+export const patientPaymentSchema = moneyMovementSchema.extend({ kind: z.enum(PAYMENT_KINDS) });
 /** As the form holds them (the date may be null while being typed). */
 export type PatientPaymentFormValues = z.input<typeof patientPaymentSchema>;
 export type PatientPaymentValues = z.infer<typeof patientPaymentSchema>;
@@ -420,3 +433,105 @@ export type EndEmploymentValues = z.infer<typeof endEmploymentSchema>;
 
 export const endMyEmploymentSchema = z.object({ reason: employmentReason, accountPassword: required });
 export type EndMyEmploymentValues = z.infer<typeof endMyEmploymentSchema>;
+
+// --- Expenses (src/components/expense-dialog.tsx, recurring-expense-dialog.tsx, expense-categories-dialog.tsx) ---
+
+// Rust checks everything again (src-tauri/src/expenses.rs); the inputs' maxLength keeps lengths in range.
+
+/** A number typed with the language's digits and separators (see parseAmount); NaN when it is not one. */
+const typedNumber = (languageCode: string, error: ParseKeys, valid: (value: number) => boolean) =>
+  z
+    .string()
+    .transform((v) => parseAmount(v, languageCode) ?? NaN)
+    .refine(valid, error);
+
+const expenseName = z.string().trim().min(1, message("expenses.errors.nameRequired"));
+
+/** A payment of a recurring expense names the expense; any other expense is named itself. */
+export function expenseSchema(section: ExpenseSection) {
+  const recurring = section === "recurring";
+  return z.object({
+    ...moneyMovementFields,
+    /** An id, or NO_CHOICE (src/components/expense-parts.tsx). */
+    categoryId: z.string(),
+    recurringId: recurring ? z.string().min(1, message("expenses.errors.recurringRequired")) : z.string(),
+    title: recurring ? z.string().trim() : expenseName,
+    payee: z.string().trim(),
+  });
+}
+export type ExpenseFormValues = z.input<ReturnType<typeof expenseSchema>>;
+export type ExpenseValues = z.infer<ReturnType<typeof expenseSchema>>;
+
+export function recurringExpenseSchema(languageCode: string) {
+  return z.object({
+    name: expenseName,
+    /** null when it varies. */
+    amount: z.number().nullable(),
+    intervalUnit: z.enum(INTERVAL_UNITS),
+    intervalCount: typedNumber(
+      languageCode,
+      message("expenses.errors.invalidInterval"),
+      (v) => Number.isInteger(v) && v >= 1 && v <= RECURRING_INTERVAL_MAX,
+    ),
+    notes: z.string().trim(),
+  });
+}
+export type RecurringExpenseFormValues = z.input<ReturnType<typeof recurringExpenseSchema>>;
+export type RecurringExpenseValues = z.infer<ReturnType<typeof recurringExpenseSchema>>;
+
+export const expenseCategorySchema = z.object({ name: expenseName });
+export type ExpenseCategoryValues = z.infer<typeof expenseCategorySchema>;
+
+// --- Suppliers (src/components/supplier-dialog.tsx) -------------------------
+
+/** Rust reads the phone numbers in any common form and checks them (src-tauri/src/suppliers.rs). */
+export const supplierSchema = z.object({
+  kind: z.enum(SUPPLIER_KINDS),
+  // On one line, as the server wants it.
+  name: z
+    .string()
+    .transform((v) => v.split(/\s+/).filter(Boolean).join(" "))
+    .pipe(z.string().min(1, message("suppliers.errors.invalidName"))),
+  mobile: z.string().trim(),
+  landline: z.string().trim(),
+  /** Only narrows the cities; an id or NO_CHOICE (src/components/expense-parts.tsx). */
+  provinceId: z.string(),
+  /** An id, or NO_CHOICE. */
+  cityId: z.string(),
+  address: z.string().trim(),
+});
+export type SupplierFormValues = z.input<typeof supplierSchema>;
+export type SupplierValues = z.infer<typeof supplierSchema>;
+
+// --- Invoices (src/components/invoice-dialog.tsx, invoice-payment-dialog.tsx) ---
+
+// Rust checks everything again and computes every total (src-tauri/src/invoices.rs).
+
+export function invoiceSchema(languageCode: string) {
+  const item = z.object({
+    name: z.string().trim().min(1, message("invoices.errors.itemNameRequired")),
+    unit: z.string().trim(),
+    quantity: typedNumber(
+      languageCode,
+      message("invoices.errors.invalidQuantity"),
+      (v) => v > 0 && v <= ITEM_QUANTITY_MAX,
+    ),
+    /** A stored amount from <MoneyInput>; 0 for something free. */
+    unitPrice: z
+      .number()
+      .nullable()
+      .refine((v) => v !== null && v >= 0, message("invoices.errors.invalidUnitPrice")),
+  });
+  return z.object({
+    supplierId: z.string().min(1, message("invoices.errors.supplierRequired")),
+    issuedOn: z
+      .string()
+      .nullable()
+      .refine((v) => !!v, message("invoices.errors.invalidDate")),
+    notes: z.string().trim(),
+    items: z.array(item).min(1, message("invoices.errors.noItems")),
+  });
+}
+export type InvoiceFormValues = z.input<ReturnType<typeof invoiceSchema>>;
+export type InvoiceValues = z.infer<ReturnType<typeof invoiceSchema>>;
+

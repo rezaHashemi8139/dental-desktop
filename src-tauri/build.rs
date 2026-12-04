@@ -17,6 +17,7 @@ const PROTO_FILES: &[&str] = &[
     "dental/v1/patient.proto",
     "dental/v1/person.proto",
     "dental/v1/subscription.proto",
+    "dental/v1/supplier.proto",
     "dental/v1/sync.proto",
 ];
 

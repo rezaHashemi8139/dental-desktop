@@ -15,7 +15,7 @@
 //! Only the tables in localdb::SYNCED_TABLES are ever read here, field by field:
 //! financial data lives in local-only tables and never reaches the server.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -27,7 +27,7 @@ use crate::api::{Api, ApiError};
 use crate::auth::{self, Session};
 use crate::localdb::{SYNC_CHANGED, SYNC_NEW, SYNC_REJECTED, SYNC_SYNCED};
 use crate::message::Message;
-use crate::{clock, medical_alerts, member_queue, members, patients, proto};
+use crate::{clock, medical_alerts, member_queue, members, patients, proto, suppliers};
 
 /// The event the frontend listens to; its payload is a `SyncStatus`.
 pub const EVENT: &str = "sync";
@@ -200,6 +200,21 @@ fn alert_to_proto(row: &Row) -> rusqlite::Result<(proto::MedicalAlert, i64)> {
     Ok((alert, recorded_at))
 }
 
+fn supplier_to_proto(row: &Row) -> rusqlite::Result<(proto::Supplier, i64)> {
+    let updated_at: i64 = row.get(7)?;
+    let supplier = proto::Supplier {
+        id: row.get(0)?,
+        kind: suppliers::kind_to_proto(&row.get::<_, String>(1)?) as i32,
+        name: row.get(2)?,
+        mobile: row.get(3)?,
+        landline: row.get(4)?,
+        address: row.get(5)?,
+        city_id: row.get(6)?,
+        updated_at: Some(timestamp(updated_at)),
+    };
+    Ok((supplier, updated_at))
+}
+
 /// The next records waiting to be sent, patients first: a treatment's, medical alert's or
 /// appointment's patient must be on the server before it, so they wait until every
 /// patient has gone. Versions of an alert go in the order they were recorded.
@@ -255,20 +270,33 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
             request.appointments.push(appointment);
         }
     }
+
+    if sent.len() < BATCH {
+        let mut statement = db.prepare(&format!(
+            "SELECT id, kind, name, mobile, landline, address, city_id, updated_at
+             FROM suppliers WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
+        ))?;
+        for row in statement.query_map([(BATCH - sent.len()) as i64], supplier_to_proto)? {
+            let (supplier, updated_at) = row?;
+            sent.push(Sent { table: "suppliers", id: supplier.id.clone(), updated_at });
+            request.suppliers.push(supplier);
+        }
+    }
     Ok(Outbox { request, sent })
 }
 
 /// Records the server's answer to `outbox`. A record changed again since it was
 /// sent keeps waiting: its newer change goes in the next push.
 pub fn after_push(db: &Connection, outbox: &Outbox, response: &proto::PushResponse) -> rusqlite::Result<()> {
-    let rejected: HashSet<&[u8]> = response.rejected.iter().map(|r| r.id.as_slice()).collect();
+    let rejected: HashMap<&[u8], &proto::RejectedRecord> = response.rejected.iter().map(|r| (r.id.as_slice(), r)).collect();
     for record in &response.rejected {
         eprintln!("Sync: the server refused record {}: {}", hex::encode(&record.id), record.reason);
     }
 
     let tx = db.unchecked_transaction()?;
     for sent in &outbox.sent {
-        let state = if rejected.contains(sent.id.as_slice()) { SYNC_REJECTED } else { SYNC_SYNCED };
+        let refusal = rejected.get(sent.id.as_slice());
+        let state = if refusal.is_some() { SYNC_REJECTED } else { SYNC_SYNCED };
         tx.execute(
             &format!("UPDATE {} SET sync_state = ?3 WHERE id = ?1 AND updated_at = ?2", sent.table),
             params![sent.id, sent.updated_at, state],
@@ -279,6 +307,10 @@ pub fn after_push(db: &Connection, outbox: &Outbox, response: &proto::PushRespon
                 &format!("UPDATE {} SET sync_state = '{SYNC_CHANGED}' WHERE id = ?1 AND sync_state = '{SYNC_NEW}'", sent.table),
                 [&sent.id],
             )?;
+        }
+        // Why a supplier was refused, and which one it duplicates, until the user acts on it.
+        if let (Some(refusal), "suppliers") = (refusal, sent.table) {
+            suppliers::rejected(&tx, &sent.id, &refusal.reason, &refusal.existing_id)?;
         }
         // Treatments, alerts and appointments refused because their patient was not
         // on the server yet go again now that it is.
@@ -442,6 +474,37 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
                 present(&appointment.recorded_by),
                 millis(&appointment.updated_at).unwrap_or(0),
                 millis(&appointment.deleted_at),
+                now,
+            ],
+        )?;
+    }
+    // Suppliers' details are shared with other clinics. The server's win, except a newer
+    // change not sent yet, or one the server refused, which waits for the user (suppliers.rs).
+    for supplier in &response.suppliers {
+        let Some(kind) = suppliers::kind_from_proto(supplier.kind) else {
+            eprintln!("Sync: skipping supplier {} of an unknown kind", hex::encode(&supplier.id));
+            continue;
+        };
+        tx.execute(
+            &format!(
+                "INSERT INTO suppliers (id, kind, name, mobile, landline, address, city_id, updated_at, created_at, sync_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'synced')
+                 ON CONFLICT (id) DO UPDATE SET
+                    kind = excluded.kind, name = excluded.name, mobile = excluded.mobile,
+                    landline = excluded.landline, address = excluded.address, city_id = excluded.city_id,
+                    updated_at = excluded.updated_at, sync_state = 'synced'
+                 WHERE NOT ((suppliers.{WAITING} AND suppliers.updated_at > excluded.updated_at)
+                    OR suppliers.sync_state = '{SYNC_REJECTED}')"
+            ),
+            params![
+                supplier.id,
+                kind,
+                supplier.name,
+                supplier.mobile,
+                supplier.landline,
+                supplier.address,
+                supplier.city_id,
+                millis(&supplier.updated_at).unwrap_or(0),
                 now,
             ],
         )?;
@@ -819,7 +882,7 @@ mod tests {
         let ids = [sent.request.patients[0].id.clone(), sent.request.treatments[0].id.clone()];
         let response = proto::PushResponse {
             accepted: 0,
-            rejected: ids.iter().map(|id| proto::RejectedRecord { id: id.clone(), reason: "test".into() }).collect(),
+            rejected: ids.iter().map(|id| proto::RejectedRecord { id: id.clone(), reason: "test".into(), existing_id: vec![] }).collect(),
         };
         after_push(&db, &sent, &response).unwrap();
         assert_eq!(counts(&db).unwrap(), (0, 2));
@@ -863,6 +926,7 @@ mod tests {
             revision,
             has_more: false,
             appointments: vec![],
+            suppliers: vec![],
         };
         let first_name = |db: &Connection| -> String {
             db.query_row("SELECT first_name FROM patients", [], |row| row.get(0)).unwrap()
@@ -916,7 +980,7 @@ mod tests {
             ..Default::default()
         };
         let with_treatment =
-            proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false, appointments: vec![] };
+            proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false, appointments: vec![], suppliers: vec![] };
         apply_pull(&db, &with_treatment, 5).unwrap();
         assert!(patients::list_treatments(&db, &id).unwrap().is_empty());
 
@@ -960,6 +1024,7 @@ mod tests {
             revision: 3,
             has_more: false,
             appointments: vec![],
+            suppliers: vec![],
         };
         apply_pull(&db, &response, 5).unwrap();
 
@@ -1100,6 +1165,7 @@ mod tests {
             rejected: vec![proto::RejectedRecord {
                 id: outbox.request.medical_alerts[0].id.clone(),
                 reason: "unknown_patient".into(),
+                existing_id: vec![],
             }],
         };
         after_push(&db, &outbox, &refused).unwrap();
@@ -1145,5 +1211,57 @@ mod tests {
         assert_eq!((shown[0].scheduled_at, shown[0].doctor_id.clone()), (12_000, Some(hex::encode([7; 16]))));
         apply_pull(&db, &pulled(12_000, 3000, true), 6).unwrap();
         assert!(appointments::list(&db, 0, 20_000, None).unwrap().is_empty());
+    }
+
+    /// Suppliers go to the server; a refusal keeps why and which supplier it duplicates,
+    /// and the server's details then never overwrite it until the user acts.
+    #[test]
+    fn suppliers_sync_and_keep_a_refusal() {
+        let db = database("suppliers");
+        let input = |name: &str, mobile: &str| crate::suppliers::SupplierInput {
+            kind: crate::suppliers::KIND_COMPANY.into(),
+            name: name.into(),
+            mobile: mobile.into(),
+            landline: String::new(),
+            address: String::new(),
+            city_id: 0,
+        };
+        let saved = crate::suppliers::save(&db, None, &input("Pars Dental", "09121234567"), 1000).unwrap();
+        let id = hex::decode(&saved.id).unwrap();
+
+        let sent = outbox(&db).unwrap();
+        let supplier = &sent.request.suppliers[0];
+        assert_eq!((supplier.kind, supplier.mobile.as_str()), (proto::SupplierKind::Company as i32, "09121234567"));
+        let refused = proto::PushResponse {
+            accepted: 0,
+            rejected: vec![proto::RejectedRecord { id: id.clone(), reason: "supplier_mobile_taken".into(), existing_id: vec![9; 16] }],
+        };
+        after_push(&db, &sent, &refused).unwrap();
+        let rejected = crate::suppliers::get(&db, &saved.id).unwrap();
+        assert_eq!(rejected.sync_state, SYNC_REJECTED);
+        assert_eq!(rejected.existing_id, Some(hex::encode([9u8; 16])));
+        assert!(outbox(&db).unwrap().is_empty(), "not sent again as it is");
+
+        let pulled = |name: &str, updated_at: i64| proto::PullResponse {
+            suppliers: vec![proto::Supplier {
+                id: id.clone(),
+                kind: proto::SupplierKind::Workshop as i32,
+                name: name.into(),
+                updated_at: Some(timestamp(updated_at)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        apply_pull(&db, &pulled("Server name", 5000), 6).unwrap();
+        assert_eq!(crate::suppliers::get(&db, &saved.id).unwrap().name, "Pars Dental", "a refused change stays");
+
+        // Fixed by the user, accepted, then changed on the server by another clinic.
+        crate::suppliers::save(&db, Some(&saved.id), &input("Pars Dental", "09350000000"), 2000).unwrap();
+        let sent = outbox(&db).unwrap();
+        after_push(&db, &sent, &accepted(&sent)).unwrap();
+        assert_eq!(state(&db, "suppliers"), SYNC_SYNCED);
+        apply_pull(&db, &pulled("Pars Dental Lab", 5000), 7).unwrap();
+        let synced = crate::suppliers::get(&db, &saved.id).unwrap();
+        assert_eq!((synced.name.as_str(), synced.kind.as_str(), synced.rejection.is_none()), ("Pars Dental Lab", "workshop", true));
     }
 }

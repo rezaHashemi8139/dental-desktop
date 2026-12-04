@@ -5,7 +5,9 @@ import {
   DatabaseIcon,
   FileChartColumnIcon,
   HouseIcon,
+  ReceiptIcon,
   ShieldCheckIcon,
+  TruckIcon,
   UsersIcon,
   UsersRoundIcon,
   type LucideIcon,
@@ -39,6 +41,8 @@ export function AppSidebar() {
         {workHours && (
           <SidebarLink to="/work-hours/report" icon={FileChartColumnIcon} label={t("nav.workHoursReport")} />
         )}
+        {can(session, "expenses.view") && <SidebarLink to="/expenses" icon={ReceiptIcon} label={t("nav.expenses")} />}
+        {can(session, "suppliers.view") && <SidebarLink to="/suppliers" icon={TruckIcon} label={t("nav.suppliers")} />}
         {can(session, "employees.view") && (
           <SidebarLink to="/employees" icon={UsersRoundIcon} label={t("nav.employees")} />
         )}

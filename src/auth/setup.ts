@@ -84,6 +84,16 @@ export interface Province {
   cities: { id: number; name: string }[];
 }
 
+/** Persian names, so Persian alphabetical order whatever the interface language. */
+const nameOrder = new Intl.Collator("fa");
+
+/** Provinces and their cities by name, for display. */
+export function sortByName(provinces: Province[]): Province[] {
+  return provinces
+    .map((province) => ({ ...province, cities: [...province.cities].sort((a, b) => nameOrder.compare(a.name, b.name)) }))
+    .sort((a, b) => nameOrder.compare(a.name, b.name));
+}
+
 // Each call throws a RustMessage (see src/i18n/message.ts) on failure.
 
 /** Provinces and cities ordered by ID: sort them by name for display. Needs the server. */

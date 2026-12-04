@@ -421,7 +421,7 @@ pub struct PatientPage {
 }
 
 /// A LIKE pattern (with ESCAPE '\') for text that contains `text`.
-fn contains_pattern(text: &str) -> String {
+pub fn contains_pattern(text: &str) -> String {
     format!("%{}%", text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
 }
 

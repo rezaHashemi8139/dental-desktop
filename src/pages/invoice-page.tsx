@@ -1,0 +1,372 @@
+import { useCallback, useState } from "react";
+import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
+import { ArrowRightIcon, BanIcon, BanknoteIcon, HistoryIcon, PencilIcon, ReceiptIcon, Trash2Icon, WalletIcon } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { can, useSession } from "@/auth/store";
+import { useFormatDate } from "@/i18n/calendar";
+import { useFormatMoney } from "@/i18n/currency";
+import { useLanguage } from "@/i18n/use-language";
+import {
+  cancelInvoice,
+  deleteInvoice,
+  deleteInvoicePayment,
+  invoiceDetails,
+  type Invoice,
+  type InvoiceDetails,
+  type InvoiceLogEntry,
+  type InvoicePayment,
+} from "@/lib/invoices";
+import { listLocalUsers } from "@/lib/patients";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
+import {
+  canChangeExpense,
+  EXPENSE_PAGE_CLASS,
+  ExpensePageStatus,
+  InvoiceStatusBadge,
+  MoneyTotals,
+  OWED_CLASS,
+  PAID_CLASS,
+} from "@/components/expense-parts";
+import { InvoiceDialog } from "@/components/invoice-dialog";
+import { InvoicePaymentDialog } from "@/components/invoice-payment-dialog";
+import { usePatientData, userNameIn } from "@/components/patient-parts";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+const invoiceRoute = getRouteApi("/app/expenses/invoices/$invoiceId");
+
+/** The page of each section's invoices. */
+const SECTION_PAGES = { supplies: "/expenses/supplies", collaborations: "/expenses/collaborations" } as const;
+
+/** What is open over the page. */
+type Open = { kind: "edit" } | { kind: "payment"; payment?: InvoicePayment };
+
+/**
+ * /expenses/invoices/$invoiceId: one supplier's invoice: its items, its payments,
+ * what is still owed, and every change made to it. Stored on this computer only.
+ */
+export function InvoicePage() {
+  const { t } = useTranslation();
+  const session = useSession();
+  const navigate = useNavigate();
+  const { language } = useLanguage();
+  const formatDate = useFormatDate();
+  const formatMoney = useFormatMoney();
+  const { invoiceId } = invoiceRoute.useParams();
+  const [open, setOpen] = useState<Open | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const { data, error, reload } = usePatientData(
+    useCallback(async () => {
+      const [details, users] = await Promise.all([invoiceDetails(invoiceId), listLocalUsers()]);
+      return { details, users };
+    }, [invoiceId]),
+  );
+
+  if (!session) return null;
+  if (error || !data) return <ExpensePageStatus error={error} />;
+
+  const { details, users } = data;
+  const { invoice } = details;
+  const number = invoice.number.toLocaleString(language.code);
+  const canceled = invoice.status === "canceled";
+  const canChange = (recordedBy: string) => canChangeExpense(session, recordedBy);
+  const changeInvoice = !canceled && canChange(invoice.recordedBy);
+  const sectionPage = SECTION_PAGES[invoice.section];
+  const close = () => setOpen(null);
+  const changed = () => {
+    close();
+    setConfirm(null);
+    void reload();
+  };
+
+  return (
+    <div className={EXPENSE_PAGE_CLASS}>
+      <Button asChild variant="ghost" size="sm" className="self-start">
+        <Link to={sectionPage}>
+          <ArrowRightIcon data-icon="inline-start" className="ltr:rotate-180" />
+          {t(`invoices.sections.${invoice.section}.title`)}
+        </Link>
+      </Button>
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-start gap-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <CardTitle className="flex flex-wrap items-center gap-2">
+                <ReceiptIcon className="size-4 text-muted-foreground" />
+                {t("invoices.details.title", { number })}
+                <InvoiceStatusBadge status={invoice.status} />
+              </CardTitle>
+              <CardDescription>
+                {invoice.supplierName} · {formatDate(invoice.issuedAt, { dateStyle: "medium" })} ·{" "}
+                {t("payments.recordedBy", { name: userNameIn(users)(invoice.recordedBy) ?? t("treatments.unknown") })}
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {changeInvoice && can(session, "suppliers.view") && (
+                <Button variant="outline" onClick={() => setOpen({ kind: "edit" })}>
+                  <PencilIcon data-icon="inline-start" />
+                  {t("payments.edit")}
+                </Button>
+              )}
+              {changeInvoice && (
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    setConfirm({
+                      title: t("invoices.cancelDialog.title", { number }),
+                      description: t("invoices.cancelDialog.description"),
+                      confirm: t("invoices.cancelDialog.confirm"),
+                      action: () => cancelInvoice(invoice.id),
+                    })
+                  }
+                >
+                  <BanIcon data-icon="inline-start" />
+                  {t("invoices.cancel")}
+                </Button>
+              )}
+              {canChange(invoice.recordedBy) && details.payments.length === 0 && (
+                <Button
+                  variant="destructive"
+                  onClick={() =>
+                    setConfirm({
+                      title: t("invoices.deleteDialog.title", { number }),
+                      description: t("invoices.deleteDialog.description"),
+                      confirm: t("payments.deleteDialog.confirm"),
+                      action: async () => {
+                        await deleteInvoice(invoice.id);
+                        await navigate({ to: sectionPage });
+                      },
+                    })
+                  }
+                >
+                  <Trash2Icon data-icon="inline-start" />
+                  {t("payments.delete")}
+                </Button>
+              )}
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <InvoiceTotals invoice={invoice} />
+          <ItemsTable details={details} />
+          {invoice.notes && <p className="text-sm whitespace-pre-wrap text-muted-foreground">{invoice.notes}</p>}
+        </CardContent>
+      </Card>
+
+      <PaymentsCard
+        details={details}
+        userName={userNameIn(users)}
+        canAdd={!canceled && can(session, "expenses.record")}
+        canChange={(payment) => canChange(payment.recordedBy)}
+        onAdd={() => setOpen({ kind: "payment" })}
+        onEdit={(payment) => setOpen({ kind: "payment", payment })}
+        onDelete={(payment) =>
+          setConfirm({
+            title: t("invoices.payment.deleteTitle"),
+            description: t("payments.deleteDialog.description", {
+              amount: formatMoney(payment.amount),
+              date: formatDate(payment.paidAt, { dateStyle: "medium", timeStyle: "short" }),
+            }),
+            confirm: t("payments.deleteDialog.confirm"),
+            action: () => deleteInvoicePayment(payment.id),
+          })
+        }
+      />
+
+      <LogCard log={details.log} userName={userNameIn(users)} />
+
+      <InvoiceDialog
+        open={open?.kind === "edit"}
+        onOpenChange={(next) => !next && close()}
+        section={invoice.section}
+        invoice={details}
+        onSaved={changed}
+      />
+      <InvoicePaymentDialog
+        open={open?.kind === "payment"}
+        onOpenChange={(next) => !next && close()}
+        invoice={invoice}
+        payment={open?.kind === "payment" ? open.payment : undefined}
+        onSaved={changed}
+      />
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} onDone={changed} />
+    </div>
+  );
+}
+
+function InvoiceTotals({ invoice }: { invoice: Invoice }) {
+  const { t } = useTranslation();
+  const remaining = invoice.status === "canceled" ? 0 : invoice.remaining;
+  return (
+    <MoneyTotals
+      totals={[
+        { label: t("invoices.totals.total"), value: invoice.total },
+        { label: t("invoices.totals.paid"), value: invoice.paid, className: PAID_CLASS },
+        remaining < 0
+          ? { label: t("invoices.totals.overpaid"), value: -remaining, className: PAID_CLASS }
+          : { label: t("invoices.totals.remaining"), value: remaining, className: remaining > 0 ? OWED_CLASS : undefined },
+      ]}
+    />
+  );
+}
+
+function ItemsTable({ details }: { details: InvoiceDetails }) {
+  const { t } = useTranslation();
+  const { language } = useLanguage();
+  const formatMoney = useFormatMoney();
+  return (
+    <div className="overflow-x-auto rounded-lg border">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
+            <th className="px-3 py-2 text-start font-normal">{t("invoices.items.name")}</th>
+            <th className="px-3 py-2 text-end font-normal">{t("invoices.items.quantity")}</th>
+            <th className="px-3 py-2 text-end font-normal">{t("invoices.items.unitPrice")}</th>
+            <th className="px-3 py-2 text-end font-normal">{t("invoices.items.total")}</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {details.items.map((item) => (
+            <tr key={item.id}>
+              <td className="px-3 py-2">{item.name}</td>
+              <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">
+                {item.quantity.toLocaleString(language.code)} {item.unit}
+              </td>
+              <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">{formatMoney(item.unitPrice)}</td>
+              <td className="px-3 py-2 text-end whitespace-nowrap tabular-nums">{formatMoney(item.total)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function PaymentsCard({
+  details,
+  userName,
+  canAdd,
+  canChange,
+  onAdd,
+  onEdit,
+  onDelete,
+}: {
+  details: InvoiceDetails;
+  userName: (id: string | null) => string | null;
+  canAdd: boolean;
+  canChange: (payment: InvoicePayment) => boolean;
+  onAdd: () => void;
+  onEdit: (payment: InvoicePayment) => void;
+  onDelete: (payment: InvoicePayment) => void;
+}) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const formatMoney = useFormatMoney();
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-center gap-3">
+          <CardTitle className="flex flex-1 items-center gap-2">
+            <WalletIcon className="size-4 text-muted-foreground" />
+            {t("invoices.payment.title")}
+          </CardTitle>
+          {canAdd && (
+            <Button onClick={onAdd}>
+              <BanknoteIcon data-icon="inline-start" />
+              {t("invoices.payment.add")}
+            </Button>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent>
+        {details.payments.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("invoices.payment.empty")}</p>
+        ) : (
+          <ul className="flex flex-col divide-y rounded-lg border">
+            {details.payments.map((payment) => {
+              const allowed = canChange(payment);
+              return (
+                <li key={payment.id} className="flex items-start gap-3 p-3 text-sm">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold tabular-nums">{formatMoney(payment.amount)}</span>
+                      <Badge variant="secondary">{t(`payments.methods.${payment.method}`)}</Badge>
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {formatDate(payment.paidAt, { dateStyle: "medium", timeStyle: "short" })}
+                      {" · "}
+                      {t("payments.recordedBy", { name: userName(payment.recordedBy) ?? t("treatments.unknown") })}
+                    </div>
+                    {payment.reference && (
+                      <div className="text-xs text-muted-foreground">
+                        {t("payments.fields.reference")}:{" "}
+                        <span dir="ltr" className="font-mono">
+                          {payment.reference}
+                        </span>
+                      </div>
+                    )}
+                    {payment.notes && <p className="text-xs whitespace-pre-wrap text-muted-foreground">{payment.notes}</p>}
+                  </div>
+                  {allowed && (
+                    <>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("payments.edit")}
+                        title={t("payments.edit")}
+                        onClick={() => onEdit(payment)}
+                      >
+                        <PencilIcon />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-destructive"
+                        aria-label={t("payments.delete")}
+                        title={t("payments.delete")}
+                        onClick={() => onDelete(payment)}
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Every change made to the invoice and its payments, newest first. */
+function LogCard({ log, userName }: { log: InvoiceLogEntry[]; userName: (id: string | null) => string | null }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <HistoryIcon className="size-4 text-muted-foreground" />
+          {t("invoices.log.title")}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ul className="flex flex-col gap-2 text-sm">
+          {log.map((entry, index) => (
+            <li key={index} className="flex flex-wrap gap-x-2 text-muted-foreground">
+              <span className="text-foreground">{t(`invoices.log.${entry.entity}.${entry.action}`)}</span>
+              <span>
+                {formatDate(entry.recordedAt, { dateStyle: "medium", timeStyle: "short" })} ·{" "}
+                {t("payments.recordedBy", { name: userName(entry.recordedBy) ?? t("treatments.unknown") })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}

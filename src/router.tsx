@@ -15,13 +15,19 @@ import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
 import { DatabasePage } from "@/pages/database-page";
 import { EmployeesPage } from "@/pages/employees-page";
+import { ExpenseSectionPage } from "@/pages/expense-section-page";
+import { ExpensesPage } from "@/pages/expenses-page";
 import { HomePage } from "@/pages/home-page";
+import { InvoicePage } from "@/pages/invoice-page";
+import { InvoicesPage } from "@/pages/invoices-page";
 import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
 import { PatientTreatmentsPage } from "@/pages/patient-treatments-page";
 import { PatientsPage } from "@/pages/patients-page";
+import { RecurringExpensesPage } from "@/pages/recurring-expenses-page";
 import { RolesPage } from "@/pages/roles-page";
 import { SubscriptionPage } from "@/pages/subscription-page";
+import { SuppliersPage } from "@/pages/suppliers-page";
 import { WorkHoursPage, WorkHoursSection } from "@/pages/work-hours-page";
 import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
 
@@ -40,6 +46,12 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic;
  *              │ both work-hours pages only while they are turned on in Settings
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
+ * /expenses    │ the clinic's expenses (this computer only): what was paid in a month, and what is owed
+ * /expenses/recurring │ expenses paid again and again (rent, salaries, bills) and their payments
+ * /expenses/purchases │ general purchases; /expenses/services: services and repairs
+ * /expenses/supplies │ suppliers' invoices of medical supplies; /expenses/collaborations: of outside collaborators
+ * /expenses/invoices/$invoiceId │ one invoice: items, payments, history
+ * /suppliers   │ suppliers and collaborators, shared with other clinics (never anything financial)
  * /database    │ backups and clearing the clinic database
  * /employees   │ everyone who works or worked at the clinic: employment status, history, ending and restarting
  * /roles       │ roles, their permissions, and who has which
@@ -181,6 +193,62 @@ const workHoursReportRoute = createRoute({
   component: WorkHoursReportPage,
 });
 
+const expensesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "expenses",
+  beforeLoad: requireAny("expenses.view"),
+  component: ExpensesPage,
+});
+
+const recurringExpensesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "expenses/recurring",
+  beforeLoad: requireAny("expenses.view"),
+  component: RecurringExpensesPage,
+});
+
+const purchasesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "expenses/purchases",
+  beforeLoad: requireAny("expenses.view"),
+  component: () => <ExpenseSectionPage key="purchase" section="purchase" />,
+});
+
+const servicesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "expenses/services",
+  beforeLoad: requireAny("expenses.view"),
+  component: () => <ExpenseSectionPage key="service" section="service" />,
+});
+
+const suppliesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "expenses/supplies",
+  beforeLoad: requireAny("expenses.view"),
+  component: () => <InvoicesPage key="supplies" section="supplies" />,
+});
+
+const collaborationsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "expenses/collaborations",
+  beforeLoad: requireAny("expenses.view"),
+  component: () => <InvoicesPage key="collaborations" section="collaborations" />,
+});
+
+const invoiceRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "expenses/invoices/$invoiceId",
+  beforeLoad: requireAny("expenses.view"),
+  component: InvoicePage,
+});
+
+const suppliersRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "suppliers",
+  beforeLoad: requireAny("suppliers.view"),
+  component: SuppliersPage,
+});
+
 const databaseRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "database",
@@ -218,6 +286,14 @@ const routeTree = rootRoute.addChildren([
     patientTreatmentsRoute,
     patientFinanceRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
+    expensesRoute,
+    recurringExpensesRoute,
+    purchasesRoute,
+    servicesRoute,
+    suppliesRoute,
+    collaborationsRoute,
+    invoiceRoute,
+    suppliersRoute,
     databaseRoute,
     employeesRoute,
     rolesRoute,

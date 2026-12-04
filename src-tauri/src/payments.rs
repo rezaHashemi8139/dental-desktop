@@ -21,6 +21,11 @@ const MAX_REFERENCE_CHARS: usize = 64;
 /// Far above any real payment: anything larger is surely a typo.
 pub const MAX_AMOUNT: f64 = 1e15;
 
+/// Whether `amount` is a stored amount money can be paid in: positive, finite, at most MAX_AMOUNT.
+pub fn is_valid_amount(amount: f64) -> bool {
+    amount.is_finite() && amount > 0.0 && amount <= MAX_AMOUNT
+}
+
 /// A payment received from the patient, or money paid back to them.
 pub const KIND_PAYMENT: &str = "payment";
 pub const KIND_REFUND: &str = "refund";
@@ -121,7 +126,7 @@ fn get(db: &Connection, id: &[u8]) -> Result<Option<PaymentRecord>, Message> {
 
 /// Empty, or a code of Latin letters, digits, "-", "/" and "." (Persian digits
 /// become Latin, spaces are dropped): what banks and cheques print.
-fn check_reference(reference: &str) -> Result<String, Message> {
+pub fn check_reference(reference: &str) -> Result<String, Message> {
     let reference: String = latin_digits(reference).chars().filter(|c| !c.is_whitespace()).collect();
     let valid = reference.chars().count() <= MAX_REFERENCE_CHARS
         && reference.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '.'));
@@ -160,7 +165,7 @@ pub fn save(
     if kind != KIND_PAYMENT && kind != KIND_REFUND {
         return Err(err("payments.errors.invalidKind"));
     }
-    if !(input.amount.is_finite() && input.amount > 0.0 && input.amount <= MAX_AMOUNT) {
+    if !is_valid_amount(input.amount) {
         return Err(err("payments.errors.invalidAmount"));
     }
     let method = input.method.trim();

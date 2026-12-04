@@ -40,6 +40,12 @@ pub const APPOINTMENTS_CANCEL: &str = "appointments.cancel";
 pub const FINANCE_VIEW: &str = "finance.view";
 pub const FINANCE_RECORD: &str = "finance.record";
 pub const FINANCE_MANAGE_ALL: &str = "finance.manageAll";
+pub const EXPENSES_VIEW: &str = "expenses.view";
+pub const EXPENSES_RECORD: &str = "expenses.record";
+pub const EXPENSES_MANAGE_ALL: &str = "expenses.manageAll";
+pub const SUPPLIERS_VIEW: &str = "suppliers.view";
+/// Creating, editing, adding found ones and removing suppliers. Their details are shared with other clinics.
+pub const SUPPLIERS_MANAGE: &str = "suppliers.manage";
 pub const WORK_HOURS_OWN: &str = "workHours.own";
 pub const WORK_HOURS_VIEW_ALL: &str = "workHours.viewAll";
 pub const WORK_HOURS_MANAGE_ALL: &str = "workHours.manageAll";
@@ -85,6 +91,11 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(FINANCE_VIEW, &[TREATMENTS_VIEW]),
     permission(FINANCE_RECORD, &[FINANCE_VIEW]),
     permission(FINANCE_MANAGE_ALL, &[FINANCE_RECORD]),
+    permission(EXPENSES_VIEW, &[]),
+    permission(EXPENSES_RECORD, &[EXPENSES_VIEW]),
+    permission(EXPENSES_MANAGE_ALL, &[EXPENSES_RECORD]),
+    permission(SUPPLIERS_VIEW, &[]),
+    permission(SUPPLIERS_MANAGE, &[SUPPLIERS_VIEW]),
     permission(WORK_HOURS_OWN, &[]),
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
@@ -181,6 +192,11 @@ pub const TEMPLATES: &[Template] = &[
             FINANCE_VIEW,
             FINANCE_RECORD,
             FINANCE_MANAGE_ALL,
+            EXPENSES_VIEW,
+            EXPENSES_RECORD,
+            EXPENSES_MANAGE_ALL,
+            SUPPLIERS_VIEW,
+            SUPPLIERS_MANAGE,
             WORK_HOURS_OWN,
             WORK_HOURS_VIEW_ALL,
         ],
@@ -523,6 +539,20 @@ mod tests {
         for template in TEMPLATES {
             assert_eq!(with_requirements(template.permissions), strings(template.permissions), "template {}", template.key);
         }
+    }
+
+    /// Expenses and suppliers are new: no role but the manager's (and the accountant
+    /// template's) has them, so their commands refuse everyone else.
+    #[test]
+    fn expenses_and_suppliers_need_their_permissions() {
+        let staff = session(2, ROLE_STAFF, test_permissions(ROLE_STAFF));
+        for permission in [EXPENSES_VIEW, EXPENSES_RECORD, EXPENSES_MANAGE_ALL, SUPPLIERS_VIEW, SUPPLIERS_MANAGE] {
+            assert_eq!(require(&staff, permission).unwrap_err().key, "roles.errors.denied", "{permission}");
+            require(&manager(1), permission).unwrap();
+        }
+        let accountant = TEMPLATES.iter().find(|t| t.key == "accountant").unwrap();
+        assert!(accountant.permissions.contains(&SUPPLIERS_MANAGE) && accountant.permissions.contains(&EXPENSES_MANAGE_ALL));
+        assert_eq!(with_requirements(&[SUPPLIERS_MANAGE]), strings(&[SUPPLIERS_VIEW, SUPPLIERS_MANAGE]));
     }
 
     #[test]
