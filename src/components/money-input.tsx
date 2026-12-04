@@ -18,15 +18,20 @@ interface MoneyInputProps extends Omit<ComponentProps<typeof Input>, "value" | "
   value: number | null;
   /** Called with the stored amount: typing 125,000 with Toman gives 1,250,000. */
   onChange: (stored: number | null) => void;
+  /**
+   * Where the amount in words goes: below the input (the default), or only in its
+   * tooltip, e.g. in a row of inputs that must stay on one line.
+   */
+  words?: "below" | "tooltip";
 }
 
 /**
  * Amount input in the currency chosen in Settings. Takes and returns stored
  * numbers; the user sees and types the chosen currency (see src/i18n/currency.ts).
  * Accepts Persian, Arabic and Latin digits, groups the digits in threes while
- * typing, and shows the amount in words below.
+ * typing, and shows the amount in words (see `words`).
  */
-export function MoneyInput({ value, onChange, className, ref, ...inputProps }: MoneyInputProps) {
+export function MoneyInput({ value, onChange, words: wordsAt = "below", className, ref, ...inputProps }: MoneyInputProps) {
   const { language } = useLanguage();
   const { currency } = useCurrency();
   const unit = useCurrencyUnit();
@@ -95,6 +100,7 @@ export function MoneyInput({ value, onChange, className, ref, ...inputProps }: M
     <div className="flex flex-col gap-1">
       <div className="relative">
         <Input
+          title={wordsAt === "tooltip" ? (words ?? undefined) : undefined}
           {...inputProps}
           ref={setRefs}
           inputMode="decimal"
@@ -107,7 +113,7 @@ export function MoneyInput({ value, onChange, className, ref, ...inputProps }: M
           {unit}
         </span>
       </div>
-      {words && <p className="text-xs text-muted-foreground">{words}</p>}
+      {words && wordsAt === "below" && <p className="text-xs text-muted-foreground">{words}</p>}
     </div>
   );
 }

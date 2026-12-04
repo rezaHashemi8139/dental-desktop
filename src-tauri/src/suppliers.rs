@@ -7,8 +7,9 @@
 //! Invoices and payments to suppliers stay local (invoices.rs).
 //!
 //! A supplier has the same id here as on the server. Deleting one, only while it has
-//! no invoices, hides it here (`archived_at`), so that a later sync does not bring
-//! it back: the server and other clinics keep it. Adding it again shows it again.
+//! no invoices, removes it from the clinic (on all its computers): it is hidden here
+//! (`archived_at`) and sent with deleted_at, and the server and other clinics keep
+//! it. Adding it again shows it again and links the clinic to it again.
 //!
 //! The server keeps suppliers unique: two are the same when they have the same
 //! mobile, the same landline, or the same name (compared as `name_key`) in the same
@@ -388,8 +389,7 @@ pub fn save(db: &Connection, id: Option<&str>, input: &SupplierInput, now: i64) 
             let target = parse_id(hex_id)?;
             let existing = find(db, &target)?.ok_or_else(|| err("suppliers.errors.notFound"))?;
             // Never stored by the server (new, or refused), or a change of what it has.
-            let on_server = matches!(existing.sync_state.as_str(), SYNC_SYNCED | SYNC_CHANGED);
-            (target, if on_server { SYNC_CHANGED } else { SYNC_NEW })
+            (target, if on_server(&existing.sync_state) { SYNC_CHANGED } else { SYNC_NEW })
         }
     };
     check_unique(db, &target, &details)?;
@@ -404,22 +404,36 @@ pub fn save(db: &Connection, id: Option<&str>, input: &SupplierInput, now: i64) 
     find(db, &target)?.ok_or_else(|| internal("saved supplier not found"))
 }
 
+/// Whether the server stores the supplier with this sync_state.
+fn on_server(sync_state: &str) -> bool {
+    matches!(sync_state, SYNC_SYNCED | SYNC_CHANGED)
+}
+
 /// Deletes a supplier from the clinic's list, refused while an invoice is in its
-/// name. It is only hidden here (see the module documentation).
+/// name. One the server stores is hidden and waits to be sent as deleted (see the
+/// module documentation); one it never stored is removed.
 pub fn delete(db: &Connection, id: &str, now: i64) -> Result<(), Message> {
     let target = parse_id(id)?;
+    let state: String = db
+        .query_row("SELECT sync_state FROM suppliers WHERE id = ?1 AND archived_at IS NULL", [target], |row| row.get(0))
+        .optional()
+        .map_err(internal)?
+        .ok_or_else(|| err("suppliers.errors.notFound"))?;
     let invoices: i64 = db
         .query_row("SELECT count(*) FROM invoices WHERE supplier_id = ?1", [target], |row| row.get(0))
         .map_err(internal)?;
     if invoices > 0 {
         return Err(err("suppliers.errors.hasInvoices").with("count", invoices));
     }
-    let hidden = db
-        .execute("UPDATE suppliers SET archived_at = ?2 WHERE id = ?1 AND archived_at IS NULL", params![target, now])
-        .map_err(internal)?;
-    if hidden == 0 {
-        return Err(err("suppliers.errors.notFound"));
+    if on_server(&state) {
+        db.execute(
+            &format!("UPDATE suppliers SET archived_at = ?2, updated_at = ?2, sync_state = '{SYNC_CHANGED}' WHERE id = ?1"),
+            params![target, now],
+        )
+    } else {
+        db.execute("DELETE FROM suppliers WHERE id = ?1", [target])
     }
+    .map_err(internal)?;
     Ok(())
 }
 
@@ -431,9 +445,27 @@ pub fn listed(db: &Connection, id: &[u8]) -> Result<bool, Message> {
         .map_err(internal)
 }
 
-/// Shows again a deleted supplier that is added again.
-fn unhide(db: &Connection, id: &[u8]) -> Result<(), Message> {
-    db.execute("UPDATE suppliers SET archived_at = NULL WHERE id = ?1", [id]).map_err(internal)?;
+/// Shows again a deleted supplier that is added again; the next push links the clinic to it again.
+fn unhide(db: &Connection, id: &[u8], now: i64) -> Result<(), Message> {
+    db.execute(
+        &format!("UPDATE suppliers SET archived_at = NULL, updated_at = ?2, sync_state = '{SYNC_CHANGED}' WHERE id = ?1"),
+        params![id, now],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
+
+/// Another computer of the clinic deleted supplier `id` (a pulled tombstone, sync.rs):
+/// hidden here too, unless an invoice here is in its name, which keeps it and links
+/// the clinic to it again. A change here not sent yet is left as it is.
+pub fn unlinked(db: &Connection, id: &[u8], now: i64) -> rusqlite::Result<()> {
+    let has_invoices: bool =
+        db.query_row("SELECT EXISTS (SELECT 1 FROM invoices WHERE supplier_id = ?1)", [id], |row| row.get(0))?;
+    let change = if has_invoices { format!("updated_at = ?2, sync_state = '{SYNC_CHANGED}'") } else { "archived_at = ?2".to_owned() };
+    db.execute(
+        &format!("UPDATE suppliers SET {change} WHERE id = ?1 AND archived_at IS NULL AND sync_state = '{SYNC_SYNCED}'"),
+        params![id, now],
+    )?;
     Ok(())
 }
 
@@ -458,7 +490,7 @@ pub fn add_found(db: &Connection, found: &FoundInput, now: i64) -> Result<Suppli
         return Err(err("suppliers.errors.alreadyAdded"));
     }
     if find(db, &id)?.is_some() {
-        unhide(db, &id)?;
+        unhide(db, &id, now)?;
     } else {
         insert_found(db, &id, found, now)?;
     }
@@ -491,7 +523,7 @@ pub fn use_existing(db: &Connection, id: &str, existing: &FoundInput, now: i64) 
     // The local one goes first, so it does not count as a duplicate of the one replacing it.
     tx.execute("DELETE FROM suppliers WHERE id = ?1", [local_id]).map_err(internal)?;
     if find(&tx, &existing_id)?.is_some() {
-        unhide(&tx, &existing_id)?;
+        unhide(&tx, &existing_id, now)?;
     } else {
         insert_found(&tx, &existing_id, existing, now)?;
     }
@@ -791,9 +823,11 @@ mod tests {
         let moved: Vec<u8> = db.query_row("SELECT supplier_id FROM invoices", [], |row| row.get(0)).unwrap();
         assert_eq!(moved, existing_id);
         assert_eq!(add_found(&db, &found, 3).unwrap_err().key, "suppliers.errors.alreadyAdded");
-        // Deleted, then found again: shown again.
+        // Deleted, then found again: shown again, and linked again on the next push.
         db.execute("DELETE FROM invoices", []).unwrap();
+        db.execute("UPDATE suppliers SET sync_state = 'synced'", []).unwrap();
         delete(&db, &found.id, 3).unwrap();
-        assert_eq!(add_found(&db, &found, 4).unwrap().id, found.id);
+        let again = add_found(&db, &found, 4).unwrap();
+        assert_eq!((again.id.as_str(), again.sync_state.as_str()), (found.id.as_str(), SYNC_CHANGED));
     }
 }

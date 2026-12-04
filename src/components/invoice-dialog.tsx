@@ -217,6 +217,7 @@ function InvoiceForm({ section, invoice, onSaved, onCancel }: InvoiceFormProps &
                   name={`items.${index}.unitPrice`}
                   render={({ field: price }) => (
                     <MoneyInput
+                      words="tooltip"
                       ref={price.ref}
                       aria-label={t("invoices.items.unitPrice")}
                       aria-invalid={!!itemErrors?.unitPrice}

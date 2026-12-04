@@ -202,6 +202,7 @@ fn alert_to_proto(row: &Row) -> rusqlite::Result<(proto::MedicalAlert, i64)> {
 
 fn supplier_to_proto(row: &Row) -> rusqlite::Result<(proto::Supplier, i64)> {
     let updated_at: i64 = row.get(7)?;
+    let deleted_at: Option<i64> = row.get(8)?;
     let supplier = proto::Supplier {
         id: row.get(0)?,
         kind: suppliers::kind_to_proto(&row.get::<_, String>(1)?) as i32,
@@ -211,6 +212,7 @@ fn supplier_to_proto(row: &Row) -> rusqlite::Result<(proto::Supplier, i64)> {
         address: row.get(5)?,
         city_id: row.get(6)?,
         updated_at: Some(timestamp(updated_at)),
+        deleted_at: deleted_at.map(timestamp),
     };
     Ok((supplier, updated_at))
 }
@@ -273,8 +275,8 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
 
     if sent.len() < BATCH {
         let mut statement = db.prepare(&format!(
-            "SELECT id, kind, name, mobile, landline, address, city_id, updated_at
-             FROM suppliers WHERE {WAITING} AND archived_at IS NULL ORDER BY updated_at LIMIT ?1"
+            "SELECT id, kind, name, mobile, landline, address, city_id, updated_at, archived_at
+             FROM suppliers WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
         ))?;
         for row in statement.query_map([(BATCH - sent.len()) as i64], supplier_to_proto)? {
             let (supplier, updated_at) = row?;
@@ -479,8 +481,13 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
         )?;
     }
     // Suppliers' details are shared with other clinics. The server's win, except a newer
-    // change not sent yet, or one the server refused, which waits for the user (suppliers.rs).
+    // change or a deletion not sent yet, or one the server refused, which waits for the
+    // user (suppliers.rs). One the clinic uses again comes back into the list.
     for supplier in &response.suppliers {
+        if supplier.deleted_at.is_some() {
+            suppliers::unlinked(&tx, &supplier.id, now)?;
+            continue;
+        }
         let Some(kind) = suppliers::kind_from_proto(supplier.kind) else {
             eprintln!("Sync: skipping supplier {} of an unknown kind", hex::encode(&supplier.id));
             continue;
@@ -492,8 +499,9 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
                  ON CONFLICT (id) DO UPDATE SET
                     kind = excluded.kind, name = excluded.name, mobile = excluded.mobile,
                     landline = excluded.landline, address = excluded.address, city_id = excluded.city_id,
-                    updated_at = excluded.updated_at, sync_state = 'synced'
-                 WHERE NOT ((suppliers.{WAITING} AND suppliers.updated_at > excluded.updated_at)
+                    updated_at = excluded.updated_at, sync_state = 'synced', archived_at = NULL
+                 WHERE NOT ((suppliers.{WAITING}
+                        AND (suppliers.updated_at > excluded.updated_at OR suppliers.archived_at IS NOT NULL))
                     OR suppliers.sync_state = '{SYNC_REJECTED}')"
             ),
             params![
@@ -1263,5 +1271,63 @@ mod tests {
         apply_pull(&db, &pulled("Pars Dental Lab", 5000), 7).unwrap();
         let synced = crate::suppliers::get(&db, &saved.id).unwrap();
         assert_eq!((synced.name.as_str(), synced.kind.as_str(), synced.rejection.is_none()), ("Pars Dental Lab", "workshop", true));
+    }
+
+    /// Deleting a supplier removes it from the clinic on all its computers: it goes to
+    /// the server as deleted and a pulled tombstone hides it, unless an invoice here keeps
+    /// it, which links the clinic again. Used again elsewhere, it comes back.
+    #[test]
+    fn deleted_suppliers_leave_the_clinic() {
+        let db = database("supplier-delete");
+        let input = |name: &str| crate::suppliers::SupplierInput {
+            kind: crate::suppliers::KIND_COMPANY.into(),
+            name: name.into(),
+            mobile: String::new(),
+            landline: String::new(),
+            address: String::new(),
+            city_id: 0,
+        };
+        let listed = |db: &Connection| crate::suppliers::list(db, "").unwrap().len();
+        // Never sent: there is nothing to tell the server.
+        let unsent = crate::suppliers::save(&db, None, &input("Lab Noor"), 1000).unwrap();
+        crate::suppliers::delete(&db, &unsent.id, 1100).unwrap();
+        assert!(outbox(&db).unwrap().is_empty());
+
+        let saved = crate::suppliers::save(&db, None, &input("Lab Pars"), 1000).unwrap();
+        let id = hex::decode(&saved.id).unwrap();
+        let sent = outbox(&db).unwrap();
+        after_push(&db, &sent, &accepted(&sent)).unwrap();
+        crate::suppliers::delete(&db, &saved.id, 2000).unwrap();
+        let sent = outbox(&db).unwrap();
+        assert_eq!(sent.request.suppliers[0].deleted_at, Some(timestamp(2000)));
+        after_push(&db, &sent, &accepted(&sent)).unwrap();
+        assert_eq!((listed(&db), state(&db, "suppliers")), (0, SYNC_SYNCED.to_owned()));
+
+        let pulled = |deleted: bool| proto::PullResponse {
+            suppliers: vec![proto::Supplier {
+                id: id.clone(),
+                kind: proto::SupplierKind::Company as i32,
+                name: "Lab Pars".into(),
+                updated_at: Some(timestamp(1000)),
+                deleted_at: deleted.then(|| timestamp(3000)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        apply_pull(&db, &pulled(false), 3000).unwrap();
+        assert_eq!(listed(&db), 1, "added again on another computer");
+        apply_pull(&db, &pulled(true), 4000).unwrap();
+        assert_eq!((listed(&db), state(&db, "suppliers")), (0, SYNC_SYNCED.to_owned()), "deleted on another computer");
+
+        apply_pull(&db, &pulled(false), 5000).unwrap();
+        db.execute(
+            "INSERT INTO invoices (id, number, section, supplier_id, issued_at, recorded_by, created_at, updated_at)
+             VALUES (x'01', 1, 'supplies', ?1, 1, x'02', 1, 1)",
+            [&id],
+        )
+        .unwrap();
+        apply_pull(&db, &pulled(true), 6000).unwrap();
+        assert_eq!((listed(&db), state(&db, "suppliers")), (1, SYNC_CHANGED.to_owned()), "kept for its invoice");
+        assert_eq!(outbox(&db).unwrap().request.suppliers[0].deleted_at, None);
     }
 }
