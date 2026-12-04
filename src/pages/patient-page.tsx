@@ -291,6 +291,7 @@ function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit?: () => 
     { label: t("patients.fields.gender"), value: genderLabel },
     { label: t("patients.fields.bloodType"), value: bloodTypeLabel, latin: true },
     { label: t("patients.fields.phone"), value: patient.phone || null, latin: true },
+    { label: t("patients.fields.landline"), value: patient.landline || null, latin: true },
     { label: t("patients.fields.email"), value: patient.email || null, latin: true },
     { label: t("patients.fields.address"), value: patient.address || null },
   ];

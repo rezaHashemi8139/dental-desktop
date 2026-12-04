@@ -141,6 +141,7 @@ fn patient_to_proto(row: &Row) -> rusqlite::Result<(proto::Patient, i64)> {
         medical_notes: row.get(8)?,
         email: row.get(10)?,
         blood_type: patients::blood_type_to_proto(&row.get::<_, String>(11)?) as i32,
+        landline: row.get(12)?,
         updated_at: Some(timestamp(updated_at)),
     };
     Ok((patient, updated_at))
@@ -208,7 +209,7 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
 
     let mut statement = db.prepare(&format!(
         "SELECT id, identity, first_name, last_name, birth_date, gender, phone, address, medical_notes, updated_at,
-            email, blood_type
+            email, blood_type, landline
          FROM patients WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
     ))?;
     for row in statement.query_map([BATCH as i64], patient_to_proto)? {
@@ -321,13 +322,13 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
         tx.execute(
             &format!(
                 "INSERT INTO patients (id, identity, first_name, last_name, birth_date, gender, phone, address,
-                    medical_notes, updated_at, created_at, sync_state, email, blood_type)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'synced', ?12, ?13)
+                    medical_notes, updated_at, created_at, sync_state, email, blood_type, landline)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'synced', ?12, ?13, ?14)
                  ON CONFLICT (id) DO UPDATE SET
                     first_name = excluded.first_name,
                     last_name = excluded.last_name, birth_date = excluded.birth_date, gender = excluded.gender,
                     phone = excluded.phone, address = excluded.address, medical_notes = excluded.medical_notes,
-                    email = excluded.email, blood_type = excluded.blood_type,
+                    email = excluded.email, blood_type = excluded.blood_type, landline = excluded.landline,
                     updated_at = excluded.updated_at, sync_state = 'synced'
                  WHERE NOT (patients.{WAITING} AND patients.updated_at > excluded.updated_at)"
             ),
@@ -345,6 +346,7 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
                 now,
                 patient.email,
                 patients::blood_type_from_proto(patient.blood_type),
+                patient.landline,
             ],
         )?;
     }
@@ -746,6 +748,7 @@ mod tests {
             gender: "female".into(),
             blood_type: String::new(),
             phone: String::new(),
+            landline: String::new(),
             email: String::new(),
             address: String::new(),
             medical_notes: String::new(),
@@ -842,6 +845,7 @@ mod tests {
             gender: proto::Gender::Female as i32,
             blood_type: proto::BloodType::Unspecified as i32,
             phone: String::new(),
+            landline: String::new(),
             email: String::new(),
             address: String::new(),
             medical_notes: String::new(),
@@ -875,23 +879,28 @@ mod tests {
         apply_pull(&db, &response(pulled_patient("Older", 2000), 8), 5).unwrap();
         assert_eq!((first_name(&db), state(&db, "patients")), ("Local".into(), SYNC_CHANGED.into()));
 
-        // A newer change from the server wins over the unsent local one, email and blood type included.
+        // A newer change from the server wins over the unsent local one, email, blood type and landline included.
         let mut newer = pulled_patient("Newer", 4000);
         newer.email = "sara@example.com".into();
         newer.blood_type = proto::BloodType::AbNegative as i32;
+        newer.landline = "02188887777".into();
         apply_pull(&db, &response(newer, 9), 5).unwrap();
         assert_eq!((first_name(&db), state(&db, "patients")), ("Newer".into(), SYNC_SYNCED.into()));
         let (email, blood_type): (String, String) =
             db.query_row("SELECT email, blood_type FROM patients", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!((email.as_str(), blood_type.as_str()), ("sara@example.com", "abNegative"));
+        let landline: String = db.query_row("SELECT landline FROM patients", [], |row| row.get(0)).unwrap();
+        assert_eq!(landline, "02188887777");
 
-        // Every push sends the email and blood type on file: the latest change wins for the whole record.
+        // Every push sends the email, blood type and landline on file: the latest change wins for the whole record.
         let mut local = patient("Local");
         local.email = "sara@example.com".into();
         local.blood_type = "abNegative".into();
+        local.landline = "02188887777".into();
         patients::save_patient(&db, Some(&id), &local, 5000).unwrap();
         let pushed = &outbox(&db).unwrap().request.patients[0];
         assert_eq!((pushed.email.as_str(), pushed.blood_type), ("sara@example.com", proto::BloodType::AbNegative as i32));
+        assert_eq!(pushed.landline, "02188887777");
 
         // A treatment deleted elsewhere arrives as a tombstone.
         let treatment = proto::Treatment {

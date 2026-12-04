@@ -1331,9 +1331,9 @@ async fn get_profile(app: AppHandle, state: State<'_, AuthState>) -> Result<prof
     profile::get(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
-/// Changes the user's full name, phone, email and birth date on the server, then shows
-/// the new name in the open login (and both in the local list of users) at once.
-/// Returns the session.
+/// Changes the user's full name, phone, email, birth date and doctor flag on the server,
+/// then shows the new name in the open login (and all but the phone and email in the
+/// local list of users) at once. Returns the session.
 #[tauri::command]
 async fn update_profile(
     app: AppHandle,
@@ -1352,13 +1352,11 @@ async fn update_profile(
     }
     let mut guard = state.session.lock().unwrap();
     let session = guard.as_mut().filter(|s| same_user(&s.info)).ok_or_else(|| Message::new("errors.notLoggedIn"))?;
-    session.info.full_name = updated.full_name;
-    let saved =
-        profile::record_profile(&session.db, &session.info.user_id, &session.info.full_name, &updated.birth_date);
-    if let Err(e) = saved {
+    if let Err(e) = profile::record_profile(&session.db, &session.info.user_id, &updated) {
         // Written again at the next login anyway.
-        eprintln!("Could not save the new name and birth date locally: {e}");
+        eprintln!("Could not save the new profile locally: {e}");
     }
+    session.info.full_name = updated.full_name;
     Ok(session.info.clone())
 }
 

@@ -127,6 +127,9 @@ export interface Profile {
   email: string;
   /** Gregorian "YYYY-MM-DD"; empty when none was given. */
   birthDate: string;
+  isDoctor: boolean;
+  /** Medical council code; empty when none is on file. Once on file, it cannot be changed here. */
+  medicalCode: string;
 }
 
 /** What the user can change about their account; the rest is fixed. */
@@ -137,6 +140,9 @@ export interface ProfileInput {
   email: string;
   /** Optional, Gregorian "YYYY-MM-DD": empty removes the birth date on file. */
   birthDate: string;
+  isDoctor: boolean;
+  /** Saved only when none is on file; a doctor needs one there or here. */
+  medicalCode: string;
 }
 
 /** Needs the server. */

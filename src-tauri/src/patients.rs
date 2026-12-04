@@ -67,13 +67,14 @@ fn optional(text: &str, max: usize) -> Result<String, Message> {
     Ok(text.to_owned())
 }
 
-fn check_phone(phone: &str) -> Result<String, Message> {
+/// Empty, or 7–15 digits optionally starting with '+', stored without spaces or dashes.
+fn check_phone(phone: &str, invalid: &'static str) -> Result<String, Message> {
     let phone: String = latin_digits(phone).chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
     let digits = phone.strip_prefix('+').unwrap_or(&phone);
     if phone.is_empty() || ((7..=15).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit())) {
         Ok(phone)
     } else {
-        Err(err("patients.errors.invalidPhone"))
+        Err(err(invalid))
     }
 }
 
@@ -210,6 +211,9 @@ pub struct PatientInput {
     pub blood_type: String,
     #[serde(default)]
     pub phone: String,
+    /// Optional landline (fixed-line) phone; empty for none.
+    #[serde(default)]
+    pub landline: String,
     /// Optional; empty for none.
     #[serde(default)]
     pub email: String,
@@ -234,6 +238,8 @@ pub struct PatientRecord {
     pub blood_type: String,
     pub phone: String,
     /// Empty for none.
+    pub landline: String,
+    /// Empty for none.
     pub email: String,
     pub address: String,
     pub medical_notes: String,
@@ -245,7 +251,7 @@ pub struct PatientRecord {
 }
 
 const PATIENT_COLUMNS: &str = "id, identity, first_name, last_name, birth_date, gender, phone, address, medical_notes, \
-     created_at, updated_at, sync_state, email, blood_type";
+     created_at, updated_at, sync_state, email, blood_type, landline";
 
 fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
     Ok(PatientRecord {
@@ -263,6 +269,7 @@ fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
         sync_state: row.get(11)?,
         email: row.get(12)?,
         blood_type: row.get(13)?,
+        landline: row.get(14)?,
     })
 }
 
@@ -276,6 +283,7 @@ struct CheckedPatient {
     gender: String,
     blood_type: String,
     phone: String,
+    landline: String,
     email: String,
     address: String,
     medical_notes: String,
@@ -295,7 +303,8 @@ fn check_patient(input: &PatientInput) -> Result<CheckedPatient, Message> {
         birth_date: check_date(&input.birth_date)?,
         gender,
         blood_type: check_blood_type(&input.blood_type)?,
-        phone: check_phone(&input.phone)?,
+        phone: check_phone(&input.phone, "patients.errors.invalidPhone")?,
+        landline: check_phone(&input.landline, "patients.errors.invalidLandline")?,
         email: check_email(&input.email)?,
         address: optional(&input.address, MAX_ADDRESS_CHARS)?,
         medical_notes: optional(&input.medical_notes, MAX_NOTES_CHARS)?,
@@ -375,12 +384,14 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
         updated_at,
         patient.email,
         patient.blood_type,
+        patient.landline,
     ];
     if previous.is_some() {
         // A patient the server refused was never stored there: still new.
         tx.execute(
             "UPDATE patients SET identity = ?2, first_name = ?3, last_name = ?4, birth_date = ?5, gender = ?6,
                 phone = ?7, address = ?8, medical_notes = ?9, updated_at = ?10, email = ?11, blood_type = ?12,
+                landline = ?13,
                 sync_state = CASE sync_state WHEN 'new' THEN 'new' WHEN 'rejected' THEN 'new' ELSE 'changed' END
              WHERE id = ?1",
             values,
@@ -388,8 +399,8 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
     } else {
         tx.execute(
             "INSERT INTO patients (id, identity, first_name, last_name, birth_date, gender, phone, address,
-                medical_notes, updated_at, created_at, sync_state, email, blood_type)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11, ?12)",
+                medical_notes, updated_at, created_at, sync_state, email, blood_type, landline)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11, ?12, ?13)",
             values,
         )
     }
@@ -415,16 +426,17 @@ fn contains_pattern(text: &str) -> String {
 }
 
 /// Page `page` (from 1; 0 means 1) of the patients whose name ("first last"),
-/// identification code or phone contains `query` (all if empty), by name. Codes
-/// and phones are stored without spaces or dashes, so they are compared to the
-/// query without those too: "0912 123" finds 09121234567.
+/// identification code, phone or landline contains `query` (all if empty), by name.
+/// Codes and phones are stored without spaces or dashes, so they are compared to
+/// the query without those too: "0912 123" finds 09121234567.
 pub fn list_patients(db: &Connection, query: &str, page: u32) -> Result<PatientPage, Message> {
     let query = latin_digits(query.trim());
     let compact: String = query.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
     let (pattern, compact_pattern) = (contains_pattern(&query), contains_pattern(&compact));
     let filter = "WHERE ?1 = '%%'
         OR first_name || ' ' || last_name LIKE ?1 ESCAPE '\\'
-        OR (?2 <> '%%' AND (identity LIKE ?2 ESCAPE '\\' OR phone LIKE ?2 ESCAPE '\\'))";
+        OR (?2 <> '%%' AND (identity LIKE ?2 ESCAPE '\\' OR phone LIKE ?2 ESCAPE '\\'
+            OR landline LIKE ?2 ESCAPE '\\'))";
 
     let total = db
         .query_row(&format!("SELECT count(*) FROM patients {filter}"), params![pattern, compact_pattern], |row| row.get(0))
@@ -650,6 +662,7 @@ pub struct PatientHistory {
     pub gender: String,
     pub blood_type: String,
     pub phone: String,
+    pub landline: String,
     pub email: String,
     pub address: String,
     pub medical_notes: String,
@@ -695,6 +708,7 @@ pub fn history_from_proto(db: &Connection, response: crate::proto::GetPatientHis
         },
         blood_type: blood_type_from_proto(patient.blood_type).to_owned(),
         phone: patient.phone,
+        landline: patient.landline,
         email: patient.email,
         address: patient.address,
         medical_notes: patient.medical_notes,
@@ -739,6 +753,7 @@ mod tests {
             gender: "female".into(),
             blood_type: "oNegative".into(),
             phone: "0912 123 4567".into(),
+            landline: "021-8888 7777".into(),
             email: " sara@example.com ".into(),
             address: String::new(),
             medical_notes: "Penicillin allergy".into(),
@@ -775,6 +790,7 @@ mod tests {
         assert_eq!(saved.identity, SARA);
         assert_eq!(saved.first_name, "Sara");
         assert_eq!(saved.phone, "09121234567");
+        assert_eq!(saved.landline, "02188887777", "without spaces or dashes");
         assert_eq!(saved.email, "sara@example.com", "trimmed");
         assert_eq!(saved.blood_type, "oNegative");
         assert_eq!(saved.sync_state, SYNC_NEW);
@@ -813,6 +829,9 @@ mod tests {
         bad.phone = "12".into();
         assert_eq!(key(&bad), "patients.errors.invalidPhone");
         let mut bad = input(SARA);
+        bad.landline = "021 abc".into();
+        assert_eq!(key(&bad), "patients.errors.invalidLandline");
+        let mut bad = input(SARA);
         bad.blood_type = "O-".into();
         assert_eq!(key(&bad), "patients.errors.invalidBloodType");
         for email in ["sara", "sara@", "@example.com", "sara@example", "sara..a@example.com", "sara@-example.com", "sara@example.123", "sara example@example.com"] {
@@ -833,6 +852,9 @@ mod tests {
             if n == 25 {
                 patient.phone = "0935 777 8899".into();
             }
+            if n == 24 {
+                patient.landline = "031 3333 4444".into();
+            }
             save_patient(&db, None, &patient, 1).unwrap();
         }
         let names = |page: &PatientPage| page.patients.iter().map(|p| p.last_name.clone()).collect::<Vec<_>>();
@@ -851,6 +873,7 @@ mod tests {
         assert_eq!(count("code0012"), 1, "identification code");
         assert_eq!(count("CODE-001"), 10, "code as typed, with a dash");
         assert_eq!(count("۰۹۳۵ ۷۷۷"), 1, "phone in Persian digits, with spaces");
+        assert_eq!(count("031-3333"), 1, "landline");
         assert_eq!(count("0912"), 24);
         assert_eq!(count("%"), 0);
         assert_eq!(count(" - "), 0, "only spaces and dashes match no code or phone");

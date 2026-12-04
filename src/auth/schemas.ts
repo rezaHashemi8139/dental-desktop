@@ -90,13 +90,20 @@ export const changePasswordSchema = z
   .refine(passwordsMatch, passwordMismatch);
 export type ChangePasswordValues = z.infer<typeof changePasswordSchema>;
 
-/** The user's own account: what can be changed (src/components/profile-dialog.tsx). */
-export const profileSchema = z.object({
-  fullName: requiredText,
-  phone,
-  email,
-  birthDate: optionalDate,
-});
+/**
+ * The user's own account: what can be changed (src/components/profile-dialog.tsx).
+ * A doctor needs a medical council code: the one on file is shown in the field.
+ */
+export const profileSchema = z
+  .object({
+    fullName: requiredText,
+    phone,
+    email,
+    birthDate: optionalDate,
+    isDoctor: z.boolean(),
+    medicalCode: optionalMedicalCode,
+  })
+  .refine((v) => !v.isDoctor || v.medicalCode !== "", medicalCodeMissing);
 /** As the form holds them (the birth date may be null while being typed). */
 export type ProfileFormValues = z.input<typeof profileSchema>;
 export type ProfileValues = z.infer<typeof profileSchema>;
@@ -154,6 +161,12 @@ export type ClinicValues = z.infer<typeof clinicWithIdentitySchema>;
 
 // Rust checks lengths again (src-tauri/src/patients.rs); the inputs' maxLength keeps them in range.
 
+/** Empty, or the same rule as the clinic's phone; typed with spaces or dashes, sent without them. */
+const optionalPhone = (error: ParseKeys) =>
+  z
+    .string()
+    .transform((v) => v.replace(/[\s-]/g, ""))
+    .pipe(z.string().refine((v) => v === "" || PHONE_PATTERN.test(v), error));
 
 export const patientSchema = z.object({
   identityCode,
@@ -162,11 +175,8 @@ export const patientSchema = z.object({
   birthDate: optionalDate,
   gender: z.enum(["", "male", "female"]),
   bloodType: z.enum(["", ...BLOOD_TYPES]),
-  // Empty, or the same rule as the clinic's phone.
-  phone: z
-    .string()
-    .transform((v) => v.replace(/[\s-]/g, ""))
-    .pipe(z.string().refine((v) => v === "" || PHONE_PATTERN.test(v), message("patients.errors.invalidPhone"))),
+  phone: optionalPhone(message("patients.errors.invalidPhone")),
+  landline: optionalPhone(message("patients.errors.invalidLandline")),
   email: optionalEmail(message("patients.errors.invalidEmail")),
   address: z.string().trim(),
   medicalNotes: z.string().trim(),

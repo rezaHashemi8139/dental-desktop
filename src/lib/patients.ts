@@ -38,6 +38,8 @@ export interface PatientInput extends PersonIdentityInput {
   gender: Gender;
   bloodType: BloodType;
   phone: string;
+  /** Optional landline (fixed-line) phone; "" for none. */
+  landline: string;
   /** Optional; "" for none. */
   email: string;
   address: string;
@@ -55,6 +57,7 @@ export interface Patient {
   gender: Gender;
   bloodType: BloodType;
   phone: string;
+  landline: string;
   email: string;
   address: string;
   medicalNotes: string;
@@ -101,6 +104,7 @@ export interface PatientHistory {
   gender: Gender;
   bloodType: BloodType;
   phone: string;
+  landline: string;
   email: string;
   address: string;
   medicalNotes: string;
@@ -128,8 +132,8 @@ export interface PatientPage {
 }
 
 /**
- * Page `page` (from 1) of the patients whose name, identification code or phone
- * contains `query` (all if empty), by name; PATIENT_PAGE_SIZE per page.
+ * Page `page` (from 1) of the patients whose name, identification code, phone or
+ * landline contains `query` (all if empty), by name; PATIENT_PAGE_SIZE per page.
  */
 export function listPatients(query = "", page = 1): Promise<PatientPage> {
   return invoke<PatientPage>("list_patients", { query, page });

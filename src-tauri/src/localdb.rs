@@ -381,6 +381,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Code(|db| crate::roles::grant_staff(db, crate::roles::EMPLOYEES_EDIT)),
     // 23: a doctor added offline needs a medical council code (member_queue.rs).
     Migration::Sql("ALTER TABLE pending_members ADD COLUMN medical_code TEXT NOT NULL DEFAULT '';  -- '' for none"),
+    // 24: a patient's optional landline phone, synced like their phone ('' for none).
+    Migration::Sql("ALTER TABLE patients ADD COLUMN landline TEXT NOT NULL DEFAULT '';"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but

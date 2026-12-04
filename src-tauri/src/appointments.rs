@@ -219,6 +219,7 @@ mod tests {
             gender: String::new(),
             blood_type: String::new(),
             phone: String::new(),
+            landline: String::new(),
             email: String::new(),
             address: String::new(),
             medical_notes: String::new(),

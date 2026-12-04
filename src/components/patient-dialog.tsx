@@ -30,7 +30,7 @@ const NOT_GIVEN = "unspecified";
 /** The fields a lookup fills in. */
 type LookedUpFields = Pick<
   Patient,
-  "firstName" | "lastName" | "birthDate" | "gender" | "bloodType" | "phone" | "email" | "address" | "medicalNotes"
+  "firstName" | "lastName" | "birthDate" | "gender" | "bloodType" | "phone" | "landline" | "email" | "address" | "medicalNotes"
 >;
 
 const EMPTY_FIELDS: LookedUpFields = {
@@ -40,6 +40,7 @@ const EMPTY_FIELDS: LookedUpFields = {
   gender: "",
   bloodType: "",
   phone: "",
+  landline: "",
   email: "",
   address: "",
   medicalNotes: "",
@@ -122,6 +123,7 @@ function PatientForm({
       gender: patient?.gender ?? "",
       bloodType: patient?.bloodType ?? "",
       phone: patient?.phone ?? "",
+      landline: patient?.landline ?? "",
       email: patient?.email ?? "",
       address: patient?.address ?? "",
       medicalNotes: patient?.medicalNotes ?? "",
@@ -136,6 +138,7 @@ function PatientForm({
     setValue("gender", found.gender, options);
     setValue("bloodType", found.bloodType, options);
     setValue("phone", found.phone, options);
+    setValue("landline", found.landline, options);
     setValue("email", found.email, options);
     setValue("address", found.address, options);
     setValue("medicalNotes", found.medicalNotes, options);
@@ -197,6 +200,7 @@ function PatientForm({
           gender: values.gender,
           bloodType: values.bloodType,
           phone: values.phone,
+          landline: values.landline,
           email: values.email,
           address: values.address,
           medicalNotes: values.medicalNotes,
@@ -314,6 +318,15 @@ function PatientForm({
               {...register("phone")}
             />
           </div>
+          <FormField
+            id="patient-landline"
+            type="tel"
+            label={t("patients.fields.landline")}
+            error={fieldError(errors.landline)}
+            maxLength={16}
+            latin
+            {...register("landline")}
+          />
           <FormField
             id="patient-email"
             type="email"

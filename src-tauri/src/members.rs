@@ -11,8 +11,8 @@
 //!
 //! Until then any clinic member whose role allows it may change all of that
 //! account's details (MemberService.GetMemberProfile, UpdateMember); once registered,
-//! they are the person's own (profile.rs), except the doctor flag, which only the
-//! clinic owner sets (MemberService.SetMemberDoctor).
+//! they are the person's own (profile.rs), except the doctor flag, which the clinic
+//! owner may set too (MemberService.SetMemberDoctor).
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -158,7 +158,7 @@ pub async fn add_found(api: &Api, token: &str, user_id: &str) -> Result<CreatedM
 }
 
 /// A medical council code as typed, with Latin digits; the server checks its format.
-fn medical_code(code: &str) -> String {
+pub fn medical_code(code: &str) -> String {
     person::latin_digits(code.trim())
 }
 

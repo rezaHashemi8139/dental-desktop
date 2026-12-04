@@ -27,11 +27,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 
 /**
  * The logged-in user's own account, from the server: the full name, mobile
- * number, email and birth date (birthdays on the home calendar) can be changed; the username and identification code are shown but
- * fixed. The password can be changed too, in a second view of the dialog.
+ * number, email, birth date (birthdays on the home calendar) and whether they are a
+ * doctor can be changed; the username and identification code are shown but fixed. The password can be changed too, in a second view of the dialog.
  * Everything here needs the server. Opened from the user menu (src/components/user-menu.tsx).
  */
 export function ProfileDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -121,7 +123,14 @@ function ProfileForm({ profile, passwordChanged, onChangePassword, onSaved }: Pr
     formState: { errors, isSubmitting },
   } = useForm<ProfileFormValues, unknown, ProfileValues>({
     resolver: zodResolver(profileSchema),
-    defaultValues: { fullName: profile.fullName, phone: profile.phone, email: profile.email, birthDate: profile.birthDate },
+    defaultValues: {
+      fullName: profile.fullName,
+      phone: profile.phone,
+      email: profile.email,
+      birthDate: profile.birthDate,
+      isDoctor: profile.isDoctor,
+      medicalCode: profile.medicalCode,
+    },
   });
 
   // `values` are already checked and trimmed by the schema.
@@ -201,6 +210,31 @@ function ProfileForm({ profile, passwordChanged, onChangePassword, onSaved }: Pr
             clearable
           />
         )}
+      />
+      <Controller
+        control={control}
+        name="isDoctor"
+        render={({ field }) => (
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="profile-is-doctor">{t("members.doctor.label")}</Label>
+              <p className="text-xs text-muted-foreground">{t("members.doctor.hint")}</p>
+            </div>
+            <Switch id="profile-is-doctor" ref={field.ref} checked={field.value} onCheckedChange={field.onChange} />
+          </div>
+        )}
+      />
+      {/* Once on file, the code is the account's: only the server's administrators change it. */}
+      <FormField
+        id="profile-medical-code"
+        label={t("members.medicalCode.label")}
+        hint={t("members.medicalCode.hint")}
+        error={fieldError(errors.medicalCode)}
+        autoComplete="off"
+        maxLength={32}
+        readOnly={!!profile.medicalCode}
+        latin
+        {...register("medicalCode")}
       />
       <Button type="button" variant="outline" className="self-start" onClick={onChangePassword}>
         <KeyRoundIcon />
