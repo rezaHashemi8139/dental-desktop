@@ -261,22 +261,32 @@ impl Api {
         self.call("MemberService", "AddMember", request, Some(token)).await
     }
 
-    /// Sets a member's birth date (on their account). Clinic admins only.
-    pub async fn set_member_birth_date(
-        &self,
-        token: &str,
-        request: &proto::SetMemberBirthDateRequest,
-    ) -> Result<proto::SetMemberBirthDateResponse, ApiError> {
-        self.call("MemberService", "SetMemberBirthDate", request, Some(token)).await
-    }
-
-    /// Marks a member's account as a doctor or not. Clinic admins only.
+    /// Marks a member's account as a doctor or not. Clinic admins only; a registered
+    /// member's needs the clinic owner.
     pub async fn set_member_doctor(
         &self,
         token: &str,
         request: &proto::SetMemberDoctorRequest,
     ) -> Result<proto::SetMemberDoctorResponse, ApiError> {
         self.call("MemberService", "SetMemberDoctor", request, Some(token)).await
+    }
+
+    /// The details of a member who has not registered yet. Any clinic member.
+    pub async fn get_member_profile(
+        &self,
+        token: &str,
+        request: &proto::GetMemberProfileRequest,
+    ) -> Result<proto::GetMemberProfileResponse, ApiError> {
+        self.call("MemberService", "GetMemberProfile", request, Some(token)).await
+    }
+
+    /// Changes every detail of a member who has not registered yet. Any clinic member.
+    pub async fn update_member(
+        &self,
+        token: &str,
+        request: &proto::UpdateMemberRequest,
+    ) -> Result<proto::UpdateMemberResponse, ApiError> {
+        self.call("MemberService", "UpdateMember", request, Some(token)).await
     }
 
     /// Short timeout: it also runs while the app closes, which must not hang when the server is down.

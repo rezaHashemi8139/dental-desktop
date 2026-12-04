@@ -6,6 +6,7 @@ import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
 import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
 import { MAX_EMPLOYMENT_REASON } from "@/lib/employment";
+import { MEDICAL_CODE_PATTERN } from "@/lib/members";
 import { BLOOD_TYPES } from "@/lib/patients";
 import {
   PAYMENT_KINDS,
@@ -50,6 +51,13 @@ const optionalEmail = (error: ParseKeys) =>
     .refine((v) => v === "" || (v.length <= 254 && z.email().safeParse(v).success), error);
 const email = optionalEmail(message("setup.validation.emailFormat"));
 
+/** A medical council code: empty, or in the server's format. */
+const optionalMedicalCode = z
+  .string()
+  .trim()
+  .refine((v) => v === "" || MEDICAL_CODE_PATTERN.test(v), message("members.medicalCode.errors.format"));
+const medicalCodeMissing = { path: ["medicalCode"], message: message("members.medicalCode.errors.required") };
+
 /** A date field's value: "" when empty, null while incomplete or not a real day (src/components/date-field.tsx). */
 const optionalDate = z.string().nullable().refine((v) => v !== null, message("patients.errors.invalidBirthDate"));
 
@@ -92,11 +100,6 @@ export const profileSchema = z.object({
 /** As the form holds them (the birth date may be null while being typed). */
 export type ProfileFormValues = z.input<typeof profileSchema>;
 export type ProfileValues = z.infer<typeof profileSchema>;
-
-/** A staff member's birth date, set by an admin (src/components/member-birth-date-dialog.tsx). */
-export const memberBirthDateSchema = z.object({ birthDate: optionalDate });
-export type MemberBirthDateFormValues = z.input<typeof memberBirthDateSchema>;
-export type MemberBirthDateValues = z.infer<typeof memberBirthDateSchema>;
 
 /** The user's own password (src/components/profile-dialog.tsx): the current one, then the new one twice. */
 export const changeOwnPasswordSchema = z
@@ -333,20 +336,30 @@ export const reminderSchema = z.object({
 export type ReminderValues = z.infer<typeof reminderSchema>;
 
 /**
- * A new user of the clinic: who they are, not an account. They sign up with the
- * same identification code to log in. Phone and birth date are optional.
+ * A user of the clinic, new or not registered yet: who they are, not an account.
+ * They sign up with the same identification code to log in. Phone and birth date
+ * are optional; the medical council code is required for a doctor.
  */
-export const memberSchema = z.object({
-  fullName: requiredText,
-  identityCode,
-  phone: z.string().trim().refine((v) => v === "" || PHONE_PATTERN.test(v), message("setup.validation.phoneFormat")),
-  email,
-  birthDate: optionalDate,
-  isDoctor: z.boolean(),
-});
+export const memberSchema = z
+  .object({
+    fullName: requiredText,
+    identityCode,
+    phone: z.string().trim().refine((v) => v === "" || PHONE_PATTERN.test(v), message("setup.validation.phoneFormat")),
+    email,
+    birthDate: optionalDate,
+    isDoctor: z.boolean(),
+    medicalCode: optionalMedicalCode,
+  })
+  .refine((v) => !v.isDoctor || v.medicalCode !== "", medicalCodeMissing);
 /** As the form holds them (the birth date may be null while being typed). */
 export type MemberFormValues = z.input<typeof memberSchema>;
 export type MemberValues = z.infer<typeof memberSchema>;
+
+/** The medical council code asked for when marking a registered colleague as a doctor. */
+export const doctorMedicalCodeSchema = z
+  .object({ medicalCode: optionalMedicalCode })
+  .refine((v) => v.medicalCode !== "", medicalCodeMissing);
+export type DoctorMedicalCodeValues = z.infer<typeof doctorMedicalCodeSchema>;
 
 // --- Patient payments and refunds (src/components/payment-dialog.tsx) ------
 

@@ -41,8 +41,8 @@ pub fn queue(db: &Connection, input: &MemberInput, now: i64) -> Result<PendingMe
     let inserted = db
         .execute(
             "INSERT INTO pending_members
-                 (id, identity, full_name, phone, email, birth_date, is_doctor, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (identity) DO NOTHING",
+                 (id, identity, full_name, phone, email, birth_date, is_doctor, medical_code, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (identity) DO NOTHING",
             params![
                 id,
                 identity,
@@ -51,6 +51,7 @@ pub fn queue(db: &Connection, input: &MemberInput, now: i64) -> Result<PendingMe
                 request.email,
                 request.birth_date,
                 request.is_doctor,
+                request.medical_code,
                 now
             ],
         )
@@ -93,7 +94,7 @@ pub fn delete(db: &Connection, id: &str) -> Result<(), Message> {
 /// The longest-waiting user to send (refused ones are not sent again), with its row id.
 pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>> {
     db.query_row(
-        "SELECT id, identity, full_name, phone, email, birth_date, is_doctor
+        "SELECT id, identity, full_name, phone, email, birth_date, is_doctor, medical_code
          FROM pending_members WHERE error = '' ORDER BY created_at, id LIMIT 1",
         [],
         |row| {
@@ -106,6 +107,7 @@ pub fn next(db: &Connection) -> rusqlite::Result<Option<(Vec<u8>, MemberInput)>>
                     email: row.get(4)?,
                     birth_date: row.get(5)?,
                     is_doctor: row.get(6)?,
+                    medical_code: row.get(7)?,
                 },
             ))
         },
@@ -163,6 +165,7 @@ mod tests {
             email: String::new(),
             birth_date: "1990-05-17".into(),
             is_doctor: true,
+            medical_code: "MC-7000".into(),
         }
     }
 
@@ -179,6 +182,7 @@ mod tests {
             (member.identity.as_str(), member.phone.as_str(), member.birth_date.as_str()),
             (IDENTITY, "09121234567", "1990-05-17")
         );
+        assert_eq!(member.medical_code, "MC-7000");
         assert!(member.is_doctor);
 
         // A new account has no username: the person is not registered until they sign up.

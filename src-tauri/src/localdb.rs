@@ -377,6 +377,10 @@ const MIGRATIONS: &[Migration] = &[
     ALTER TABLE pending_members ADD COLUMN birth_date TEXT NOT NULL DEFAULT '';  -- Gregorian YYYY-MM-DD; '' for none"),
     // 21: the roles users.role names, each a set of permissions (roles.rs). Local only.
     Migration::Code(roles_table),
+    // 22: staff may edit colleagues who have not registered yet (members.rs).
+    Migration::Code(|db| crate::roles::grant_staff(db, crate::roles::EMPLOYEES_EDIT)),
+    // 23: a doctor added offline needs a medical council code (member_queue.rs).
+    Migration::Sql("ALTER TABLE pending_members ADD COLUMN medical_code TEXT NOT NULL DEFAULT '';  -- '' for none"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but

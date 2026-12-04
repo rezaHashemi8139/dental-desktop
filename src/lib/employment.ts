@@ -22,6 +22,10 @@ export interface Employee {
   username: string;
   fullName: string;
   isOwner: boolean;
+  /** May be picked as having performed a treatment. */
+  isDoctor: boolean;
+  /** Medical council code; "" when none is on file. */
+  medicalCode: string;
   status: EmploymentStatus;
   /** When the current (or latest) employment period started, unix seconds. */
   startedAt: number;

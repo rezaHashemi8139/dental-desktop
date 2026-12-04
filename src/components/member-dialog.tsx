@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { Controller, useForm, useWatch } from "react-hook-form";
+import { Controller, useForm, useWatch, type UseFormReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { CircleCheckIcon, CloudOffIcon, LoaderCircleIcon, UserCheckIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -47,7 +47,7 @@ function lookupKey(code: string): string {
  * (only their own details go to the server, with no username or password): they
  * can log in once they sign up with the same code. Without the server, the user
  * waits on this computer until a sync sends them. Any clinic member may add one.
- * Opened from Settings, the work hours page and the employees page.
+ * Opened from the work hours page and the employees page.
  */
 export function MemberDialog({
   open,
@@ -81,13 +81,7 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
   // The code last looked up: the server logs every lookup, so leaving the field
   // again with the same code does not repeat it.
   const lastLookup = useRef<string | null>(null);
-  const {
-    register,
-    handleSubmit,
-    control,
-    getValues,
-    formState: { errors, isSubmitting },
-  } = useForm<MemberFormValues, unknown, MemberValues>({
+  const form = useForm<MemberFormValues, unknown, MemberValues>({
     resolver: zodResolver(memberSchema),
     defaultValues: {
       fullName: "",
@@ -96,8 +90,16 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
       email: "",
       birthDate: "",
       isDoctor: false,
+      medicalCode: "",
     },
   });
+  const {
+    register,
+    handleSubmit,
+    control,
+    getValues,
+    formState: { errors, isSubmitting },
+  } = form;
   // A found account counts only while its code is the one in the field.
   const identityKey = lookupKey(useWatch({ control, name: "identityCode" }));
   const existing = found?.key === identityKey ? found.member : null;
@@ -138,6 +140,7 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
         email: values.email,
         birthDate: values.birthDate ?? "",
         isDoctor: values.isDoctor,
+        medicalCode: values.medicalCode,
       });
       done(member);
     } catch (e) {
@@ -195,61 +198,7 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
         </Alert>
       ) : (
         <>
-          <FormField
-            id="member-full-name"
-            label={t("auth.fields.fullName")}
-            error={fieldError(errors.fullName)}
-            autoComplete="off"
-            maxLength={100}
-            {...register("fullName")}
-          />
-          <FormField
-            id="member-phone"
-            type="tel"
-            label={t("members.fields.phone")}
-            error={fieldError(errors.phone)}
-            autoComplete="off"
-            maxLength={16}
-            latin
-            {...register("phone")}
-          />
-          <Controller
-            control={control}
-            name="birthDate"
-            render={({ field, fieldState }) => (
-              <DateField
-                id="member-birth-date"
-                label={t("members.fields.birthDate")}
-                error={fieldError(fieldState.error)}
-                value={field.value}
-                onChange={field.onChange}
-                clearable
-              />
-            )}
-          />
-          <FormField
-            id="member-email"
-            type="email"
-            label={t("setup.fields.ownerEmail")}
-            error={fieldError(errors.email)}
-            autoComplete="off"
-            maxLength={254}
-            latin
-            {...register("email")}
-          />
-          <Controller
-            control={control}
-            name="isDoctor"
-            render={({ field }) => (
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="member-is-doctor">{t("members.doctor.label")}</Label>
-                  <p className="text-xs text-muted-foreground">{t("members.doctor.hint")}</p>
-                </div>
-                <Switch id="member-is-doctor" ref={field.ref} checked={field.value} onCheckedChange={field.onChange} />
-              </div>
-            )}
-          />
+          <MemberDetailsFields form={form} />
           {!online && (
             <Alert>
               <CloudOffIcon />
@@ -277,6 +226,89 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
         </Button>
       </DialogFooter>
     </form>
+  );
+}
+
+/**
+ * A user's details after the identification code: name, phone, birth date, email
+ * and whether they are a doctor. Shared by adding a user and editing an unregistered
+ * one (src/components/member-edit-dialog.tsx).
+ */
+export function MemberDetailsFields({ form }: { form: UseFormReturn<MemberFormValues, unknown, MemberValues> }) {
+  const { t } = useTranslation();
+  const {
+    register,
+    control,
+    formState: { errors },
+  } = form;
+  return (
+    <>
+      <FormField
+        id="member-full-name"
+        label={t("auth.fields.fullName")}
+        error={fieldError(errors.fullName)}
+        autoComplete="off"
+        maxLength={100}
+        {...register("fullName")}
+      />
+      <FormField
+        id="member-phone"
+        type="tel"
+        label={t("members.fields.phone")}
+        error={fieldError(errors.phone)}
+        autoComplete="off"
+        maxLength={16}
+        latin
+        {...register("phone")}
+      />
+      <Controller
+        control={control}
+        name="birthDate"
+        render={({ field, fieldState }) => (
+          <DateField
+            id="member-birth-date"
+            label={t("members.fields.birthDate")}
+            error={fieldError(fieldState.error)}
+            value={field.value}
+            onChange={field.onChange}
+            clearable
+          />
+        )}
+      />
+      <FormField
+        id="member-email"
+        type="email"
+        label={t("setup.fields.ownerEmail")}
+        error={fieldError(errors.email)}
+        autoComplete="off"
+        maxLength={254}
+        latin
+        {...register("email")}
+      />
+      <Controller
+        control={control}
+        name="isDoctor"
+        render={({ field }) => (
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="member-is-doctor">{t("members.doctor.label")}</Label>
+              <p className="text-xs text-muted-foreground">{t("members.doctor.hint")}</p>
+            </div>
+            <Switch id="member-is-doctor" ref={field.ref} checked={field.value} onCheckedChange={field.onChange} />
+          </div>
+        )}
+      />
+      <FormField
+        id="member-medical-code"
+        label={t("members.medicalCode.label")}
+        hint={t("members.medicalCode.hint")}
+        error={fieldError(errors.medicalCode)}
+        autoComplete="off"
+        maxLength={32}
+        latin
+        {...register("medicalCode")}
+      />
+    </>
   );
 }
 

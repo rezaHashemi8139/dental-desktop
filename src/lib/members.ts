@@ -7,7 +7,8 @@ import type { RustMessage } from "@/i18n/message";
  * own details go to the server, with no username or password: they are not
  * registered until they sign up with the same identification code. Any clinic
  * member may add one. One added without the server waits on this computer
- * (src-tauri/src/member_queue.rs) until a sync sends it. Throws a RustMessage
+ * (src-tauri/src/member_queue.rs) until a sync sends it. Until they register,
+ * colleagues whose role allows it may change all their details. Throws a RustMessage
  * (src/i18n/message.ts) on failure.
  */
 
@@ -17,11 +18,16 @@ export interface MemberInput extends PersonIdentityInput {
   phone: string;
   /** Optional: empty for none. */
   email: string;
-  /** Gregorian "YYYY-MM-DD", or "" for none. Used only for a new account, like `isDoctor`. */
+  /** Gregorian "YYYY-MM-DD", or "" for none. When adding, used only for a new account, like `isDoctor`. */
   birthDate: string;
-  /** Used only for a new account; an existing one keeps its own. */
+  /** When adding, used only for a new account; an existing one keeps its own. */
   isDoctor: boolean;
+  /** Medical council code, required for a doctor; "" for none. When adding, used only for a new account. */
+  medicalCode: string;
 }
+
+/** Same rules as the server (dental-server/proto/dental/v1/member.proto). */
+export const MEDICAL_CODE_PATTERN = /^[A-Za-z0-9./-]{3,32}$/;
 
 export interface CreatedMember {
   /** Server user id, 32 hex digits: also a LocalUser id from now on. */
@@ -82,20 +88,27 @@ export function deletePendingMember(id: string): Promise<void> {
   return invoke<void>("delete_pending_member", { id });
 }
 
-/**
- * Sets a staff member's birth date on their account (Gregorian "YYYY-MM-DD", "" to
- * remove it), for birthdays on the home calendar. Returns it as stored.
- */
-export function setMemberBirthDate(userId: string, birthDate: string): Promise<string> {
-  return invoke<string>("set_member_birth_date", { userId, birthDate });
+/** The details of a colleague who has not registered yet, to change them. Online only. */
+export function memberProfile(userId: string): Promise<MemberInput> {
+  return invoke<MemberInput>("member_profile", { userId });
 }
 
 /**
- * Marks a staff member's account as a doctor or not: only doctors can be picked
- * as having performed a treatment. Returns the flag as stored.
+ * Changes every detail of a colleague who has not registered yet, the
+ * identification code included. Once registered, their details are their own.
+ * Online only.
  */
-export function setMemberDoctor(userId: string, isDoctor: boolean): Promise<boolean> {
-  return invoke<boolean>("set_member_doctor", { userId, isDoctor });
+export function updateMember(userId: string, member: MemberInput): Promise<void> {
+  return invoke<void>("update_member", { userId, member });
+}
+
+/**
+ * Marks a registered colleague's account as a doctor or not: only doctors can be
+ * picked as having performed a treatment. A doctor needs a medical council code:
+ * pass it when none is on file, "" otherwise. Clinic owner only. Returns the flag as stored.
+ */
+export function setMemberDoctor(userId: string, isDoctor: boolean, medicalCode = ""): Promise<boolean> {
+  return invoke<boolean>("set_member_doctor", { userId, isDoctor, medicalCode });
 }
 
 /**

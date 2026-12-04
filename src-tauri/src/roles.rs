@@ -91,7 +91,7 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(EMPLOYEES_VIEW, &[]),
     permission(EMPLOYEES_EMPLOYMENT, &[EMPLOYEES_VIEW]),
     permission(EMPLOYEES_ADD, &[]),
-    permission(EMPLOYEES_EDIT, &[]),
+    permission(EMPLOYEES_EDIT, &[EMPLOYEES_VIEW]),
     permission(ROLES_MANAGE, &[]),
     permission(SETTINGS_CLINIC, &[]),
     permission(DATABASE_BACKUP, &[]),
@@ -127,7 +127,9 @@ const STAFF_PERMISSIONS: &[&str] = &[
     FINANCE_RECORD,
     WORK_HOURS_OWN,
     WORK_HOURS_VIEW_ALL,
+    EMPLOYEES_VIEW,
     EMPLOYEES_ADD,
+    EMPLOYEES_EDIT,
 ];
 
 pub const TEMPLATES: &[Template] = &[
@@ -304,6 +306,22 @@ pub fn insert_staff_role(db: &Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO roles (id, name, permissions, created_at, updated_at) VALUES (?1, '', ?2, 0, 0)",
         params![ROLE_STAFF, permissions],
     )?;
+    Ok(())
+}
+
+/// Adds `granted` (and what it requires) to the stored staff role, keeping what it
+/// has: for a localdb migration when staff should get a new permission.
+pub fn grant_staff(db: &Connection, granted: &str) -> rusqlite::Result<()> {
+    let Some(stored) = db
+        .query_row("SELECT permissions FROM roles WHERE id = ?1", [ROLE_STAFF], |row| row.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let mut permissions = parse_permissions(&stored);
+    permissions.push(granted.to_owned());
+    let json = serde_json::to_string(&with_requirements(&permissions)).expect("a list of strings is valid JSON");
+    db.execute("UPDATE roles SET permissions = ?2 WHERE id = ?1", params![ROLE_STAFF, json])?;
     Ok(())
 }
 

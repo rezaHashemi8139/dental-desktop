@@ -38,6 +38,10 @@ pub struct Employee {
     pub username: String,
     pub full_name: String,
     pub is_owner: bool,
+    /// May be picked as having performed a treatment.
+    pub is_doctor: bool,
+    /// Medical council code; empty when none is on file.
+    pub medical_code: String,
     pub status: EmploymentStatus,
     /// When the current (or latest) employment period started, unix seconds.
     pub started_at: i64,
@@ -163,6 +167,8 @@ fn employee(member: Option<proto::Member>) -> Result<Employee, Message> {
         username: user.username,
         full_name: user.full_name,
         is_owner: member.is_owner,
+        is_doctor: member.is_doctor,
+        medical_code: member.medical_code,
         status,
         started_at: seconds(&member.employment_started_at),
         ended_at: (status == EmploymentStatus::Ended).then(|| seconds(&member.employment_ended_at)),

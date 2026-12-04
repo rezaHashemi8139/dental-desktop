@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, Outlet } from "@tanstack/react-router";
 import {
-  CakeIcon,
   FileChartColumnIcon,
   LoaderCircleIcon,
   LogInIcon,
@@ -29,7 +28,6 @@ import {
   type WorkHoursList,
 } from "@/lib/work-hours";
 import { DayNoteDialog } from "@/components/day-note-dialog";
-import { MemberBirthDateDialog } from "@/components/member-birth-date-dialog";
 import { MemberDialog } from "@/components/member-dialog";
 import { WorkHoursDialog } from "@/components/work-hours-dialog";
 import {
@@ -48,7 +46,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 /** What is open over the page. */
-type Open = { kind: "day"; day: string } | { kind: "note"; day: string } | { kind: "member" } | { kind: "birthDate" };
+type Open = { kind: "day"; day: string } | { kind: "note"; day: string } | { kind: "member" };
 
 /** How often the running time of an open entry is redrawn. */
 const TICK_MS = 30_000;
@@ -176,13 +174,6 @@ export function WorkHoursPage() {
         <section className="flex flex-col gap-4 rounded-xl bg-muted/50 p-4">
           <div className="flex flex-wrap items-center gap-2">
             <UserSelect users={users} value={userId} onChange={setUserId} />
-            {/* Their birthday shows on the home calendar. */}
-            {session.isAdmin && can(session, "employees.edit") && users.some((user) => user.id === userId) && (
-              <Button variant="outline" onClick={() => setOpen({ kind: "birthDate" })}>
-                <CakeIcon data-icon="inline-start" />
-                {t("members.birthDate.open")}
-              </Button>
-            )}
           </div>
 
           {list && (
@@ -272,15 +263,6 @@ export function WorkHoursPage() {
         dayLabel={noteDay ? longDay(noteDay) : ""}
         notes={list?.dayNotes.find((note) => note.day === noteDay)?.notes ?? ""}
         onSaved={reload}
-      />
-      <MemberBirthDateDialog
-        open={open?.kind === "birthDate"}
-        onOpenChange={(next) => !next && setOpen(null)}
-        user={users.find((user) => user.id === userId) ?? null}
-        onSaved={() => {
-          setOpen(null);
-          reloadUsers();
-        }}
       />
       <MemberDialog
         open={open?.kind === "member"}

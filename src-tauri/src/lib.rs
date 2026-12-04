@@ -567,14 +567,12 @@ fn member_token(state: &AuthState) -> Result<Zeroizing<String>, Message> {
     })
 }
 
-/// The token of an online session of a clinic admin whose role may edit users, for
-/// changing a member's account; otherwise the feature's `not_admin` or `needs_server` message.
-fn admin_token(state: &AuthState, not_admin: &str, needs_server: &str) -> Result<Zeroizing<String>, Message> {
-    with_permission(state, roles::EMPLOYEES_EDIT, |session| {
-        if !session.info.is_admin {
-            return Err(Message::new(not_admin));
-        }
-        session.token().map(|token| Zeroizing::new(token.to_owned())).ok_or_else(|| Message::new(needs_server))
+/// The token of an online session that passes `check`, for changing a member's
+/// account; otherwise `members.errors.needsServer`.
+fn edit_token(state: &AuthState, check: fn(&SessionInfo) -> Result<(), Message>) -> Result<Zeroizing<String>, Message> {
+    with_session(state, |session| {
+        check(&session.info)?;
+        session.token().map(|token| Zeroizing::new(token.to_owned())).ok_or_else(|| Message::new("members.errors.needsServer"))
     })
 }
 
@@ -589,36 +587,49 @@ fn save_changed_member(state: &AuthState, member: &localdb::MemberDetails) {
     }
 }
 
-/// Sets a staff member's birth date on their account (members.rs), then on this
-/// computer's copy at once (birthdays on the home calendar). Clinic admins, online.
-/// Returns the birth date as stored ("" when removed).
+/// The details of a colleague who has not registered yet (members.rs), to change
+/// them. Roles that may edit colleagues, online.
 #[tauri::command]
-async fn set_member_birth_date(
+async fn member_profile(
     app: AppHandle,
     state: State<'_, AuthState>,
     user_id: String,
-    birth_date: String,
-) -> Result<String, Message> {
-    let token = admin_token(&state, "members.birthDate.errors.notAdmin", "members.birthDate.errors.needsServer")?;
-    let stored = members::set_birth_date(&state.ctx, &token, &user_id, &birth_date)
+) -> Result<members::MemberInput, Message> {
+    let token = edit_token(&state, members::check_edit)?;
+    members::profile(&state.ctx, &token, &user_id).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// Changes every detail of a colleague who has not registered yet (members.rs),
+/// then this computer's copy at once. Roles that may edit colleagues, online.
+#[tauri::command]
+async fn update_member(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    user_id: String,
+    member: members::MemberInput,
+) -> Result<(), Message> {
+    let token = edit_token(&state, members::check_edit)?;
+    let stored = members::update(&state.ctx, &token, &user_id, &member)
         .await
         .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     save_changed_member(&state, &stored);
-    Ok(stored.birth_date)
+    Ok(())
 }
 
-/// Marks a staff member's account as a doctor or not (members.rs), then this
+/// Marks a registered colleague's account as a doctor or not (members.rs), then this
 /// computer's copy at once: only doctors can be picked as having performed a
-/// treatment. Clinic admins, online. Returns the flag as stored.
+/// treatment. A doctor needs a medical council code: sent here when none is on file.
+/// The clinic owner, online. Returns the flag as stored.
 #[tauri::command]
 async fn set_member_doctor(
     app: AppHandle,
     state: State<'_, AuthState>,
     user_id: String,
     is_doctor: bool,
+    medical_code: String,
 ) -> Result<bool, Message> {
-    let token = admin_token(&state, "members.doctor.errors.notAdmin", "members.doctor.errors.needsServer")?;
-    let stored = members::set_doctor(&state.ctx, &token, &user_id, is_doctor)
+    let token = edit_token(&state, members::check_set_doctor)?;
+    let stored = members::set_doctor(&state.ctx, &token, &user_id, is_doctor, &medical_code)
         .await
         .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     save_changed_member(&state, &stored);
@@ -1955,7 +1966,8 @@ pub fn run() {
             add_found_member,
             list_pending_members,
             delete_pending_member,
-            set_member_birth_date,
+            member_profile,
+            update_member,
             set_member_doctor,
             list_employees,
             employment_history,
