@@ -97,13 +97,14 @@
     --app-font: 'Geist Variable', var(--persian-font), sans-serif;
 }
 
-/* Persian: the Persian font for everything, Latin text too, and 0-9 drawn as Persian digits
+/* Languages in Persian/Arabic script (fa, azb, lrc...; data-script is set by src/i18n/index.ts):
+   the Persian font for everything, Latin text too, and 0-9 drawn as Persian digits
    (the text itself keeps Latin digits, so typed and copied values stay as they are). */
-:root:lang(fa) {
+:root[data-script="Arab"] {
     --app-font: var(--persian-font-fd), sans-serif;
 }
 
-/* The other fonts come only with Persian digits, which Geist covers outside Persian. */
+/* The other fonts come only with Persian digits, which Geist covers outside Persian script. */
 :root[data-font="estedad"] {
     --persian-font: 'Estedad FD';
     --persian-font-fd: 'Estedad FD';

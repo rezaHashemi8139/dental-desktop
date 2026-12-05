@@ -1,10 +1,14 @@
 import { useSyncExternalStore } from "react";
+import { useLanguage } from "@/i18n/use-language";
 import { rememberForUser, userPreference } from "@/lib/user-preferences";
 
 /** Fonts for Persian/Arabic script, all with Persian digits (see index.css). */
 export type Font = "vazirmatn" | "estedad" | "shabnam";
 
-export const FONTS: Font[] = ["vazirmatn", "estedad", "shabnam"];
+const FONTS: Font[] = ["vazirmatn", "estedad", "shabnam"];
+
+/** The script each font is drawn for, as Intl names it ("Arab": Persian/Arabic script). */
+const FONT_SCRIPTS: Record<Font, string> = { vazirmatn: "Arab", estedad: "Arab", shabnam: "Arab" };
 
 const STORAGE_KEY = "font";
 
@@ -63,7 +67,13 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-/** The chosen font and a way to change it. */
+/** The fonts drawn for a script (`Language.script`). */
+function fontsFor(script: string | undefined): Font[] {
+  return FONTS.filter((item) => FONT_SCRIPTS[item] === script);
+}
+
+/** The chosen font, the fonts that suit the current language, and a way to change it. */
 export function useFont() {
-  return { font: useSyncExternalStore(subscribe, () => font), setFont };
+  const { language } = useLanguage();
+  return { font: useSyncExternalStore(subscribe, () => font), fonts: fontsFor(language.script), setFont };
 }

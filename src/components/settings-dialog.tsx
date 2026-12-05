@@ -8,6 +8,7 @@ import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
+import { useFont } from "@/theme/font";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
 import { DeactivateInstallationDialog } from "@/components/deactivate-installation-dialog";
@@ -39,6 +40,8 @@ function openInBrowser(event: MouseEvent<HTMLAnchorElement>) {
 export function SettingsDialog() {
   const { t } = useTranslation();
   const session = useSession();
+  // Only languages written in a script with several fonts (Persian, Iranian Azerbaijani, Luri...) offer a choice.
+  const { fonts } = useFont();
 
   return (
     <Dialog>
@@ -67,11 +70,13 @@ export function SettingsDialog() {
           )}
         </SettingsSection>
 
-        <SettingsSection title={t("settings.appearance")}>
-          <SettingsRow label={t("font.label")}>
-            <FontSwitcher />
-          </SettingsRow>
-        </SettingsSection>
+        {fonts.length > 1 && (
+          <SettingsSection title={t("settings.appearance")}>
+            <SettingsRow label={t("font.label")}>
+              <FontSwitcher />
+            </SettingsRow>
+          </SettingsSection>
+        )}
 
         <ClinicSection />
         <DeviceSection />

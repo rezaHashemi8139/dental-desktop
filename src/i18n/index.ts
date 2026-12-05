@@ -30,6 +30,11 @@ export interface Language {
   /** Short label, e.g. "FA". */
   abbr: string;
   dir: TextDirection;
+  /**
+   * The script it is written in, as Intl names it: "Arab" for fa, azb (Iranian Azerbaijani)
+   * and lrc (Luri), "Latn" for en and de; undefined for a code Intl does not know.
+   */
+  script?: string;
   version: number;
   source: LanguageSource;
   /** The language's own currency (`_meta.currency`); see src/i18n/currency.ts. */
@@ -137,10 +142,19 @@ function toLanguage(file: LanguageFile, fallbackCode: string, source: LanguageSo
     name: meta.name?.trim() || code,
     abbr: meta.abbr?.trim() || code.toUpperCase(),
     dir: meta.dir === "rtl" ? "rtl" : "ltr",
+    script: scriptOf(code),
     version: Number(meta.version) || 1,
     source,
     currency: toCurrency(meta.currency),
   };
+}
+
+function scriptOf(code: string): string | undefined {
+  try {
+    return new Intl.Locale(code).maximize().script;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Reads `_meta.currency`; an invalid code falls back to FALLBACK_CURRENCY, a non-boolean `minorUnit` is ignored. */
@@ -290,6 +304,9 @@ function applyLanguage(code: string) {
   const language = getLanguage(code);
   document.documentElement.lang = language.code;
   document.documentElement.dir = language.dir;
+  // Read by index.css: the font and digits follow the script, not one language.
+  if (language.script) document.documentElement.dataset.script = language.script;
+  else delete document.documentElement.dataset.script;
   try {
     localStorage.setItem(STORAGE_KEY, language.code);
   } catch {

@@ -1,6 +1,6 @@
 import { TypeIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { FONTS, useFont, type Font } from "@/theme/font";
+import { useFont, type Font } from "@/theme/font";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -15,7 +15,7 @@ import {
 /** Picks the font of Persian/Arabic text; the whole app follows at once. */
 export function FontSwitcher() {
   const { t } = useTranslation();
-  const { font, setFont } = useFont();
+  const { font, fonts, setFont } = useFont();
 
   return (
     <DropdownMenu>
@@ -29,7 +29,7 @@ export function FontSwitcher() {
         <DropdownMenuLabel>{t("font.label")}</DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup value={font} onValueChange={(value) => setFont(value as Font)}>
-          {FONTS.map((item) => (
+          {fonts.map((item) => (
             <DropdownMenuRadioItem key={item} value={item}>
               {t(`font.${item}`)}
             </DropdownMenuRadioItem>
