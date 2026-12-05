@@ -1,5 +1,5 @@
 /**
- * Each user's own settings on this computer (language, calendar, theme), so every
+ * Each user's own settings on this computer (language, calendar, theme, font), so every
  * user who logs in here gets back what they chose.
  *
  * A setting keeps its usual localStorage key ("theme", ...) for the value in use

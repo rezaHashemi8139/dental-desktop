@@ -9,6 +9,7 @@ import { initConnectivity } from "./auth/connectivity";
 import { router } from "./router";
 import { DirectionProvider } from "./i18n/direction-provider";
 import { initTheme } from "./theme/theme";
+import { initFont } from "./theme/font";
 import { lockDown } from "./lib/lockdown";
 import { initSync } from "./lib/sync";
 import { initUpdates } from "./lib/update";
@@ -16,8 +17,9 @@ import { initNetworkClock } from "./lib/network-clock";
 import { initLoginLockout } from "./lib/login-lockout";
 import "./index.css";
 
-// Before anything is drawn, so the page never flashes in the wrong colors.
+// Before anything is drawn, so the page never flashes in the wrong colors or font.
 initTheme();
+initFont();
 lockDown();
 
 // The window starts hidden (tauri.conf.json) so the empty white web view is never

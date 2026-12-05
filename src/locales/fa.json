@@ -1672,6 +1672,7 @@
     "label": "تنظیمات",
     "title": "تنظیمات",
     "region": "زبان و منطقه",
+    "appearance": "ظاهر",
     "clinic": {
       "title": "بخش‌های مطب",
       "workHours": "مدیریت ساعات کار همکاران",
@@ -1699,6 +1700,12 @@
     "persian": "شمسی",
     "gregory": "میلادی",
     "islamic": "قمری"
+  },
+  "font": {
+    "label": "فونت",
+    "vazirmatn": "وزیرمتن",
+    "estedad": "استعداد",
+    "shabnam": "شبنم"
   },
   "dateField": {
     "day": "روز",

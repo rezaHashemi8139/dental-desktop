@@ -89,14 +89,57 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.65 0.11 205);
-    /* Geist for Latin text, Vazirmatn for Persian/Arabic script. */
-    --app-font: 'Geist Variable', 'Vazirmatn Variable', sans-serif;
+    /* The font for Persian/Arabic script, chosen by each user (src/theme/font.ts). */
+    --persian-font: 'Vazirmatn Variable';
+    /* The same font with 0-9 drawn as Persian digits. */
+    --persian-font-fd: 'Vazirmatn FD Digits', 'Vazirmatn Variable';
+    /* Geist for Latin text, the Persian font for Persian/Arabic script. */
+    --app-font: 'Geist Variable', var(--persian-font), sans-serif;
 }
 
-/* Persian: Vazirmatn for everything, Latin text too, and 0-9 drawn as Persian digits
+/* Persian: the Persian font for everything, Latin text too, and 0-9 drawn as Persian digits
    (the text itself keeps Latin digits, so typed and copied values stay as they are). */
 :root:lang(fa) {
-    --app-font: 'Vazirmatn FD Digits', 'Vazirmatn Variable', sans-serif;
+    --app-font: var(--persian-font-fd), sans-serif;
+}
+
+/* The other fonts come only with Persian digits, which Geist covers outside Persian. */
+:root[data-font="estedad"] {
+    --persian-font: 'Estedad FD';
+    --persian-font-fd: 'Estedad FD';
+}
+
+:root[data-font="shabnam"] {
+    --persian-font: 'Shabnam FD';
+    --persian-font-fd: 'Shabnam FD';
+}
+
+/* src/assets/fonts/estedad-fd, SIL Open Font License. */
+@font-face {
+    font-family: 'Estedad FD';
+    src: url('./assets/fonts/estedad-fd/Estedad-FD.woff2') format('woff2');
+    font-weight: 100 900;
+    font-display: swap;
+}
+
+/* src/assets/fonts/shabnam-fd, SIL Open Font License. */
+@font-face {
+    font-family: 'Shabnam FD';
+    src: url('./assets/fonts/shabnam-fd/Shabnam-FD.woff2') format('woff2');
+    font-weight: 400;
+    font-display: swap;
+}
+@font-face {
+    font-family: 'Shabnam FD';
+    src: url('./assets/fonts/shabnam-fd/Shabnam-Medium-FD.woff2') format('woff2');
+    font-weight: 500;
+    font-display: swap;
+}
+@font-face {
+    font-family: 'Shabnam FD';
+    src: url('./assets/fonts/shabnam-fd/Shabnam-Bold-FD.woff2') format('woff2');
+    font-weight: 700;
+    font-display: swap;
 }
 
 /* Only 0-9 of Vazirmatn FD (src/assets/fonts/vazirmatn-fd, SIL Open Font License). */

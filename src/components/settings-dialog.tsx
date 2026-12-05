@@ -11,6 +11,7 @@ import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
 import { DeactivateInstallationDialog } from "@/components/deactivate-installation-dialog";
+import { FontSwitcher } from "@/components/font-switcher";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -64,6 +65,12 @@ export function SettingsDialog() {
               <CurrencySwitcher />
             </SettingsRow>
           )}
+        </SettingsSection>
+
+        <SettingsSection title={t("settings.appearance")}>
+          <SettingsRow label={t("font.label")}>
+            <FontSwitcher />
+          </SettingsRow>
         </SettingsSection>
 
         <ClinicSection />
