@@ -28,6 +28,7 @@ mod person;
 mod profile;
 mod proto;
 mod reminders;
+mod reports;
 mod roles;
 mod secure;
 mod settings;
@@ -576,6 +577,14 @@ fn supplier_balances(state: State<'_, AuthState>) -> Result<Vec<invoices::Suppli
 #[tauri::command]
 fn invoice_units(state: State<'_, AuthState>) -> Result<Vec<String>, Message> {
     with_permission(&state, roles::EXPENSES_VIEW, |session| invoices::units(&session.db))
+}
+
+// --- Financial summary (reports.rs): financial, local only -----------------
+
+/// The period split at `edges` (unix milliseconds, a day or month apart), compared with [previous_from, edges[0]).
+#[tauri::command]
+fn financial_report(state: State<'_, AuthState>, edges: Vec<i64>, previous_from: i64) -> Result<reports::Report, Message> {
+    with_permission(&state, roles::REPORTS_VIEW, |session| reports::report(&session.db, &edges, previous_from))
 }
 
 // --- Suppliers (suppliers.rs): their details synced and shared with other clinics -
@@ -2236,6 +2245,7 @@ pub fn run() {
             delete_invoice_payment,
             supplier_balances,
             invoice_units,
+            financial_report,
             list_suppliers,
             save_supplier,
             supplier_page,

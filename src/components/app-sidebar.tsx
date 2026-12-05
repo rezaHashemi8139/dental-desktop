@@ -1,5 +1,6 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
 import {
+  ChartNoAxesCombinedIcon,
   ClockIcon,
   CreditCardIcon,
   DatabaseIcon,
@@ -40,6 +41,9 @@ export function AppSidebar() {
         {workHours && <SidebarLink to="/work-hours" exact icon={ClockIcon} label={t("nav.workHours")} />}
         {workHours && (
           <SidebarLink to="/work-hours/report" icon={FileChartColumnIcon} label={t("nav.workHoursReport")} />
+        )}
+        {can(session, "reports.view") && (
+          <SidebarLink to="/reports" icon={ChartNoAxesCombinedIcon} label={t("nav.reports")} />
         )}
         {can(session, "expenses.view") && <SidebarLink to="/expenses" icon={ReceiptIcon} label={t("nav.expenses")} />}
         {can(session, "suppliers.view") && <SidebarLink to="/suppliers" icon={TruckIcon} label={t("nav.suppliers")} />}

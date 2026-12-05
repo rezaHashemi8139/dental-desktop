@@ -34,6 +34,7 @@ export type Permission =
   | "expenses.manageAll"
   | "suppliers.view"
   | "suppliers.manage"
+  | "reports.view"
   | "workHours.own"
   | "workHours.viewAll"
   | "workHours.manageAll"

@@ -24,6 +24,7 @@ import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
 import { PatientTreatmentsPage } from "@/pages/patient-treatments-page";
 import { PatientsPage } from "@/pages/patients-page";
+import { ReportsPage } from "@/pages/reports-page";
 import { RolesPage } from "@/pages/roles-page";
 import { RunningCostsPage } from "@/pages/running-costs-page";
 import { SubscriptionPage } from "@/pages/subscription-page";
@@ -46,6 +47,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic;
  *              │ both work-hours pages only while they are turned on in Settings
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
+ * /reports     │ the financial summary (this computer only): income, expenses, profit, activity, by month or year
  * /expenses    │ the clinic's expenses (this computer only): what was paid in a month, and what is owed
  * /expenses/running │ running costs: rent, bills, general purchases, repairs and services
  * /expenses/invoices │ suppliers' invoices: medical supplies and work done outside, such as by labs
@@ -192,6 +194,13 @@ const workHoursReportRoute = createRoute({
   component: WorkHoursReportPage,
 });
 
+const reportsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "reports",
+  beforeLoad: requireAny("reports.view"),
+  component: ReportsPage,
+});
+
 // The expenses pages share their tabs (ExpensesSection), for roles that see expenses.
 const expensesSectionRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -268,6 +277,7 @@ const routeTree = rootRoute.addChildren([
     patientTreatmentsRoute,
     patientFinanceRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
+    reportsRoute,
     expensesSectionRoute.addChildren([
       expensesRoute,
       runningCostsRoute,

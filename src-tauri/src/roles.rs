@@ -46,6 +46,8 @@ pub const EXPENSES_MANAGE_ALL: &str = "expenses.manageAll";
 pub const SUPPLIERS_VIEW: &str = "suppliers.view";
 /// Creating, editing, adding found ones and removing suppliers. Their details are shared with other clinics.
 pub const SUPPLIERS_MANAGE: &str = "suppliers.manage";
+/// The financial summary: income, expenses, what patients owe, and the clinic's activity (reports.rs).
+pub const REPORTS_VIEW: &str = "reports.view";
 pub const WORK_HOURS_OWN: &str = "workHours.own";
 pub const WORK_HOURS_VIEW_ALL: &str = "workHours.viewAll";
 pub const WORK_HOURS_MANAGE_ALL: &str = "workHours.manageAll";
@@ -96,6 +98,7 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(EXPENSES_MANAGE_ALL, &[EXPENSES_RECORD]),
     permission(SUPPLIERS_VIEW, &[]),
     permission(SUPPLIERS_MANAGE, &[SUPPLIERS_VIEW]),
+    permission(REPORTS_VIEW, &[]),
     permission(WORK_HOURS_OWN, &[]),
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
@@ -197,6 +200,7 @@ pub const TEMPLATES: &[Template] = &[
             EXPENSES_MANAGE_ALL,
             SUPPLIERS_VIEW,
             SUPPLIERS_MANAGE,
+            REPORTS_VIEW,
             WORK_HOURS_OWN,
             WORK_HOURS_VIEW_ALL,
         ],
@@ -553,6 +557,16 @@ mod tests {
         let accountant = TEMPLATES.iter().find(|t| t.key == "accountant").unwrap();
         assert!(accountant.permissions.contains(&SUPPLIERS_MANAGE) && accountant.permissions.contains(&EXPENSES_MANAGE_ALL));
         assert_eq!(with_requirements(&[SUPPLIERS_MANAGE]), strings(&[SUPPLIERS_VIEW, SUPPLIERS_MANAGE]));
+    }
+
+    /// The financial summary is new: only the manager's role (and the accountant template) has it.
+    #[test]
+    fn reports_need_their_permission() {
+        let staff = session(2, ROLE_STAFF, test_permissions(ROLE_STAFF));
+        assert_eq!(require(&staff, REPORTS_VIEW).unwrap_err().key, "roles.errors.denied");
+        require(&manager(1), REPORTS_VIEW).unwrap();
+        let accountant = TEMPLATES.iter().find(|t| t.key == "accountant").unwrap();
+        assert!(accountant.permissions.contains(&REPORTS_VIEW));
     }
 
     #[test]
