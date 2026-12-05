@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { getRouteApi } from "@tanstack/react-router";
 import {
   BadgeCheckIcon,
@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { atLocalTime, useFormatDate } from "@/i18n/calendar";
 import { useAppointments } from "@/lib/appointments";
-import { listLocalUsers, type LocalUser } from "@/lib/patients";
+import { useLocalUsers, type LocalUser } from "@/lib/patients";
 import { nextIsoDay } from "@/lib/reminders";
 import { AppointmentList } from "@/components/appointment-list";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -21,23 +21,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { ClockCard, HomeMonthEvents, SystemClockWarning, useHomeCalendar } from "@/components/home-clock";
 
 const homeRoute = getRouteApi("/app/home");
-
-/** This computer's copy of the staff, read again when the user `userId` changes. */
-function useLocalUsers(userId: string | undefined): LocalUser[] {
-  const [users, setUsers] = useState<LocalUser[]>([]);
-  useEffect(() => {
-    if (!userId) return;
-    let current = true;
-    listLocalUsers().then(
-      (users) => current && setUsers(users),
-      (e) => console.warn("Could not list the users:", e),
-    );
-    return () => {
-      current = false;
-    };
-  }, [userId]);
-  return users;
-}
 
 /**
  * The clinic's appointments of the day picked on the home calendar (today unless another is picked),

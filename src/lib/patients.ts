@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PersonIdentityInput } from "@/auth/setup";
 
@@ -184,6 +185,23 @@ export interface LocalUser {
 /** Everyone who has logged in on this computer: whose names treatments show, and the doctors among them. */
 export function listLocalUsers(): Promise<LocalUser[]> {
   return invoke<LocalUser[]>("list_local_users");
+}
+
+/** This computer's copy of the staff, read again when the user `userId` changes; none while it is undefined. */
+export function useLocalUsers(userId: string | undefined): LocalUser[] {
+  const [users, setUsers] = useState<LocalUser[]>([]);
+  useEffect(() => {
+    if (!userId) return;
+    let current = true;
+    listLocalUsers().then(
+      (users) => current && setUsers(users),
+      (e) => console.warn("Could not list the users:", e),
+    );
+    return () => {
+      current = false;
+    };
+  }, [userId]);
+  return users;
 }
 
 /** Patients per page of the list (LIST_PAGE_SIZE in src-tauri/src/patients.rs). */

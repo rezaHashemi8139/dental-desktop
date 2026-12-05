@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  CalendarPlusIcon,
   ChevronRightIcon,
+  HandCoinsIcon,
   LoaderCircleIcon,
   SearchIcon,
   StethoscopeIcon,
@@ -12,10 +14,20 @@ import {
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import { BLOOD_TYPE_SYMBOLS, listPatients, PATIENT_PAGE_SIZE, type PatientPage } from "@/lib/patients";
+import {
+  BLOOD_TYPE_SYMBOLS,
+  listPatients,
+  PATIENT_PAGE_SIZE,
+  useLocalUsers,
+  type Patient,
+  type PatientPage,
+} from "@/lib/patients";
 import { useSyncStatus } from "@/lib/sync";
+import { AppointmentDialog } from "@/components/appointment-dialog";
 import { ListPagination } from "@/components/list-pagination";
 import { PatientDialog } from "@/components/patient-dialog";
+import { defaultDoctor } from "@/components/patient-parts";
+import { PaymentDialog } from "@/components/payment-dialog";
 import { SyncBadge } from "@/components/sync-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,8 +40,7 @@ const SEARCH_DELAY_MS = 250;
 /**
  * The patients table, laid out as a grid with its columns spread over the row: the name
  * always whole; identification code and mobile number whole while there is room, then
- * cut short with an ellipsis; blood type; shortcuts to the records, the sync state and
- * the chevron.
+ * cut short with an ellipsis; blood type; shortcuts, the sync state and the chevron.
  */
 const COLUMNS = "grid-cols-[max-content_minmax(0,max-content)_minmax(0,max-content)_max-content_max-content] justify-between";
 const ROW = "col-span-full grid grid-cols-subgrid items-center";
@@ -38,10 +49,14 @@ const ROW = "col-span-full grid grid-cols-subgrid items-center";
 const COMPACT_PADDING = "px-2 @max-md:px-1.5";
 const COMPACT_TEXT = "text-xs @max-md:text-[0.6875rem]";
 
+/** A dialog opened from a row's shortcut, without leaving the list. */
+type Shortcut = { kind: "appointment" | "payment"; patient: Patient };
+
 /**
  * /patients: the clinic's patients on this computer, by name and a page at a time,
  * as a table of name, identification code and mobile number; searched by any of
- * them. A row opens the patient, its shortcuts their records. Works offline; new ones are
+ * them. A row opens the patient; its shortcuts open their records, or book an
+ * appointment or record a payment right here. Works offline; new ones are
  * synced by Rust.
  */
 export function PatientsPage() {
@@ -53,7 +68,10 @@ export function PatientsPage() {
   const [list, setList] = useState<(PatientPage & { page: number }) | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
   const [adding, setAdding] = useState(false);
+  const [shortcut, setShortcut] = useState<Shortcut | null>(null);
   const session = useSession();
+  // The doctors an appointment can be booked with.
+  const users = useLocalUsers(can(session, "appointments.create") ? session?.userId : undefined);
   // Read again after each sync: other computers may have added or changed patients.
   const { lastSyncedAt } = useSyncStatus();
   // The query last searched: only typing waits before searching, turning a page does not.
@@ -179,19 +197,31 @@ export function PatientsPage() {
                       <td className={`py-2.5 ${COMPACT_PADDING}`}>
                         <span className="flex items-center justify-end gap-1.5">
                           {can(session, "treatments.view") && (
-                            <RecordShortcut
-                              to="/patients/$patientId/treatments"
-                              patientId={patient.id}
+                            <RowShortcut
                               icon={StethoscopeIcon}
                               label={t("patients.records.treatments.title")}
+                              onClick={() => navigate({ to: "/patients/$patientId/treatments", params: { patientId: patient.id } })}
                             />
                           )}
                           {can(session, "finance.view") && (
-                            <RecordShortcut
-                              to="/patients/$patientId/finance"
-                              patientId={patient.id}
+                            <RowShortcut
                               icon={WalletIcon}
                               label={t("patients.records.finance.title")}
+                              onClick={() => navigate({ to: "/patients/$patientId/finance", params: { patientId: patient.id } })}
+                            />
+                          )}
+                          {can(session, "finance.record") && (
+                            <RowShortcut
+                              icon={HandCoinsIcon}
+                              label={t("payments.add")}
+                              onClick={() => setShortcut({ kind: "payment", patient })}
+                            />
+                          )}
+                          {can(session, "appointments.create") && (
+                            <RowShortcut
+                              icon={CalendarPlusIcon}
+                              label={t("appointments.add")}
+                              onClick={() => setShortcut({ kind: "appointment", patient })}
                             />
                           )}
                           <SyncBadge state={patient.syncState} />
@@ -222,29 +252,45 @@ export function PatientsPage() {
           navigate({ to: "/patients/$patientId", params: { patientId: saved.id } });
         }}
       />
+      {shortcut?.kind === "payment" && (
+        <PaymentDialog
+          open
+          onOpenChange={(next) => !next && setShortcut(null)}
+          patientId={shortcut.patient.id}
+          patientName={`${shortcut.patient.firstName} ${shortcut.patient.lastName}`}
+          kind="payment"
+          onSaved={() => setShortcut(null)}
+        />
+      )}
+      {session && shortcut?.kind === "appointment" && (
+        <AppointmentDialog
+          open
+          onOpenChange={(next) => !next && setShortcut(null)}
+          patientId={shortcut.patient.id}
+          patientName={`${shortcut.patient.firstName} ${shortcut.patient.lastName}`}
+          users={users}
+          defaultDoctor={defaultDoctor(session, users)}
+          onSaved={() => setShortcut(null)}
+        />
+      )}
     </Card>
   );
 }
 
-/** A row's shortcut to one of the patient's records; only its icon in a narrow table. */
-function RecordShortcut({
-  to,
-  patientId,
-  icon: Icon,
-  label,
-}: {
-  to: "/patients/$patientId/treatments" | "/patients/$patientId/finance";
-  patientId: string;
-  icon: LucideIcon;
-  label: string;
-}) {
+/** A row's shortcut, as an icon with its label on hover. Its click does not reach the row, which opens the patient. */
+function RowShortcut({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
   return (
-    <Button asChild variant="outline" size="xs" className="@max-2xl:px-1.5">
-      {/* Opens the record, not the patient: the row's own click is not reached. */}
-      <Link to={to} params={{ patientId }} aria-label={label} title={label} onClick={(e) => e.stopPropagation()}>
-        <Icon data-icon="inline-start" />
-        <span className="@max-2xl:hidden">{label}</span>
-      </Link>
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      title={label}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+    >
+      <Icon />
     </Button>
   );
 }
