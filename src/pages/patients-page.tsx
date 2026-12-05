@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ChevronRightIcon, LoaderCircleIcon, SearchIcon, UserPlusIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  LoaderCircleIcon,
+  SearchIcon,
+  StethoscopeIcon,
+  UserPlusIcon,
+  WalletIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
@@ -18,9 +26,22 @@ import { Input } from "@/components/ui/input";
 const SEARCH_DELAY_MS = 250;
 
 /**
+ * The patients table, laid out as a grid with its columns spread over the row: the name
+ * always whole; identification code and mobile number whole while there is room, then
+ * cut short with an ellipsis; blood type; shortcuts to the records, the sync state and
+ * the chevron.
+ */
+const COLUMNS = "grid-cols-[max-content_minmax(0,max-content)_minmax(0,max-content)_max-content_max-content] justify-between";
+const ROW = "col-span-full grid grid-cols-subgrid items-center";
+
+/** The columns beside the name stay small, and smaller still in a narrow table, leaving room for the name. */
+const COMPACT_PADDING = "px-2 @max-md:px-1.5";
+const COMPACT_TEXT = "text-xs @max-md:text-[0.6875rem]";
+
+/**
  * /patients: the clinic's patients on this computer, by name and a page at a time,
  * as a table of name, identification code and mobile number; searched by any of
- * them. A row opens the patient. Works offline; new ones are
+ * them. A row opens the patient, its shortcuts their records. Works offline; new ones are
  * synced by Rust.
  */
 export function PatientsPage() {
@@ -112,50 +133,67 @@ export function PatientsPage() {
           <p className="py-2 text-sm text-muted-foreground">{query.trim() ? t("patients.noResults") : t("patients.empty")}</p>
         ) : (
           <>
-            <div className="overflow-x-auto rounded-lg border">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
+            <div className="@container overflow-x-auto rounded-lg border">
+              {/* Never narrower than the names: a narrower window scrolls the table instead. */}
+              <table className={`grid w-full min-w-min text-sm ${COLUMNS}`}>
+                <thead className="contents">
+                  <tr className={`${ROW} border-b bg-muted/50 text-xs text-muted-foreground`}>
                     <th className="px-3 py-2 text-start font-normal">{t("patients.columns.name")}</th>
-                    <th className="px-3 py-2 text-start font-normal">{t("patients.fields.identityCode")}</th>
-                    <th className="px-3 py-2 text-start font-normal">{t("patients.columns.mobile")}</th>
-                    <th className="px-3 py-2 text-start font-normal">{t("patients.fields.bloodType")}</th>
+                    <th className={`truncate py-2 text-start font-normal ${COMPACT_PADDING} ${COMPACT_TEXT}`}>{t("patients.fields.identityCode")}</th>
+                    <th className={`truncate py-2 text-start font-normal ${COMPACT_PADDING} ${COMPACT_TEXT}`}>{t("patients.columns.mobile")}</th>
+                    <th className={`py-2 text-start font-normal ${COMPACT_PADDING} ${COMPACT_TEXT}`}>{t("patients.fields.bloodType")}</th>
                     {/* Sync state and the chevron: no heading. */}
-                    <th className="w-0" />
+                    <th />
                   </tr>
                 </thead>
-                <tbody className="divide-y">
+                <tbody className="contents divide-y">
                   {list.patients.map((patient) => (
                     <tr
                       key={patient.id}
                       // The whole row opens the patient; the name is the link for the keyboard.
                       onClick={() => navigate({ to: "/patients/$patientId", params: { patientId: patient.id } })}
-                      className="cursor-pointer transition-colors hover:bg-accent"
+                      className={`${ROW} cursor-pointer transition-colors hover:bg-accent`}
                     >
-                      <td className="max-w-0 px-3 py-2.5">
+                      <td className="px-3 py-2.5">
                         <Link
                           to="/patients/$patientId"
                           params={{ patientId: patient.id }}
-                          className="block truncate rounded-sm text-base font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                          className="block rounded-sm text-base font-medium whitespace-nowrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                         >
                           {patient.firstName} {patient.lastName}
                         </Link>
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                      <td className={`truncate py-2.5 tabular-nums ${COMPACT_PADDING} ${COMPACT_TEXT}`}>
                         <bdi dir="ltr">{patient.identity}</bdi>
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                      <td className={`truncate py-2.5 tabular-nums ${COMPACT_PADDING} ${COMPACT_TEXT}`}>
                         {patient.phone ? <bdi dir="ltr">{patient.phone}</bdi> : <span className="text-muted-foreground">—</span>}
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
+                      <td className={`py-2.5 whitespace-nowrap ${COMPACT_PADDING}`}>
                         {patient.bloodType ? (
                           <bdi dir="ltr">{BLOOD_TYPE_SYMBOLS[patient.bloodType]}</bdi>
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5">
-                        <span className="flex items-center justify-end gap-2">
+                      <td className={`py-2.5 ${COMPACT_PADDING}`}>
+                        <span className="flex items-center justify-end gap-1.5">
+                          {can(session, "treatments.view") && (
+                            <RecordShortcut
+                              to="/patients/$patientId/treatments"
+                              patientId={patient.id}
+                              icon={StethoscopeIcon}
+                              label={t("patients.records.treatments.title")}
+                            />
+                          )}
+                          {can(session, "finance.view") && (
+                            <RecordShortcut
+                              to="/patients/$patientId/finance"
+                              patientId={patient.id}
+                              icon={WalletIcon}
+                              label={t("patients.records.finance.title")}
+                            />
+                          )}
                           <SyncBadge state={patient.syncState} />
                           <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground rtl:rotate-180" />
                         </span>
@@ -185,5 +223,28 @@ export function PatientsPage() {
         }}
       />
     </Card>
+  );
+}
+
+/** A row's shortcut to one of the patient's records; only its icon in a narrow table. */
+function RecordShortcut({
+  to,
+  patientId,
+  icon: Icon,
+  label,
+}: {
+  to: "/patients/$patientId/treatments" | "/patients/$patientId/finance";
+  patientId: string;
+  icon: LucideIcon;
+  label: string;
+}) {
+  return (
+    <Button asChild variant="outline" size="xs" className="@max-2xl:px-1.5">
+      {/* Opens the record, not the patient: the row's own click is not reached. */}
+      <Link to={to} params={{ patientId }} aria-label={label} title={label} onClick={(e) => e.stopPropagation()}>
+        <Icon data-icon="inline-start" />
+        <span className="@max-2xl:hidden">{label}</span>
+      </Link>
+    </Button>
   );
 }
