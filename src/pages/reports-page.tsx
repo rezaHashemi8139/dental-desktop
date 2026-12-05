@@ -331,7 +331,7 @@ function useChartAxes(config: ChartConfig, format: (value: number) => string) {
           labelFormatter={(_, payload) => payload[0]?.payload.title}
           formatter={(value, name, item) => (
             <>
-              <span className="size-2.5 shrink-0 rounded-[2px]" style={{ background: item.color }} />
+              <span className="size-2.5 shrink-0 rounded-xs" style={{ background: item.color }} />
               <span className="flex flex-1 items-center justify-between gap-4 leading-none">
                 <span className="text-muted-foreground">{config[String(name)]?.label}</span>
                 <span className="font-medium text-foreground tabular-nums">{format(Number(value))}</span>
