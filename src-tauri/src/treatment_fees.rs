@@ -38,6 +38,9 @@ pub struct FeeRecord {
     pub performed_at: i64,
     pub procedure: String,
     pub tooth: String,
+    /// As in patients::TreatmentRecord.
+    pub treatment_type_id: Option<String>,
+    pub treatment_type_name: Option<String>,
 }
 
 /// A patient's debts: the fees of their treatments, with their total.
@@ -57,6 +60,8 @@ fn from_row(row: &Row) -> rusqlite::Result<FeeRecord> {
         performed_at: row.get(3)?,
         procedure: row.get(4)?,
         tooth: row.get(5)?,
+        treatment_type_id: row.get::<_, Option<Vec<u8>>>(6)?.map(hex::encode),
+        treatment_type_name: row.get(7)?,
     })
 }
 
@@ -117,8 +122,9 @@ pub fn list(db: &Connection, patient_id: &str) -> Result<FeeList, Message> {
     let patient = hex::decode(patient_id.trim()).map_err(|_| Message::new("patients.errors.notFound"))?;
     let fees: Vec<FeeRecord> = db
         .prepare(
-            "SELECT f.treatment_id, f.amount, f.recorded_by, t.performed_at, t.procedure, t.tooth
+            "SELECT f.treatment_id, f.amount, f.recorded_by, t.performed_at, t.procedure, t.tooth, t.treatment_type_id, tt.name
              FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
+                LEFT JOIN treatment_types tt ON tt.id = t.treatment_type_id
              WHERE t.patient_id = ?1 AND t.deleted_at IS NULL
              ORDER BY t.performed_at DESC",
         )
@@ -166,6 +172,7 @@ mod tests {
             blood_type: String::new(),
             phone: String::new(),
             landline: String::new(),
+            father_name: String::new(),
             email: String::new(),
             address: String::new(),
             medical_notes: String::new(),
@@ -175,6 +182,7 @@ mod tests {
     fn treatment(db: &Connection, patient_id: &str, procedure: &str, performed_at: i64) -> String {
         let input = TreatmentInput {
             patient_id: patient_id.into(),
+            treatment_type_id: Some(crate::treatment_types::test_type(db)),
             performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at,
             tooth: "36".into(),

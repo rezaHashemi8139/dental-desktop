@@ -142,6 +142,7 @@ fn patient_to_proto(row: &Row) -> rusqlite::Result<(proto::Patient, i64)> {
         email: row.get(10)?,
         blood_type: patients::blood_type_to_proto(&row.get::<_, String>(11)?) as i32,
         landline: row.get(12)?,
+        father_name: row.get(13)?,
         updated_at: Some(timestamp(updated_at)),
     };
     Ok((patient, updated_at))
@@ -161,6 +162,7 @@ fn treatment_to_proto(row: &Row) -> rusqlite::Result<(proto::Treatment, i64)> {
         deleted_at: row.get::<_, Option<i64>>(8)?.map(timestamp),
         // The server keeps the first one it receives; the installation is its own to set.
         recorded_by: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
+        treatment_type_id: row.get::<_, Option<Vec<u8>>>(10)?.unwrap_or_default(),
         ..Default::default()
     };
     Ok((treatment, updated_at))
@@ -226,7 +228,7 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
 
     let mut statement = db.prepare(&format!(
         "SELECT id, identity, first_name, last_name, birth_date, gender, phone, address, medical_notes, updated_at,
-            email, blood_type, landline
+            email, blood_type, landline, father_name
          FROM patients WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
     ))?;
     for row in statement.query_map([BATCH as i64], patient_to_proto)? {
@@ -238,7 +240,7 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
     if sent.len() < BATCH {
         let mut statement = db.prepare(&format!(
             "SELECT id, patient_id, performed_by, performed_at, tooth, procedure, notes, updated_at, deleted_at,
-                recorded_by
+                recorded_by, treatment_type_id
              FROM treatments WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
         ))?;
         for row in statement.query_map([(BATCH - sent.len()) as i64], treatment_to_proto)? {
@@ -314,6 +316,13 @@ pub fn after_push(db: &Connection, outbox: &Outbox, response: &proto::PushRespon
         if let (Some(refusal), "suppliers") = (refusal, sent.table) {
             suppliers::rejected(&tx, &sent.id, &refusal.reason, &refusal.existing_id)?;
         }
+        // Why a treatment was refused (e.g. it has no type), shown until it is sent again.
+        if sent.table == "treatments" {
+            tx.execute(
+                "UPDATE treatments SET rejected_reason = ?3 WHERE id = ?1 AND updated_at = ?2",
+                params![sent.id, sent.updated_at, refusal.map_or("", |refusal| refusal.reason.as_str())],
+            )?;
+        }
         // Treatments, alerts and appointments refused because their patient was not
         // on the server yet go again now that it is.
         if sent.table == "patients" && state == SYNC_SYNCED {
@@ -356,14 +365,14 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
         tx.execute(
             &format!(
                 "INSERT INTO patients (id, identity, first_name, last_name, birth_date, gender, phone, address,
-                    medical_notes, updated_at, created_at, sync_state, email, blood_type, landline)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'synced', ?12, ?13, ?14)
+                    medical_notes, updated_at, created_at, sync_state, email, blood_type, landline, father_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'synced', ?12, ?13, ?14, ?15)
                  ON CONFLICT (id) DO UPDATE SET
                     first_name = excluded.first_name,
                     last_name = excluded.last_name, birth_date = excluded.birth_date, gender = excluded.gender,
                     phone = excluded.phone, address = excluded.address, medical_notes = excluded.medical_notes,
                     email = excluded.email, blood_type = excluded.blood_type, landline = excluded.landline,
-                    updated_at = excluded.updated_at, sync_state = 'synced'
+                    father_name = excluded.father_name, updated_at = excluded.updated_at, sync_state = 'synced'
                  WHERE NOT (patients.{WAITING} AND patients.updated_at > excluded.updated_at)"
             ),
             params![
@@ -381,10 +390,20 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
                 patient.email,
                 patients::blood_type_from_proto(patient.blood_type),
                 patient.landline,
+                patient.father_name,
             ],
         )?;
     }
     patients::number_new_files(&tx)?;
+    // The administrators' list, before the treatments that name its types. Only the
+    // server changes it.
+    for treatment_type in &response.treatment_types {
+        tx.execute(
+            "INSERT INTO treatment_types (id, name, active) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, active = excluded.active",
+            params![treatment_type.id, treatment_type.name, treatment_type.active],
+        )?;
+    }
     // Who recorded each treatment and where are the server's from now on (it keeps
     // the first values it received); empty for treatments stored before it kept them.
     for treatment in &response.treatments {
@@ -393,15 +412,16 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
             &format!(
                 "INSERT INTO treatments (id, patient_id, performed_by, performed_at, tooth, procedure, notes,
                     updated_at, deleted_at, created_at, sync_state, recorded_by, recorded_installation_id,
-                    recorded_installation_name)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'synced', ?11, ?12, ?13)
+                    recorded_installation_name, treatment_type_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'synced', ?11, ?12, ?13, ?14)
                  ON CONFLICT (id) DO UPDATE SET
                     patient_id = excluded.patient_id, performed_by = excluded.performed_by,
                     performed_at = excluded.performed_at, tooth = excluded.tooth, procedure = excluded.procedure,
                     notes = excluded.notes, updated_at = excluded.updated_at, deleted_at = excluded.deleted_at,
-                    sync_state = 'synced', recorded_by = excluded.recorded_by,
+                    sync_state = 'synced', rejected_reason = '', recorded_by = excluded.recorded_by,
                     recorded_installation_id = excluded.recorded_installation_id,
-                    recorded_installation_name = excluded.recorded_installation_name
+                    recorded_installation_name = excluded.recorded_installation_name,
+                    treatment_type_id = excluded.treatment_type_id
                  WHERE NOT (treatments.{WAITING} AND treatments.updated_at > excluded.updated_at)"
             ),
             params![
@@ -418,6 +438,7 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
                 present(&treatment.recorded_by),
                 present(&treatment.recorded_installation_id),
                 treatment.recorded_installation_name,
+                present(&treatment.treatment_type_id),
             ],
         )?;
     }
@@ -821,6 +842,7 @@ mod tests {
             blood_type: String::new(),
             phone: String::new(),
             landline: String::new(),
+            father_name: String::new(),
             email: String::new(),
             address: String::new(),
             medical_notes: String::new(),
@@ -838,9 +860,12 @@ mod tests {
     #[test]
     fn push_marks_sent_records_and_keeps_newer_changes() {
         let db = database("push");
-        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let mut with_father = patient("Sara");
+        with_father.father_name = "Reza".into();
+        let saved = patients::save_patient(&db, None, &with_father, 1000).unwrap();
         let treatment = TreatmentInput {
             patient_id: saved.id.clone(),
+            treatment_type_id: Some(crate::treatment_types::test_type(&db)),
             performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at: 900,
             tooth: "36".into(),
@@ -855,8 +880,10 @@ mod tests {
         let sent = &first.request.patients[0];
         assert_eq!(sent.identity.as_ref().unwrap().number, "0012345679");
         assert_eq!(millis(&sent.updated_at), Some(1000));
+        assert_eq!(sent.father_name, "Reza");
         // Who recorded the treatment goes with it; where is for the server to say.
         let sent = &first.request.treatments[0];
+        assert_eq!(Some(hex::encode(&sent.treatment_type_id)), treatment.treatment_type_id);
         assert_eq!(hex::encode(&sent.recorded_by), patients::TEST_RECORDER.user_id);
         assert!(sent.recorded_installation_id.is_empty() && sent.recorded_installation_name.is_empty());
 
@@ -879,6 +906,7 @@ mod tests {
         let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
         let treatment = TreatmentInput {
             patient_id: saved.id.clone(),
+            treatment_type_id: Some(crate::treatment_types::test_type(&db)),
             performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at: 900,
             tooth: String::new(),
@@ -906,6 +934,78 @@ mod tests {
         assert_eq!(state(&db, "treatments"), SYNC_CHANGED);
     }
 
+    /// A treatment recorded before types existed is refused until the user gives it one.
+    #[test]
+    fn a_treatment_without_a_type_keeps_why_it_was_refused() {
+        let db = database("untyped");
+        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let mut input = TreatmentInput {
+            patient_id: saved.id.clone(),
+            treatment_type_id: Some(crate::treatment_types::test_type(&db)),
+            performed_by: Some(patients::TEST_RECORDER.user_id.into()),
+            performed_at: 900,
+            tooth: String::new(),
+            procedure: "Cleaning".into(),
+            notes: String::new(),
+        };
+        let recorded = patients::save_treatment(&db, None, &input, &patients::TEST_RECORDER, 1000).unwrap();
+        db.execute("UPDATE treatments SET treatment_type_id = NULL", []).unwrap();
+        let listed = |db: &Connection| patients::list_treatments(db, &saved.id).unwrap().remove(0);
+
+        let sent = outbox(&db).unwrap();
+        assert!(sent.request.treatments[0].treatment_type_id.is_empty());
+        let refusal = |id: &Vec<u8>| proto::RejectedRecord { id: id.clone(), reason: "treatment_type_required".into(), existing_id: vec![] };
+        let response = proto::PushResponse { accepted: 1, rejected: vec![refusal(&sent.request.treatments[0].id)] };
+        after_push(&db, &sent, &response).unwrap();
+        let refused = listed(&db);
+        assert_eq!((refused.sync_state.as_str(), refused.rejected_reason.as_str()), (SYNC_REJECTED, "treatment_type_required"));
+        assert_eq!(refused.treatment_type_id, None);
+
+        // Given a type, it goes again, and the reason goes once the server takes it.
+        input.notes = "Typed".into();
+        patients::save_treatment(&db, Some(&recorded.id), &input, &patients::TEST_RECORDER, 2000).unwrap();
+        let retry = outbox(&db).unwrap();
+        assert_eq!(retry.request.treatments.len(), 1);
+        after_push(&db, &retry, &accepted(&retry)).unwrap();
+        let fixed = listed(&db);
+        assert_eq!((fixed.sync_state.as_str(), fixed.rejected_reason.as_str()), (SYNC_SYNCED, ""));
+    }
+
+    #[test]
+    fn pull_brings_treatment_types_and_resolves_them_late() {
+        let db = database("types");
+        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let type_id = vec![6u8; 16];
+        let treatment = proto::Treatment {
+            id: vec![8u8; 16],
+            patient_id: hex::decode(&saved.id).unwrap(),
+            performed_at: Some(timestamp(900)),
+            procedure: String::new(),
+            treatment_type_id: type_id.clone(),
+            updated_at: Some(timestamp(1000)),
+            ..Default::default()
+        };
+        let mut response = proto::PullResponse { treatments: vec![treatment], revision: 3, has_more: true, ..Default::default() };
+        let listed = |db: &Connection| patients::list_treatments(db, &saved.id).unwrap().remove(0);
+
+        // A page before its type: kept, without a name for now.
+        apply_pull(&db, &response, 5).unwrap();
+        let early = listed(&db);
+        assert_eq!((early.treatment_type_id, early.treatment_type_name), (Some(hex::encode(&type_id)), None));
+
+        response.treatments.clear();
+        response.treatment_types = vec![proto::TreatmentType { id: type_id.clone(), name: "Root canal".into(), active: true }];
+        apply_pull(&db, &response, 5).unwrap();
+        assert_eq!(listed(&db).treatment_type_name.as_deref(), Some("Root canal"));
+
+        // Renamed and deactivated by the administrators: still named on the treatment.
+        response.treatment_types[0] = proto::TreatmentType { id: type_id, name: "Endodontics".into(), active: false };
+        apply_pull(&db, &response, 5).unwrap();
+        assert_eq!(listed(&db).treatment_type_name.as_deref(), Some("Endodontics"));
+        let types = crate::treatment_types::list(&db).unwrap();
+        assert_eq!((types.len(), types[0].active), (1, false));
+    }
+
     fn pulled_patient(first_name: &str, updated_at: i64) -> proto::Patient {
         let id = patients::patient_id("0012345679");
         proto::Patient {
@@ -918,6 +1018,7 @@ mod tests {
             blood_type: proto::BloodType::Unspecified as i32,
             phone: String::new(),
             landline: String::new(),
+            father_name: String::new(),
             email: String::new(),
             address: String::new(),
             medical_notes: String::new(),
@@ -936,6 +1037,7 @@ mod tests {
             has_more: false,
             appointments: vec![],
             suppliers: vec![],
+            treatment_types: vec![],
         };
         let first_name = |db: &Connection| -> String {
             db.query_row("SELECT first_name FROM patients", [], |row| row.get(0)).unwrap()
@@ -957,6 +1059,7 @@ mod tests {
         newer.email = "sara@example.com".into();
         newer.blood_type = proto::BloodType::AbNegative as i32;
         newer.landline = "02188887777".into();
+        newer.father_name = "Reza".into();
         apply_pull(&db, &response(newer, 9), 5).unwrap();
         assert_eq!((first_name(&db), state(&db, "patients")), ("Newer".into(), SYNC_SYNCED.into()));
         let (email, blood_type): (String, String) =
@@ -964,6 +1067,8 @@ mod tests {
         assert_eq!((email.as_str(), blood_type.as_str()), ("sara@example.com", "abNegative"));
         let landline: String = db.query_row("SELECT landline FROM patients", [], |row| row.get(0)).unwrap();
         assert_eq!(landline, "02188887777");
+        let father_name: String = db.query_row("SELECT father_name FROM patients", [], |row| row.get(0)).unwrap();
+        assert_eq!(father_name, "Reza");
         let file_number: i64 = db.query_row("SELECT file_number FROM patients", [], |row| row.get(0)).unwrap();
         assert_eq!(file_number, 1001, "numbered when first pulled, and kept");
 
@@ -991,7 +1096,7 @@ mod tests {
             ..Default::default()
         };
         let with_treatment =
-            proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false, appointments: vec![], suppliers: vec![] };
+            proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false, appointments: vec![], suppliers: vec![], treatment_types: vec![] };
         apply_pull(&db, &with_treatment, 5).unwrap();
         assert!(patients::list_treatments(&db, &id).unwrap().is_empty());
 
@@ -1007,6 +1112,7 @@ mod tests {
         let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
         let input = TreatmentInput {
             patient_id: saved.id.clone(),
+            treatment_type_id: Some(crate::treatment_types::test_type(&db)),
             performed_by: Some(patients::TEST_RECORDER.user_id.into()),
             performed_at: 900,
             tooth: String::new(),
@@ -1036,6 +1142,7 @@ mod tests {
             has_more: false,
             appointments: vec![],
             suppliers: vec![],
+            treatment_types: vec![],
         };
         apply_pull(&db, &response, 5).unwrap();
 

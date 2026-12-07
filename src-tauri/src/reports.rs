@@ -41,7 +41,8 @@ pub struct Totals {
     pub new_patients: i64,
 }
 
-/// A procedure, with how often it was performed and the fees set for it.
+/// A treatment type (or, for treatments recorded before types existed, their procedure),
+/// with how often it was performed and the fees set for it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcedureTotal {
@@ -191,8 +192,9 @@ pub fn report(db: &Connection, edges: &[i64], previous_from: i64) -> Result<Repo
 
     let procedures = db
         .prepare(
-            "SELECT trim(t.procedure), count(*), coalesce(sum(f.amount), 0)
+            "SELECT coalesce(tt.name, trim(t.procedure)), count(*), coalesce(sum(f.amount), 0)
              FROM treatments t LEFT JOIN treatment_fees f ON f.treatment_id = t.id
+                LEFT JOIN treatment_types tt ON tt.id = t.treatment_type_id
              WHERE t.deleted_at IS NULL AND t.performed_at >= ?1 AND t.performed_at < ?2
              GROUP BY 1 ORDER BY 2 DESC, 3 DESC LIMIT ?3",
         )

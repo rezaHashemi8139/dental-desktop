@@ -36,6 +36,7 @@ mod setup;
 mod suppliers;
 mod sync;
 mod treatment_fees;
+mod treatment_types;
 mod update;
 mod vault;
 mod work_hours;
@@ -227,6 +228,12 @@ fn save_patient(
 #[tauri::command]
 fn list_treatments(state: State<'_, AuthState>, patient_id: String) -> Result<Vec<patients::TreatmentRecord>, Message> {
     with_permission(&state, roles::TREATMENTS_VIEW, |session| patients::list_treatments(&session.db, &patient_id))
+}
+
+/// The treatment types pulled from the server, inactive ones included, to pick a treatment's type from.
+#[tauri::command]
+fn list_treatment_types(state: State<'_, AuthState>) -> Result<Vec<treatment_types::TreatmentType>, Message> {
+    with_permission(&state, roles::TREATMENTS_VIEW, |session| treatment_types::list(&session.db))
 }
 
 /// Adds (no `id`, recorded by the user logged in on this computer) or updates a
@@ -2202,6 +2209,7 @@ pub fn run() {
             get_patient,
             save_patient,
             list_treatments,
+            list_treatment_types,
             save_treatment,
             delete_treatment,
             list_appointments,

@@ -10,6 +10,7 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import { fieldError } from "@/lib/form";
 import { saveTreatment, type LocalUser, type Treatment } from "@/lib/patients";
 import type { TreatmentFee } from "@/lib/treatment-fees";
+import { useTreatmentTypes } from "@/lib/treatment-types";
 import { DateField } from "@/components/date-field";
 import { FormField } from "@/components/form-field";
 import { MoneyInput } from "@/components/money-input";
@@ -97,6 +98,7 @@ function TreatmentForm({
 }) {
   const { t } = useTranslation();
   const session = useSession();
+  const types = useTreatmentTypes();
   const [error, setError] = useState<RustMessage | null>(null);
   const {
     register,
@@ -107,6 +109,7 @@ function TreatmentForm({
     resolver: zodResolver(treatmentSchema),
     defaultValues: {
       performedOn: localIsoDate(treatment?.performedAt ?? Date.now()),
+      treatmentTypeId: treatment?.treatmentTypeId ?? "",
       tooth: treatment?.tooth ?? "",
       procedure: treatment?.procedure ?? "",
       notes: treatment?.notes ?? "",
@@ -124,6 +127,7 @@ function TreatmentForm({
           patientId,
           performedBy: values.performedBy,
           performedAt: performedAt(values.performedOn!, treatment?.performedAt),
+          treatmentTypeId: values.treatmentTypeId,
           tooth: values.tooth,
           procedure: values.procedure,
           notes: values.notes,
@@ -146,6 +150,15 @@ function TreatmentForm({
     performers.push({ value: named, label: user ? user.fullName || user.username : t("treatments.performedByUnknown") });
   }
 
+  // The active types, plus the one the treatment already has (no longer active, or not pulled yet).
+  const typeOptions = (types ?? []).filter((type) => type.active).map((type) => ({ value: type.id, label: type.name }));
+  const kept = treatment?.treatmentTypeId;
+  if (kept && !typeOptions.some((option) => option.value === kept)) {
+    const type = types?.find((candidate) => candidate.id === kept);
+    typeOptions.push({ value: kept, label: type ? t("treatments.typeInactive", { name: type.name }) : t("treatments.typeMissing") });
+  }
+  const noActiveTypes = types !== null && !types.some((type) => type.active);
+
   return (
     <form className="flex flex-col gap-4" onSubmit={handleSubmit(submit)} noValidate>
       <DialogHeader>
@@ -166,12 +179,29 @@ function TreatmentForm({
           />
         )}
       />
+      <Controller
+        control={control}
+        name="treatmentTypeId"
+        render={({ field, fieldState }) => (
+          <SelectField
+            id="treatment-type"
+            label={t("treatments.fields.type")}
+            placeholder={t("treatments.typePlaceholder")}
+            error={fieldError(fieldState.error)}
+            options={typeOptions}
+            value={field.value}
+            onValueChange={field.onChange}
+            triggerRef={field.ref}
+          />
+        )}
+      />
+      {noActiveTypes && <p className="-mt-2 text-xs text-muted-foreground">{t("treatments.hints.noTypes")}</p>}
       <FormField
         id="treatment-procedure"
         label={t("treatments.fields.procedure")}
+        hint={t("treatments.hints.procedure")}
         error={fieldError(errors.procedure)}
         maxLength={200}
-        autoFocus
         {...register("procedure")}
       />
       <div className="grid gap-4 sm:grid-cols-2">

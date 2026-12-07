@@ -289,6 +289,7 @@ function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit?: () => 
   // A plain date: shown as that day wherever the computer is.
   const birthDate = patient.birthDate ? formatDate(new Date(patient.birthDate), { dateStyle: "long", timeZone: "UTC" }) : null;
   const rows: { label: string; value: string | null; latin?: boolean }[] = [
+    { label: t("patients.fields.fatherName"), value: patient.fatherName || null },
     { label: t("patients.fields.birthDate"), value: birthDate },
     { label: t("patients.fields.gender"), value: genderLabel },
     { label: t("patients.fields.bloodType"), value: bloodTypeLabel, latin: true },

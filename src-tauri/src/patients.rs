@@ -18,6 +18,7 @@ use crate::message::Message;
 use crate::person::{self, latin_digits};
 use crate::proto;
 use crate::secure;
+use crate::treatment_types;
 
 /// Patients per page of the list (PATIENT_PAGE_SIZE in src/lib/patients.ts).
 const LIST_PAGE_SIZE: i64 = 20;
@@ -201,6 +202,9 @@ pub struct PatientInput {
     pub identity: String,
     pub first_name: String,
     pub last_name: String,
+    /// Optional; empty for none.
+    #[serde(default)]
+    pub father_name: String,
     #[serde(default)]
     pub birth_date: String,
     /// "", "male" or "female".
@@ -232,6 +236,8 @@ pub struct PatientRecord {
     pub identity: String,
     pub first_name: String,
     pub last_name: String,
+    /// Empty for none.
+    pub father_name: String,
     pub birth_date: String,
     pub gender: String,
     /// Empty for none.
@@ -253,7 +259,7 @@ pub struct PatientRecord {
 }
 
 const PATIENT_COLUMNS: &str = "id, identity, first_name, last_name, birth_date, gender, phone, address, medical_notes, \
-     created_at, updated_at, sync_state, email, blood_type, landline, file_number";
+     created_at, updated_at, sync_state, email, blood_type, landline, file_number, father_name";
 
 fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
     Ok(PatientRecord {
@@ -273,6 +279,7 @@ fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
         blood_type: row.get(13)?,
         landline: row.get(14)?,
         file_number: row.get(15)?,
+        father_name: row.get(16)?,
     })
 }
 
@@ -310,6 +317,7 @@ struct CheckedPatient {
     code: String,
     first_name: String,
     last_name: String,
+    father_name: String,
     birth_date: String,
     gender: String,
     blood_type: String,
@@ -331,6 +339,7 @@ fn check_patient(input: &PatientInput) -> Result<CheckedPatient, Message> {
         code,
         first_name: required(&input.first_name, MAX_NAME_CHARS, "patients.errors.nameRequired")?,
         last_name: required(&input.last_name, MAX_NAME_CHARS, "patients.errors.nameRequired")?,
+        father_name: optional(&input.father_name, MAX_NAME_CHARS)?,
         birth_date: check_date(&input.birth_date)?,
         gender,
         blood_type: check_blood_type(&input.blood_type)?,
@@ -416,13 +425,14 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
         patient.email,
         patient.blood_type,
         patient.landline,
+        patient.father_name,
     ];
     if previous.is_some() {
         // A patient the server refused was never stored there: still new.
         tx.execute(
             "UPDATE patients SET identity = ?2, first_name = ?3, last_name = ?4, birth_date = ?5, gender = ?6,
                 phone = ?7, address = ?8, medical_notes = ?9, updated_at = ?10, email = ?11, blood_type = ?12,
-                landline = ?13,
+                landline = ?13, father_name = ?14,
                 sync_state = CASE sync_state WHEN 'new' THEN 'new' WHEN 'rejected' THEN 'new' ELSE 'changed' END
              WHERE id = ?1",
             values,
@@ -430,8 +440,8 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
     } else {
         tx.execute(
             "INSERT INTO patients (id, identity, first_name, last_name, birth_date, gender, phone, address,
-                medical_notes, updated_at, created_at, sync_state, email, blood_type, landline)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11, ?12, ?13)",
+                medical_notes, updated_at, created_at, sync_state, email, blood_type, landline, father_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11, ?12, ?13, ?14)",
             values,
         )
     }
@@ -507,8 +517,13 @@ pub struct TreatmentInput {
     pub performed_by: Option<String>,
     /// Unix milliseconds.
     pub performed_at: i64,
+    /// The treatment type (hex): required, see treatment_types::check.
+    #[serde(default)]
+    pub treatment_type_id: Option<String>,
     #[serde(default)]
     pub tooth: String,
+    /// Optional detail on top of the type.
+    #[serde(default)]
     pub procedure: String,
     #[serde(default)]
     pub notes: String,
@@ -532,10 +547,19 @@ pub struct TreatmentRecord {
     pub recorded_by: Option<String>,
     /// The computer it was recorded on; empty if unknown.
     pub recorded_installation_name: String,
+    /// The treatment type (hex); None on treatments recorded before types existed.
+    pub treatment_type_id: Option<String>,
+    /// The type's name; None without a type, or while the type has not been pulled yet.
+    pub treatment_type_name: Option<String>,
+    /// Why the server refused it (RejectedRecord.reason), while `sync_state` is "rejected".
+    pub rejected_reason: String,
 }
 
-const TREATMENT_COLUMNS: &str = "id, patient_id, performed_by, performed_at, tooth, procedure, notes, created_at, \
-     updated_at, sync_state, recorded_by, recorded_installation_name";
+const TREATMENT_COLUMNS: &str = "t.id, t.patient_id, t.performed_by, t.performed_at, t.tooth, t.procedure, t.notes, \
+     t.created_at, t.updated_at, t.sync_state, t.recorded_by, t.recorded_installation_name, t.treatment_type_id, tt.name, \
+     t.rejected_reason";
+/// Treatments `t`, with their type `tt` if it is here.
+const TREATMENT_SOURCE: &str = "treatments t LEFT JOIN treatment_types tt ON tt.id = t.treatment_type_id";
 
 fn treatment_from_row(row: &Row) -> rusqlite::Result<TreatmentRecord> {
     Ok(TreatmentRecord {
@@ -551,6 +575,9 @@ fn treatment_from_row(row: &Row) -> rusqlite::Result<TreatmentRecord> {
         sync_state: row.get(9)?,
         recorded_by: row.get::<_, Option<Vec<u8>>>(10)?.map(hex::encode),
         recorded_installation_name: row.get(11)?,
+        treatment_type_id: row.get::<_, Option<Vec<u8>>>(12)?.map(hex::encode),
+        treatment_type_name: row.get(13)?,
+        rejected_reason: row.get(14)?,
     })
 }
 
@@ -569,7 +596,7 @@ pub const TEST_RECORDER: Recorder<'static> =
 
 fn get_treatment(db: &Connection, id: &[u8]) -> Result<Option<TreatmentRecord>, Message> {
     db.query_row(
-        &format!("SELECT {TREATMENT_COLUMNS} FROM treatments WHERE id = ?1 AND deleted_at IS NULL"),
+        &format!("SELECT {TREATMENT_COLUMNS} FROM {TREATMENT_SOURCE} WHERE t.id = ?1 AND t.deleted_at IS NULL"),
         [id],
         treatment_from_row,
     )
@@ -594,7 +621,7 @@ pub fn save_treatment(
         None | Some("") => return Err(err("treatments.errors.performerRequired")),
         Some(hex_id) => parse_id(hex_id, "treatments.errors.invalidPerformer")?,
     };
-    let procedure = required(&input.procedure, MAX_PROCEDURE_CHARS, "treatments.errors.procedureRequired")?;
+    let procedure = optional(&input.procedure, MAX_PROCEDURE_CHARS)?;
     let tooth = optional(&input.tooth, MAX_TOOTH_CHARS)?;
     let notes = optional(&input.notes, MAX_NOTES_CHARS)?;
     if input.performed_at <= 0 {
@@ -606,23 +633,30 @@ pub fn save_treatment(
         None => *secure::random_bytes::<16>(),
         Some(hex_id) => parse_id(hex_id, "treatments.errors.notFound")?,
     };
-    let previous: Option<i64> = if id.is_some() {
+    // Its last change and its type.
+    let previous: Option<(i64, Option<Vec<u8>>)> = if id.is_some() {
         Some(
-            tx.query_row("SELECT updated_at FROM treatments WHERE id = ?1 AND deleted_at IS NULL", [target], |row| row.get(0))
-                .optional()
-                .map_err(internal)?
-                .ok_or_else(|| err("treatments.errors.notFound"))?,
+            tx.query_row(
+                "SELECT updated_at, treatment_type_id FROM treatments WHERE id = ?1 AND deleted_at IS NULL",
+                [target],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or_else(|| err("treatments.errors.notFound"))?,
         )
     } else {
         None
     };
-    let updated_at = next_update(previous, now);
-    let values = params![target, patient, performed_by, input.performed_at, tooth, procedure, notes, updated_at];
+    let kept_type = previous.as_ref().and_then(|(_, kept)| kept.as_deref());
+    let treatment_type = treatment_types::check(&tx, input.treatment_type_id.as_deref(), kept_type)?;
+    let updated_at = next_update(previous.as_ref().map(|(at, _)| *at), now);
+    let values = params![target, patient, performed_by, input.performed_at, tooth, procedure, notes, updated_at, treatment_type];
     if previous.is_some() {
         tx.execute(
             &format!(
                 "UPDATE treatments SET patient_id = ?2, performed_by = ?3, performed_at = ?4, tooth = ?5,
-                    procedure = ?6, notes = ?7, updated_at = ?8, sync_state = {CHANGED_STATE}
+                    procedure = ?6, notes = ?7, updated_at = ?8, treatment_type_id = ?9, sync_state = {CHANGED_STATE}
                  WHERE id = ?1"
             ),
             values,
@@ -631,8 +665,8 @@ pub fn save_treatment(
         let recorded_by = parse_id(recorder.user_id, "errors.unknown")?;
         tx.execute(
             "INSERT INTO treatments (id, patient_id, performed_by, performed_at, tooth, procedure, notes,
-                updated_at, created_at, sync_state, recorded_by, recorded_installation_name)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 'new', ?9, ?10)",
+                updated_at, created_at, sync_state, recorded_by, recorded_installation_name, treatment_type_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 'new', ?9, ?10, ?11)",
             params![
                 target,
                 patient,
@@ -643,7 +677,8 @@ pub fn save_treatment(
                 notes,
                 updated_at,
                 recorded_by,
-                recorder.computer_name
+                recorder.computer_name,
+                treatment_type
             ],
         )
     }
@@ -678,8 +713,8 @@ pub fn list_treatments(db: &Connection, patient_id: &str) -> Result<Vec<Treatmen
     let patient = parse_id(patient_id, "patients.errors.notFound")?;
     let mut statement = db
         .prepare(&format!(
-            "SELECT {TREATMENT_COLUMNS} FROM treatments WHERE patient_id = ?1 AND deleted_at IS NULL
-             ORDER BY performed_at DESC"
+            "SELECT {TREATMENT_COLUMNS} FROM {TREATMENT_SOURCE} WHERE t.patient_id = ?1 AND t.deleted_at IS NULL
+             ORDER BY t.performed_at DESC"
         ))
         .map_err(internal)?;
     let rows = statement.query_map([patient], treatment_from_row).map_err(internal)?;
@@ -696,6 +731,7 @@ pub struct PatientHistory {
     pub identity: String,
     pub first_name: String,
     pub last_name: String,
+    pub father_name: String,
     pub birth_date: String,
     pub gender: String,
     pub blood_type: String,
@@ -718,6 +754,8 @@ pub struct HistoryEntry {
     /// Unix milliseconds.
     pub performed_at: i64,
     pub tooth: String,
+    /// Empty if it has no type (recorded before types existed).
+    pub treatment_type_name: String,
     pub procedure: String,
     pub notes: String,
     pub clinic_name: String,
@@ -738,6 +776,7 @@ pub fn history_from_proto(db: &Connection, response: crate::proto::GetPatientHis
         identity: identity.number,
         first_name: patient.first_name,
         last_name: patient.last_name,
+        father_name: patient.father_name,
         birth_date: patient.birth_date,
         gender: match crate::proto::Gender::try_from(patient.gender) {
             Ok(crate::proto::Gender::Male) => "male".to_owned(),
@@ -760,6 +799,7 @@ pub fn history_from_proto(db: &Connection, response: crate::proto::GetPatientHis
                     id: hex::encode(&treatment.id),
                     performed_at: millis(&treatment.performed_at),
                     tooth: treatment.tooth,
+                    treatment_type_name: entry.treatment_type_name,
                     procedure: treatment.procedure,
                     notes: treatment.notes,
                     clinic_name: entry.clinic_name,
@@ -792,6 +832,7 @@ mod tests {
             blood_type: "oNegative".into(),
             phone: "0912 123 4567".into(),
             landline: "021-8888 7777".into(),
+            father_name: String::new(),
             email: " sara@example.com ".into(),
             address: String::new(),
             medical_notes: "Penicillin allergy".into(),
@@ -948,6 +989,7 @@ mod tests {
         let saved = save_patient(&db, None, &input(SARA), 1).unwrap();
         let treatment = TreatmentInput {
             patient_id: saved.id.clone(),
+            treatment_type_id: Some(treatment_types::test_type(&db)),
             performed_by: Some(TEST_RECORDER.user_id.into()),
             performed_at: 5,
             tooth: "36".into(),
@@ -968,11 +1010,40 @@ mod tests {
     }
 
     #[test]
+    fn a_treatment_keeps_its_type_after_it_is_deactivated() {
+        let db = database("inactive-type");
+        let patient = save_patient(&db, None, &input(SARA), 1).unwrap();
+        let mut treatment = TreatmentInput {
+            patient_id: patient.id.clone(),
+            treatment_type_id: Some(treatment_types::test_type(&db)),
+            performed_by: Some(TEST_RECORDER.user_id.into()),
+            performed_at: 10,
+            tooth: String::new(),
+            procedure: String::new(),
+            notes: String::new(),
+        };
+        let saved = save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();
+        db.execute("UPDATE treatment_types SET active = 0", []).unwrap();
+
+        treatment.notes = "Changed".into();
+        save_treatment(&db, Some(&saved.id), &treatment, &TEST_RECORDER, 3).unwrap();
+        assert_eq!(
+            save_treatment(&db, None, &treatment, &TEST_RECORDER, 4).unwrap_err().key,
+            "treatments.errors.inactiveType",
+            "not for a new treatment"
+        );
+        treatment_types::insert_for_test(&db, [2; 16], "Amalgam filling", false);
+        treatment.treatment_type_id = Some(hex::encode([2; 16]));
+        assert_eq!(save_treatment(&db, Some(&saved.id), &treatment, &TEST_RECORDER, 5).unwrap_err().key, "treatments.errors.inactiveType");
+    }
+
+    #[test]
     fn treatments_are_deleted_as_tombstones() {
         let db = database("treatments");
         let patient = save_patient(&db, None, &input(SARA), 1).unwrap();
         let mut treatment = TreatmentInput {
             patient_id: patient.id.clone(),
+            treatment_type_id: None,
             performed_by: None,
             performed_at: 10,
             tooth: "36".into(),
@@ -981,9 +1052,11 @@ mod tests {
         };
         assert_eq!(save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap_err().key, "treatments.errors.performerRequired");
         treatment.performed_by = Some(hex::encode([7u8; 16]));
-        assert_eq!(save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap_err().key, "treatments.errors.procedureRequired");
-        treatment.procedure = "Root canal".into();
+        assert_eq!(save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap_err().key, "treatments.errors.typeRequired");
+        treatment.treatment_type_id = Some(treatment_types::test_type(&db));
         let saved = save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();
+        assert_eq!(saved.procedure, "", "the procedure is optional detail");
+        assert_eq!((saved.treatment_type_id.as_deref(), saved.treatment_type_name.as_deref()), (treatment.treatment_type_id.as_deref(), Some("Filling")));
         assert_eq!(saved.performed_by, Some(hex::encode([7u8; 16])));
         assert_eq!(saved.recorded_by.as_deref(), Some(TEST_RECORDER.user_id));
         assert_eq!(saved.recorded_installation_name, "FRONT-DESK");
@@ -1011,6 +1084,7 @@ mod tests {
         let patient = save_patient(&db, None, &input(SARA), 1).unwrap();
         let treatment = TreatmentInput {
             patient_id: patient.id.clone(),
+            treatment_type_id: Some(treatment_types::test_type(&db)),
             performed_by: Some(hex::encode([7u8; 16])),
             performed_at: 10,
             tooth: String::new(),

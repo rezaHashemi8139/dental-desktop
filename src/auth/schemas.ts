@@ -175,6 +175,7 @@ export const patientSchema = z.object({
   identityCode,
   firstName: z.string().trim().min(1, message("patients.errors.nameRequired")),
   lastName: z.string().trim().min(1, message("patients.errors.nameRequired")),
+  fatherName: z.string().trim(),
   birthDate: optionalDate,
   gender: z.enum(["", "male", "female"]),
   bloodType: z.enum(["", ...BLOOD_TYPES]),
@@ -193,8 +194,10 @@ export const treatmentSchema = z.object({
     .string()
     .nullable()
     .refine((v) => !!v, message("treatments.errors.invalidDate")),
+  /** A TreatmentType id. */
+  treatmentTypeId: z.string().min(1, message("treatments.errors.typeRequired")),
   tooth: z.string().trim(),
-  procedure: z.string().trim().min(1, message("treatments.errors.procedureRequired")),
+  procedure: z.string().trim(),
   notes: z.string().trim(),
   /** The LocalUser id of the treating doctor. */
   performedBy: z.string().min(1, message("treatments.errors.performerRequired")),

@@ -16,6 +16,7 @@ import {
   type Treatment,
 } from "@/lib/patients";
 import { listTreatmentFees, type TreatmentFee } from "@/lib/treatment-fees";
+import { typeRefusal } from "@/lib/treatment-types";
 import {
   canChangeFinancial,
   defaultPerformer,
@@ -23,8 +24,10 @@ import {
   PatientBackLink,
   PatientPageStatus,
   PatientRecordHeader,
+  TreatmentName,
   usePatientData,
   userNameIn,
+  useTreatmentName,
 } from "@/components/patient-parts";
 import { SyncBadge } from "@/components/sync-badge";
 import { TreatmentDialog } from "@/components/treatment-dialog";
@@ -236,14 +239,20 @@ function ThisClinicRow({
   const formatMoney = useFormatMoney();
   const clinicLabel = useClinicLabel();
   const doctor = performer ?? (server?.performedByName || null);
+  const refusal = treatment.syncState === "rejected" ? typeRefusal(treatment.rejectedReason) : undefined;
   return (
     <li className="flex items-start gap-3 p-3 text-sm">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">{treatment.procedure}</span>
+          <TreatmentName treatment={treatment} />
           {treatment.tooth && <Badge variant="secondary">{t("treatments.toothLabel", { tooth: treatment.tooth })}</Badge>}
+          {/* Recorded before types existed and not on the server yet: it needs one to get there. */}
+          {!treatment.treatmentTypeId && treatment.syncState !== "synced" && (
+            <Badge variant="destructive">{t("treatments.needsType")}</Badge>
+          )}
           <SyncBadge state={treatment.syncState} />
         </div>
+        {refusal && <p className="text-xs text-destructive">{t(refusal)}</p>}
         <div className="text-xs text-muted-foreground">
           {formatDate(treatment.performedAt)}
           {doctor && <span> · {t("treatments.performedBy", { name: doctor })}</span>}
@@ -293,7 +302,8 @@ function OtherClinicRow({ entry }: { entry: HistoryEntry }) {
   return (
     <li className="flex flex-col gap-1 p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">{entry.procedure}</span>
+        <span className="font-medium">{entry.treatmentTypeName || entry.procedure}</span>
+        {entry.treatmentTypeName && entry.procedure && <span className="text-muted-foreground">{entry.procedure}</span>}
         {entry.tooth && <Badge variant="secondary">{t("treatments.toothLabel", { tooth: entry.tooth })}</Badge>}
       </div>
       <div className="text-xs text-muted-foreground">
@@ -320,6 +330,7 @@ function DeleteTreatmentDialog({
   onDeleted: () => void;
 }) {
   const { t } = useTranslation();
+  const treatmentName = useTreatmentName();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<RustMessage | null>(null);
 
@@ -349,7 +360,7 @@ function DeleteTreatmentDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("treatments.deleteDialog.title")}</DialogTitle>
-          <DialogDescription>{t("treatments.deleteDialog.description", { procedure: treatment?.procedure ?? "" })}</DialogDescription>
+          <DialogDescription>{t("treatments.deleteDialog.description", { procedure: treatment ? treatmentName(treatment).title : "" })}</DialogDescription>
         </DialogHeader>
         {error && (
           <Alert variant="destructive">

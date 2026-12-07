@@ -523,6 +523,20 @@ const MIGRATIONS: &[Migration] = &[
         )?;
         crate::patients::number_new_files(db)
     }),
+    // 31: the server's treatment types, which every treatment names now; a patient's optional father's
+    // name, synced like their landline. Types are pulled, never pushed (sync.rs): every pull starts from
+    // the beginning once, as only a pull from revision 0 sends the whole list.
+    Migration::Sql("CREATE TABLE treatment_types (
+        id     BLOB PRIMARY KEY,          -- TreatmentType.id, chosen by the server
+        name   TEXT NOT NULL,
+        active INTEGER NOT NULL           -- 1: offered for treatments recorded or changed now
+    );
+    -- Not a foreign key: a pull may bring a treatment a page before its type. NULL only on
+    -- treatments recorded before types existed.
+    ALTER TABLE treatments ADD COLUMN treatment_type_id BLOB;
+    ALTER TABLE treatments ADD COLUMN rejected_reason TEXT NOT NULL DEFAULT '';  -- RejectedRecord.reason while sync_state is 'rejected'
+    ALTER TABLE patients ADD COLUMN father_name TEXT NOT NULL DEFAULT '';  -- '' for none
+    DELETE FROM sync_cursors;"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -629,6 +643,7 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "expense_categories",
     "expenses",
     "cities",
+    "treatment_types",
     "invoices",
     "invoice_items",
     "invoice_payments",

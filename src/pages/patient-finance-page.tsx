@@ -27,6 +27,7 @@ import {
   PatientBackLink,
   PatientPageStatus,
   PatientRecordHeader,
+  TreatmentName,
   usePatientData,
   userNameIn,
 } from "@/components/patient-parts";
@@ -210,7 +211,7 @@ function DebtsCard({
               <li key={fee.treatmentId} className="flex items-start gap-3 p-3 text-sm">
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{fee.procedure}</span>
+                    <TreatmentName treatment={fee} />
                     {fee.tooth && <Badge variant="secondary">{t("treatments.toothLabel", { tooth: fee.tooth })}</Badge>}
                   </div>
                   <div className="text-xs text-muted-foreground">

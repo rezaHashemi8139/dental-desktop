@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { Session } from "@/auth/session";
 import { can } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import type { LocalUser, Patient } from "@/lib/patients";
+import type { LocalUser, Patient, Treatment } from "@/lib/patients";
 import { useSyncStatus } from "@/lib/sync";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -67,6 +67,32 @@ export function defaultPerformer(session: Session, users: LocalUser[]) {
 /** The doctor picked for a new appointment: the user logged in if a doctor, otherwise the first doctor listed. */
 export function defaultDoctor(session: Session, users: LocalUser[]) {
   return defaultPerformer(session, users) || (users.find((user) => user.isDoctor)?.id ?? "");
+}
+
+/** A treatment of this clinic, or the fee of one, as far as its name goes. */
+type NamedTreatment = Pick<Treatment, "treatmentTypeId" | "treatmentTypeName" | "procedure">;
+
+/**
+ * A treatment's name and the detail that goes with it: its type, with its procedure
+ * as detail; a treatment recorded before types existed has only its procedure.
+ */
+export function useTreatmentName() {
+  const { t } = useTranslation();
+  return (treatment: NamedTreatment) =>
+    treatment.treatmentTypeId
+      ? { title: treatment.treatmentTypeName ?? t("treatments.typeMissing"), detail: treatment.procedure }
+      : { title: treatment.procedure, detail: "" };
+}
+
+/** A treatment's name on a line of a list, with its detail (useTreatmentName). */
+export function TreatmentName({ treatment }: { treatment: NamedTreatment }) {
+  const { title, detail } = useTreatmentName()(treatment);
+  return (
+    <>
+      <span className="font-medium">{title}</span>
+      {detail && <span className="text-muted-foreground">{detail}</span>}
+    </>
+  );
 }
 
 /** Back to the patient list, or, from one of a patient's records, back to the patient. */

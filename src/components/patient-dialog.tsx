@@ -30,12 +30,23 @@ const NOT_GIVEN = "unspecified";
 /** The fields a lookup fills in. */
 type LookedUpFields = Pick<
   Patient,
-  "firstName" | "lastName" | "birthDate" | "gender" | "bloodType" | "phone" | "landline" | "email" | "address" | "medicalNotes"
+  | "firstName"
+  | "lastName"
+  | "fatherName"
+  | "birthDate"
+  | "gender"
+  | "bloodType"
+  | "phone"
+  | "landline"
+  | "email"
+  | "address"
+  | "medicalNotes"
 >;
 
 const EMPTY_FIELDS: LookedUpFields = {
   firstName: "",
   lastName: "",
+  fatherName: "",
   birthDate: "",
   gender: "",
   bloodType: "",
@@ -119,6 +130,7 @@ function PatientForm({
       identityCode: patient?.identity ?? "",
       firstName: patient?.firstName ?? "",
       lastName: patient?.lastName ?? "",
+      fatherName: patient?.fatherName ?? "",
       birthDate: patient?.birthDate ?? "",
       gender: patient?.gender ?? "",
       bloodType: patient?.bloodType ?? "",
@@ -134,6 +146,7 @@ function PatientForm({
     const options = { shouldDirty: true } as const;
     setValue("firstName", found.firstName, options);
     setValue("lastName", found.lastName, options);
+    setValue("fatherName", found.fatherName, options);
     setValue("birthDate", found.birthDate, options);
     setValue("gender", found.gender, options);
     setValue("bloodType", found.bloodType, options);
@@ -196,6 +209,7 @@ function PatientForm({
           identity: values.identityCode,
           firstName: values.firstName,
           lastName: values.lastName,
+          fatherName: values.fatherName,
           birthDate: values.birthDate,
           gender: values.gender,
           bloodType: values.bloodType,
@@ -292,6 +306,13 @@ function PatientForm({
               maxLength={100}
               {...register("lastName")}
             />
+            <FormField
+              id="patient-father-name"
+              label={t("patients.fields.fatherName")}
+              error={fieldError(errors.fatherName)}
+              maxLength={100}
+              {...register("fatherName")}
+            />
             <Controller
               control={control}
               name="gender"
@@ -317,16 +338,16 @@ function PatientForm({
               latin
               {...register("phone")}
             />
+            <FormField
+              id="patient-landline"
+              type="tel"
+              label={t("patients.fields.landline")}
+              error={fieldError(errors.landline)}
+              maxLength={16}
+              latin
+              {...register("landline")}
+            />
           </div>
-          <FormField
-            id="patient-landline"
-            type="tel"
-            label={t("patients.fields.landline")}
-            error={fieldError(errors.landline)}
-            maxLength={16}
-            latin
-            {...register("landline")}
-          />
           <FormField
             id="patient-email"
             type="email"

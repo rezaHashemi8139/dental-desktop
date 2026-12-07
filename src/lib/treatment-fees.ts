@@ -16,10 +16,12 @@ export interface TreatmentFee {
   amount: number;
   /** Local user id of who set it. */
   recordedBy: string;
-  /** What it is for: the treatment's date (unix milliseconds), procedure and tooth. */
+  /** What it is for: the treatment's date (unix milliseconds), procedure, tooth and type (as in Treatment). */
   performedAt: number;
   procedure: string;
   tooth: string;
+  treatmentTypeId: string | null;
+  treatmentTypeName: string | null;
 }
 
 export interface TreatmentFeeList {

@@ -34,6 +34,8 @@ export const BLOOD_TYPE_SYMBOLS: Record<(typeof BLOOD_TYPES)[number], string> = 
 export interface PatientInput extends PersonIdentityInput {
   firstName: string;
   lastName: string;
+  /** Optional; "" for none. */
+  fatherName: string;
   /** Gregorian "YYYY-MM-DD", or "". */
   birthDate: string;
   gender: Gender;
@@ -54,6 +56,8 @@ export interface Patient {
   identity: string;
   firstName: string;
   lastName: string;
+  /** "" for none. */
+  fatherName: string;
   birthDate: string;
   gender: Gender;
   bloodType: BloodType;
@@ -81,7 +85,10 @@ export interface TreatmentInput {
   performedBy?: string | null;
   /** Unix milliseconds. */
   performedAt: number;
+  /** The treatment type (TreatmentType.id): required, and active unless the treatment already has it. */
+  treatmentTypeId: string;
   tooth: string;
+  /** Optional detail on top of the type. */
   procedure: string;
   notes: string;
 }
@@ -101,6 +108,12 @@ export interface Treatment {
   recordedBy: string | null;
   /** The computer it was recorded on; "" if unknown. */
   recordedInstallationName: string;
+  /** null on treatments recorded before types existed. */
+  treatmentTypeId: string | null;
+  /** null without a type, or while the type has not been pulled yet. */
+  treatmentTypeName: string | null;
+  /** Why the server refused it (RejectedRecord.reason), while syncState is "rejected". */
+  rejectedReason: string;
 }
 
 /** A patient's history in every clinic, from the server. */
@@ -108,6 +121,7 @@ export interface PatientHistory {
   identity: string;
   firstName: string;
   lastName: string;
+  fatherName: string;
   birthDate: string;
   gender: Gender;
   bloodType: BloodType;
@@ -124,6 +138,8 @@ export interface PatientHistory {
     thisClinic: boolean;
     performedAt: number;
     tooth: string;
+    /** The type's current name; "" if it has none (recorded before types existed). */
+    treatmentTypeName: string;
     procedure: string;
     notes: string;
     clinicName: string;
