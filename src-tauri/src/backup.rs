@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 use crate::auth::{Session, SessionInfo};
 use crate::message::Message;
 use crate::secure::{self, KdfParams, KDF_PARAMS, KEY_LEN, SALT_LEN};
-use crate::{clock, localdb, roles};
+use crate::{clock, localdb, patients, roles};
 
 /// "Dental backup", format 1.
 const MAGIC: &[u8; 8] = b"DNTLBK01";
@@ -279,7 +279,7 @@ pub fn restore(
     let role = roles::find(db, &user.role)?;
     match mode {
         RestoreMode::Replace => localdb::replace_contents(db, &work.0, &key),
-        RestoreMode::Merge => localdb::merge_contents(db, &work.0, &key),
+        RestoreMode::Merge => localdb::merge_contents(db, &work.0, &key).and_then(|()| patients::renumber_merged_files(db)),
     }
     .map_err(internal)?;
     // The restored data may not know the person who restored it.

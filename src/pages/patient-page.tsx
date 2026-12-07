@@ -16,8 +16,9 @@ import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import { useLanguage } from "@/i18n/use-language";
 import { useAppointments } from "@/lib/appointments";
-import { BLOOD_TYPE_SYMBOLS, getPatient, listLocalUsers, type LocalUser, type Patient } from "@/lib/patients";
+import { BLOOD_TYPE_SYMBOLS, formatFileNumber, getPatient, listLocalUsers, type LocalUser, type Patient } from "@/lib/patients";
 import { listMedicalAlerts, removeMedicalAlert, type AlertSeverity, type MedicalAlert } from "@/lib/medical-alerts";
 import type { PaymentKind } from "@/lib/payments";
 import { cn } from "@/lib/utils";
@@ -281,6 +282,7 @@ function AppointmentsCard({ patientId, users, onAdd }: { patientId: string; user
 /** The patient's details, and the way to edit them (`onEdit`, if the role allows). */
 function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit?: () => void }) {
   const { t } = useTranslation();
+  const { language } = useLanguage();
   const formatDate = useFormatDate();
   const genderLabel = patient.gender ? t(`patients.gender.${patient.gender}`) : null;
   const bloodTypeLabel = patient.bloodType ? BLOOD_TYPE_SYMBOLS[patient.bloodType] : null;
@@ -305,8 +307,13 @@ function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit?: () => 
               {patient.firstName} {patient.lastName}
               <SyncBadge state={patient.syncState} />
             </CardTitle>
-            <CardDescription>
-              {t("patients.fields.identityCode")}: <span dir="ltr">{patient.identity}</span>
+            <CardDescription className="flex flex-wrap gap-x-4 gap-y-1">
+              <span>
+                {t("patients.fields.fileNumber")}: {formatFileNumber(patient.fileNumber, language.code)}
+              </span>
+              <span>
+                {t("patients.fields.identityCode")}: <span dir="ltr">{patient.identity}</span>
+              </span>
             </CardDescription>
           </div>
           {onEdit && (

@@ -14,8 +14,10 @@ import {
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import { useLanguage } from "@/i18n/use-language";
 import {
   BLOOD_TYPE_SYMBOLS,
+  formatFileNumber,
   listPatients,
   PATIENT_PAGE_SIZE,
   useLocalUsers,
@@ -38,11 +40,12 @@ import { Input } from "@/components/ui/input";
 const SEARCH_DELAY_MS = 250;
 
 /**
- * The patients table, laid out as a grid with its columns spread over the row: the name
- * always whole; identification code and mobile number whole while there is room, then
- * cut short with an ellipsis; blood type; shortcuts, the sync state and the chevron.
+ * The patients table, laid out as a grid with its columns spread over the row: the file
+ * number and the name always whole; identification code and mobile number whole while
+ * there is room, then cut short with an ellipsis; blood type; shortcuts, the sync state
+ * and the chevron.
  */
-const COLUMNS = "grid-cols-[max-content_minmax(0,max-content)_minmax(0,max-content)_max-content_max-content] justify-between";
+const COLUMNS = "grid-cols-[max-content_max-content_minmax(0,max-content)_minmax(0,max-content)_max-content_max-content] justify-between";
 const ROW = "col-span-full grid grid-cols-subgrid items-center";
 
 /** The columns beside the name stay small, and smaller still in a narrow table, leaving room for the name. */
@@ -54,13 +57,14 @@ type Shortcut = { kind: "appointment" | "payment"; patient: Patient };
 
 /**
  * /patients: the clinic's patients on this computer, by name and a page at a time,
- * as a table of name, identification code and mobile number; searched by any of
- * them. A row opens the patient; its shortcuts open their records, or book an
+ * as a table of file number, name, identification code and mobile number; searched
+ * by any of them. A row opens the patient; its shortcuts open their records, or book an
  * appointment or record a payment right here. Works offline; new ones are
  * synced by Rust.
  */
 export function PatientsPage() {
   const { t } = useTranslation();
+  const { language } = useLanguage();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -156,6 +160,7 @@ export function PatientsPage() {
               <table className={`grid w-full min-w-min text-sm ${COLUMNS}`}>
                 <thead className="contents">
                   <tr className={`${ROW} border-b bg-muted/50 text-xs text-muted-foreground`}>
+                    <th className={`py-2 ps-3 pe-2 text-start font-normal ${COMPACT_TEXT}`}>{t("patients.fields.fileNumber")}</th>
                     <th className="px-3 py-2 text-start font-normal">{t("patients.columns.name")}</th>
                     <th className={`truncate py-2 text-start font-normal ${COMPACT_PADDING} ${COMPACT_TEXT}`}>{t("patients.fields.identityCode")}</th>
                     <th className={`truncate py-2 text-start font-normal ${COMPACT_PADDING} ${COMPACT_TEXT}`}>{t("patients.columns.mobile")}</th>
@@ -172,6 +177,7 @@ export function PatientsPage() {
                       onClick={() => navigate({ to: "/patients/$patientId", params: { patientId: patient.id } })}
                       className={`${ROW} cursor-pointer transition-colors hover:bg-accent`}
                     >
+                      <td className={`py-2.5 ps-3 pe-2 tabular-nums ${COMPACT_TEXT}`}>{formatFileNumber(patient.fileNumber, language.code)}</td>
                       <td className="px-3 py-2.5">
                         <Link
                           to="/patients/$patientId"

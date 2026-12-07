@@ -248,10 +248,12 @@ pub struct PatientRecord {
     pub updated_at: i64,
     /// "new", "changed", "synced" or "rejected" (see localdb.rs).
     pub sync_state: String,
+    /// This computer's own number for the patient (`number_new_files`); never sent.
+    pub file_number: i64,
 }
 
 const PATIENT_COLUMNS: &str = "id, identity, first_name, last_name, birth_date, gender, phone, address, medical_notes, \
-     created_at, updated_at, sync_state, email, blood_type, landline";
+     created_at, updated_at, sync_state, email, blood_type, landline, file_number";
 
 fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
     Ok(PatientRecord {
@@ -270,7 +272,36 @@ fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
         email: row.get(12)?,
         blood_type: row.get(13)?,
         landline: row.get(14)?,
+        file_number: row.get(15)?,
     })
+}
+
+/// The file number of the first patient added to this computer.
+const FIRST_FILE_NUMBER: i64 = 1001;
+
+/// Gives every patient without a file number the next ones, in the order they
+/// were added to this computer, whether here or pulled from the server.
+pub fn number_new_files(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE patients SET file_number = numbered.file_number
+         FROM (SELECT id, (SELECT coalesce(max(file_number), ?1 - 1) FROM patients)
+                   + row_number() OVER (ORDER BY created_at, rowid) AS file_number
+               FROM patients WHERE file_number IS NULL) AS numbered
+         WHERE patients.id = numbered.id",
+        [FIRST_FILE_NUMBER],
+    )?;
+    Ok(())
+}
+
+/// After a backup is merged in (backup.rs): a merged patient whose file number
+/// was already taken here gets a new one; the patients already here keep theirs.
+pub fn renumber_merged_files(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE patients SET file_number = NULL WHERE EXISTS (
+            SELECT 1 FROM patients kept WHERE kept.file_number = patients.file_number AND kept.rowid < patients.rowid)",
+        [],
+    )?;
+    number_new_files(db)
 }
 
 /// A checked PatientInput, ready to store.
@@ -405,6 +436,7 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
         )
     }
     .map_err(internal)?;
+    number_new_files(&tx).map_err(internal)?;
 
     let saved = get_patient(&tx, &target)?.ok_or_else(|| internal("saved patient not found"))?;
     tx.commit().map_err(internal)?;
@@ -426,7 +458,8 @@ pub fn contains_pattern(text: &str) -> String {
 }
 
 /// Page `page` (from 1; 0 means 1) of the patients whose name ("first last"),
-/// identification code, phone or landline contains `query` (all if empty), by name.
+/// identification code, phone or landline contains `query`, or whose file number
+/// is `query` (all if empty), by name.
 /// Codes and phones are stored without spaces or dashes, so they are compared to
 /// the query without those too: "0912 123" finds 09121234567.
 pub fn list_patients(db: &Connection, query: &str, page: u32) -> Result<PatientPage, Message> {
@@ -436,20 +469,25 @@ pub fn list_patients(db: &Connection, query: &str, page: u32) -> Result<PatientP
     let filter = "WHERE ?1 = '%%'
         OR first_name || ' ' || last_name LIKE ?1 ESCAPE '\\'
         OR (?2 <> '%%' AND (identity LIKE ?2 ESCAPE '\\' OR phone LIKE ?2 ESCAPE '\\'
-            OR landline LIKE ?2 ESCAPE '\\'))";
+            OR landline LIKE ?2 ESCAPE '\\'))
+        OR CAST(file_number AS TEXT) = ?3";
 
     let total = db
-        .query_row(&format!("SELECT count(*) FROM patients {filter}"), params![pattern, compact_pattern], |row| row.get(0))
+        .query_row(
+            &format!("SELECT count(*) FROM patients {filter}"),
+            params![pattern, compact_pattern, query],
+            |row| row.get(0),
+        )
         .map_err(internal)?;
     let offset = (i64::from(page.max(1)) - 1) * LIST_PAGE_SIZE;
     let mut statement = db
         .prepare(&format!(
             "SELECT {PATIENT_COLUMNS} FROM patients {filter}
-             ORDER BY last_name, first_name, id LIMIT ?3 OFFSET ?4"
+             ORDER BY last_name, first_name, id LIMIT ?4 OFFSET ?5"
         ))
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![pattern, compact_pattern, LIST_PAGE_SIZE, offset], patient_from_row)
+        .query_map(params![pattern, compact_pattern, query, LIST_PAGE_SIZE, offset], patient_from_row)
         .map_err(internal)?;
     let patients = rows.collect::<rusqlite::Result<_>>().map_err(internal)?;
     Ok(PatientPage { patients, total })
@@ -877,6 +915,31 @@ mod tests {
         assert_eq!(count("0912"), 24);
         assert_eq!(count("%"), 0);
         assert_eq!(count(" - "), 0, "only spaces and dashes match no code or phone");
+    }
+
+    #[test]
+    fn file_numbers_count_up_from_1001_and_stay() {
+        let db = database("file-numbers");
+        let first = save_patient(&db, None, &input(SARA), 1).unwrap();
+        let second = save_patient(&db, None, &input(OTHER), 2).unwrap();
+        assert_eq!((first.file_number, second.file_number), (1001, 1002));
+
+        // A change, even of the identity, keeps the number.
+        let fixed = save_patient(&db, Some(&first.id), &input("AB12345"), 3).unwrap();
+        assert_eq!(fixed.file_number, 1001);
+        assert_eq!(list_patients(&db, " ۱۰۰۲ ", 1).unwrap().patients[0].id, second.id, "found by file number");
+        assert_eq!(list_patients(&db, "100", 1).unwrap().total, 0, "only by the whole number");
+
+        // A merged patient whose number is already taken here gets the next one.
+        db.execute("UPDATE patients SET file_number = 1001 WHERE id = ?1", [parse_id(&second.id, "x").unwrap()]).unwrap();
+        renumber_merged_files(&db).unwrap();
+        let number = |id: &str| get_patient(&db, &parse_id(id, "x").unwrap()).unwrap().unwrap().file_number;
+        assert_eq!((number(&fixed.id), number(&second.id)), (1001, 1002));
+
+        // Patients without numbers (as when the column was added) are numbered in the order they were added.
+        db.execute("UPDATE patients SET file_number = NULL, created_at = -created_at", []).unwrap();
+        number_new_files(&db).unwrap();
+        assert_eq!((number(&second.id), number(&fixed.id)), (1001, 1002));
     }
 
     #[test]

@@ -384,6 +384,7 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
             ],
         )?;
     }
+    patients::number_new_files(&tx)?;
     // Who recorded each treatment and where are the server's from now on (it keeps
     // the first values it received); empty for treatments stored before it kept them.
     for treatment in &response.treatments {
@@ -963,6 +964,8 @@ mod tests {
         assert_eq!((email.as_str(), blood_type.as_str()), ("sara@example.com", "abNegative"));
         let landline: String = db.query_row("SELECT landline FROM patients", [], |row| row.get(0)).unwrap();
         assert_eq!(landline, "02188887777");
+        let file_number: i64 = db.query_row("SELECT file_number FROM patients", [], |row| row.get(0)).unwrap();
+        assert_eq!(file_number, 1001, "numbered when first pulled, and kept");
 
         // Every push sends the email, blood type and landline on file: the latest change wins for the whole record.
         let mut local = patient("Local");

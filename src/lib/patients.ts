@@ -66,6 +66,13 @@ export interface Patient {
   createdAt: number;
   updatedAt: number;
   syncState: SyncState;
+  /** This computer's own number for the patient, from 1001; never sent to the server. */
+  fileNumber: number;
+}
+
+/** A file number in the language's digits, without grouping: 1001, not 1,001. */
+export function formatFileNumber(fileNumber: number, languageCode: string): string {
+  return fileNumber.toLocaleString(languageCode, { useGrouping: false });
 }
 
 export interface TreatmentInput {

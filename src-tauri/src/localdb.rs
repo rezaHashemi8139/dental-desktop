@@ -514,6 +514,15 @@ const MIGRATIONS: &[Migration] = &[
     DROP INDEX invoices_issued;
     ALTER TABLE invoices DROP COLUMN section;
     CREATE INDEX invoices_issued ON invoices (issued_at);"),
+    // 30: each patient's file number on this computer, the patients already here numbered in the
+    // order they were added (patients::number_new_files). Local only: never sent.
+    Migration::Code(|db| {
+        db.execute_batch(
+            "ALTER TABLE patients ADD COLUMN file_number INTEGER;  -- from 1001; NULL only until numbered
+             CREATE INDEX patients_file_number ON patients (file_number);",
+        )?;
+        crate::patients::number_new_files(db)
+    }),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
