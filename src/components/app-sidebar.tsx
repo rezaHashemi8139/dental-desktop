@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, canAny, useSession } from "@/auth/store";
-import { useClinicSettings } from "@/lib/clinic-settings";
 import { DATABASE_PERMISSIONS, EXPENSES_SECTION_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
 import { UserMenu } from "@/components/user-menu";
 import { Button } from "@/components/ui/button";
@@ -24,15 +23,14 @@ import { Button } from "@/components/ui/button";
  * Side navigation of the logged-in pages (src/router.tsx). Link marks the
  * current page with data-status="active" (a link also stays active on the pages
  * below it, unless `exact`). Each page shows only if the user's role opens it (the
- * router checks the same), and working hours only while turned on in Settings. The
- * clinic owner also has the subscription page; a restricted login has nothing else. The logged-in user
+ * router checks the same). The clinic owner also has the subscription page; a restricted login has nothing else. The logged-in user
  * and their menu are at the bottom.
  */
 export function AppSidebar() {
   const { t } = useTranslation();
   const session = useSession();
   const restricted = !!session?.billing;
-  const workHours = !!useClinicSettings()?.workHoursEnabled && canAny(session, WORK_HOURS_PERMISSIONS);
+  const workHours = canAny(session, WORK_HOURS_PERMISSIONS);
   return (
     <aside className="flex w-60 shrink-0 flex-col overflow-y-auto border-e bg-muted/40 p-3">
       <nav aria-label={t("nav.label")} className="flex flex-col gap-1">

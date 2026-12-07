@@ -15,7 +15,6 @@ import {
   WORK_HOURS_PERMISSIONS,
   type Permission,
 } from "@/lib/roles";
-import { getClinicSettings } from "@/lib/clinic-settings";
 import { ExpensesSection } from "@/components/expense-parts";
 import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
@@ -36,7 +35,7 @@ import { RolesPage } from "@/pages/roles-page";
 import { RunningCostsPage } from "@/pages/running-costs-page";
 import { SubscriptionPage } from "@/pages/subscription-page";
 import { SuppliersPage } from "@/pages/suppliers-page";
-import { WorkHoursPage, WorkHoursSection } from "@/pages/work-hours-page";
+import { WorkHoursPage } from "@/pages/work-hours-page";
 import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
 
 /**
@@ -51,8 +50,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /patients/$patientId │ one patient: details, alerts, recording treatments and payments
  * /patients/$patientId/treatments │ their treatment record: this clinic's and other clinics'
  * /patients/$patientId/finance │ their financial record (this computer only): debts, payments, refunds
- * /work-hours  │ recording hours worked (local only), and adding a user to the clinic;
- *              │ both work-hours pages only while they are turned on in Settings
+ * /work-hours  │ recording hours worked (local only), and adding a user to the clinic
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
  * /reports     │ the financial summary (this computer only): income, expenses, profit, activity, by month or year
  * /expenses    │ the clinic's expenses (this computer only): what was paid in a month, and what is owed
@@ -178,16 +176,11 @@ const patientFinanceRoute = createRoute({
   component: PatientFinancePage,
 });
 
-// Working hours: only while turned on in Settings (clinic settings), for roles that record or see them.
+// Working hours: for roles that record or see them.
 const workHoursSectionRoute = createRoute({
   getParentRoute: () => appRoute,
   id: "work-hours-section",
-  beforeLoad: async () => {
-    requireAny(...WORK_HOURS_PERMISSIONS)();
-    const settings = await getClinicSettings().catch(() => null);
-    if (!settings?.workHoursEnabled) throw redirect({ to: "/home" });
-  },
-  component: WorkHoursSection,
+  beforeLoad: requireAny(...WORK_HOURS_PERMISSIONS),
 });
 
 const workHoursRoute = createRoute({

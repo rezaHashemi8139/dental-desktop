@@ -6,18 +6,14 @@ import { useTranslation } from "react-i18next";
 import { version } from "../../package.json";
 import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
-import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import { setWorkHoursEnabled, useClinicSettings } from "@/lib/clinic-settings";
 import { useFont } from "@/theme/font";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
 import { DeactivateInstallationDialog } from "@/components/deactivate-installation-dialog";
 import { FontSwitcher } from "@/components/font-switcher";
 import { LanguageSwitcher } from "@/components/language-switcher";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Switch } from "@/components/ui/switch";
 
 const CREATOR_NAME = "Reza Hashemi";
 const CREATOR_URL = "https://www.linkedin.com/in/reza-hashemi-487b2566/";
@@ -33,9 +29,8 @@ function openInBrowser(event: MouseEvent<HTMLAnchorElement>) {
 /**
  * Header gear button and the dialog with every setting except the theme, which
  * stays in the header. Shown only while logged in (src/pages/root-layout.tsx).
- * Roles that may change the clinic's settings choose the currency and turn the
- * clinic's optional parts on or off here. Colleagues are managed on the employees
- * page (src/pages/employees-page.tsx).
+ * Roles that may change the clinic's settings choose the currency here. Colleagues
+ * are managed on the employees page (src/pages/employees-page.tsx).
  */
 export function SettingsDialog() {
   const { t } = useTranslation();
@@ -78,7 +73,6 @@ export function SettingsDialog() {
           </SettingsSection>
         )}
 
-        <ClinicSection />
         <DeviceSection />
 
         <section className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
@@ -105,46 +99,6 @@ export function SettingsDialog() {
         </section>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** The clinic's optional parts (src/lib/clinic-settings.ts): managers only, while the clinic is open. */
-function ClinicSection() {
-  const { t } = useTranslation();
-  const session = useSession();
-  const settings = useClinicSettings();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<RustMessage | null>(null);
-  if (!settings || !can(session, "settings.clinic")) return null;
-
-  async function toggleWorkHours(enabled: boolean) {
-    setBusy(true);
-    try {
-      await setWorkHoursEnabled(enabled);
-      setError(null);
-    } catch (e) {
-      setError(toRustMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <SettingsSection title={t("settings.clinic.title")}>
-      <SettingsRow label={t("settings.clinic.workHours")} hint={t("settings.clinic.workHoursHint")}>
-        <Switch
-          checked={settings.workHoursEnabled}
-          onCheckedChange={toggleWorkHours}
-          disabled={busy}
-          aria-label={t("settings.clinic.workHours")}
-        />
-      </SettingsRow>
-      {error && (
-        <Alert variant="destructive" className="mt-2">
-          <AlertDescription>{translateMessage(error)}</AlertDescription>
-        </Alert>
-      )}
-    </SettingsSection>
   );
 }
 

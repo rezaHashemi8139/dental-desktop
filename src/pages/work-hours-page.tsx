@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate, Outlet } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import {
   FileChartColumnIcon,
   LoaderCircleIcon,
@@ -14,7 +14,6 @@ import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { localIsoDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import { useClinicSettings } from "@/lib/clinic-settings";
 import { cn } from "@/lib/utils";
 import {
   addDays,
@@ -52,16 +51,6 @@ type Open = { kind: "day"; day: string } | { kind: "note"; day: string } | { kin
 const TICK_MS = 30_000;
 /** Days shown below the status: today and the ones before it. */
 const RECENT_DAYS = 7;
-
-/**
- * Around both working hours pages (src/router.tsx): leaves for /home as soon as a
- * manager turns working hours off in Settings.
- */
-export function WorkHoursSection() {
-  const settings = useClinicSettings();
-  if (settings && !settings.workHoursEnabled) return <Navigate to="/home" replace />;
-  return <Outlet />;
-}
 
 /**
  * /work-hours: recording when a user came in and left. The user's status with

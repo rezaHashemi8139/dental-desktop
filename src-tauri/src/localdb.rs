@@ -553,6 +553,8 @@ const MIGRATIONS: &[Migration] = &[
     );
     CREATE INDEX colleague_payments_paid ON colleague_payments (paid_at);
     CREATE INDEX colleague_payments_user ON colleague_payments (user_id, paid_at);"),
+    // 33: working hours are no longer turned on or off: permissions alone decide who uses them.
+    Migration::Sql("DROP TABLE clinic_settings;"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -638,7 +640,7 @@ pub const SYNC_REJECTED: &str = "rejected";
 pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts", "appointments", "suppliers"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
-/// sync bookkeeping, users added offline, working hours, reminders, clinic settings, and **every financial table** (fees,
+/// sync bookkeeping, users added offline, working hours, reminders, and **every financial table** (fees,
 /// payments, balances, debts...). Financial data must never reach the server, so
 /// a financial table always goes here, never in SYNCED_TABLES.
 ///
@@ -653,7 +655,6 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "work_day_notes",
     "patient_payments",
     "reminders",
-    "clinic_settings",
     "treatment_fees",
     "pending_members",
     "expense_categories",
