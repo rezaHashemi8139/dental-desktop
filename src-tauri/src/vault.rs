@@ -4,7 +4,8 @@
 //! - `vault.json`: one entry per user who has logged in online here. Each holds
 //!   the user's X25519 key pair, with the private key encrypted with a key derived
 //!   from the user's password (Argon2id) and then with DPAPI; the local-database key
-//!   sealed to the user's public key; and the user's signed offline grant.
+//!   sealed to the user's public key; the user's signed offline grant; and the
+//!   server's certificate of that key pair, their identity on the local network (lan.rs).
 //!
 //! Database keys are sealed to *public* keys, so when one user's login rotates the
 //! key, every other user's copy is updated without knowing their passwords.
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::login_lockout::LoginLockout;
-use crate::proto::{SealedBox, SignedOfflineGrant};
+use crate::proto::{SealedBox, SignedOfflineGrant, SignedPeerCertificate};
 use crate::secure::{self, KdfParams, KeyPair, KDF_PARAMS, KEY_LEN, LEGACY_KDF_PARAMS};
 
 pub const INSTALLATION_FILE: &str = "installation.json";
@@ -139,6 +140,9 @@ pub struct VaultEntry {
     database_key: String,
     /// The latest SignedOfflineGrant from the server (protobuf, base64).
     grant: String,
+    /// The latest SignedPeerCertificate of the key pair (protobuf, base64); empty for none.
+    #[serde(default)]
+    peer_certificate: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -217,20 +221,20 @@ impl Vault {
         format!("{}/{user_id}", self.installation_id).into_bytes()
     }
 
-    /// Adds or replaces a user's entry after an online login. A fresh key pair is
-    /// made each time, so a changed password takes effect immediately.
+    /// Adds or replaces a user's entry after an online login, with the fresh key pair
+    /// made for that login (so a changed password takes effect immediately).
     pub fn upsert_user(
         &mut self,
         user_id: &[u8],
         username: &str,
         password: &str,
+        pair: &KeyPair,
         grant: &SignedOfflineGrant,
         database_key: &DatabaseKey,
     ) -> Result<()> {
         let user_id = hex::encode(user_id);
         let aad = self.aad(&user_id);
-        let pair = KeyPair::generate();
-        let private_key = encrypt_private_key(&pair, password, &aad)?;
+        let private_key = encrypt_private_key(pair, password, &aad)?;
 
         let entry = VaultEntry {
             user_id: user_id.clone(),
@@ -240,6 +244,7 @@ impl Vault {
             kdf: KDF_PARAMS,
             database_key: b64(&seal_database_key(&pair.public, database_key, &aad)),
             grant: b64(&grant.encode_to_vec()),
+            peer_certificate: String::new(),
         };
         self.users.retain(|e| e.user_id != user_id && !e.username.eq_ignore_ascii_case(username));
         self.users.push(entry);
@@ -263,6 +268,19 @@ impl Vault {
         if let Some(entry) = self.users.iter_mut().find(|e| e.user_id == user_id) {
             entry.grant = b64(&grant.encode_to_vec());
         }
+    }
+
+    /// Keeps the server's latest certificate of a user's key pair (peer_identity.rs).
+    pub fn set_peer_certificate(&mut self, user_id: &str, signed: &SignedPeerCertificate) {
+        if let Some(entry) = self.users.iter_mut().find(|e| e.user_id == user_id) {
+            entry.peer_certificate = b64(&signed.encode_to_vec());
+        }
+    }
+
+    /// The user's latest peer certificate, if any (none before LAN messaging existed).
+    pub fn peer_certificate(&self, entry: &VaultEntry) -> Option<SignedPeerCertificate> {
+        let bytes = unb64(&entry.peer_certificate, "peer certificate").ok().filter(|bytes| !bytes.is_empty())?;
+        SignedPeerCertificate::decode(bytes.as_slice()).ok()
     }
 
     /// Unlocks a user's private key with their password. Fails for a wrong password.
@@ -360,8 +378,8 @@ mod tests {
     fn users_unlock_with_own_password_and_follow_rotation() {
         let dir = temp_dir("vault");
         let mut vault = Vault::load(&dir, &[1; 16]).unwrap();
-        vault.upsert_user(&[10; 16], "Doctor", "doctor-password", &grant(), &key(1, 0xAA)).unwrap();
-        vault.upsert_user(&[11; 16], "secretary", "secretary-password", &grant(), &key(1, 0xAA)).unwrap();
+        vault.upsert_user(&[10; 16], "Doctor", "doctor-password", &KeyPair::generate(), &grant(), &key(1, 0xAA)).unwrap();
+        vault.upsert_user(&[11; 16], "secretary", "secretary-password", &KeyPair::generate(), &grant(), &key(1, 0xAA)).unwrap();
 
         // Doctor logs in online later: the key rotates to version 2 for everyone.
         vault.set_database_key(&key(2, 0xBB)).unwrap();
@@ -384,7 +402,7 @@ mod tests {
     fn legacy_entry_unlocks_and_upgrades() {
         let dir = temp_dir("legacy");
         let mut vault = Vault::load(&dir, &[1; 16]).unwrap();
-        vault.upsert_user(&[10; 16], "doctor", "doctor-password", &grant(), &key(3, 0xCC)).unwrap();
+        vault.upsert_user(&[10; 16], "doctor", "doctor-password", &KeyPair::generate(), &grant(), &key(3, 0xCC)).unwrap();
 
         // Rewrite the entry the way the old version did: legacy settings, no "kdf" field.
         let user_id = vault.users[0].user_id.clone();

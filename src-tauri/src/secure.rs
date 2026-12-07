@@ -11,13 +11,15 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::proto::SealedBox;
+use crate::proto::{SealedBox, SignedPeerCertificate};
 
 pub const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 const SEALED_BOX_INFO: &[u8] = b"dental/sealed-box/v1";
 /// Prefix of what the server signs for a box it sealed (`verify_sealed_box`).
 const SEALED_BOX_SIGNATURE_CONTEXT: &[u8] = b"dental/sealed-box-signature/v1";
+/// Prefix of what the server signs for a peer certificate (`verify_peer_certificate`).
+const PEER_CERTIFICATE_SIGNATURE_CONTEXT: &[u8] = b"dental/peer-certificate/v1";
 const SIGNATURE_LEN: usize = 64;
 
 #[derive(Debug)]
@@ -65,6 +67,15 @@ impl KeyPair {
 
     pub fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(self.secret.to_bytes())
+    }
+
+    /// X25519 with `public`; refuses a key that would make the result predictable (low order).
+    pub fn agree(&self, public: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
+        let shared = self.secret.diffie_hellman(&PublicKey::from(*public));
+        if !shared.was_contributory() {
+            return Err(CryptoError("invalid public key"));
+        }
+        Ok(Zeroizing::new(shared.to_bytes()))
     }
 }
 
@@ -231,6 +242,60 @@ pub fn verify_signature(public_key: &[u8; 32], message: &[u8], signature: &[u8])
     key.verify_strict(message, &signature).map_err(|_| CryptoError("invalid signature"))
 }
 
+/// Checks the server's signature of a peer certificate (crypto.proto): context || certificate.
+pub fn verify_peer_certificate(signing_public_key: &[u8; 32], signed: &SignedPeerCertificate) -> Result<()> {
+    let message = [PEER_CERTIFICATE_SIGNATURE_CONTEXT, signed.certificate.as_slice()].concat();
+    verify_signature(signing_public_key, &message, &signed.signature)
+}
+
+// ---------------------------------------------------------------------------
+// LAN channels (lan_channel.rs): one key per direction, a counter as the nonce.
+
+/// The keys of the two directions of a channel.
+pub type ChannelKeys = (Zeroizing<[u8; KEY_LEN]>, Zeroizing<[u8; KEY_LEN]>);
+
+/// Keys of the two directions of a channel, from the handshake's shared secrets.
+pub fn channel_keys(shared: &[u8], salt: &[u8], info: &[u8]) -> ChannelKeys {
+    let mut okm = Zeroizing::new([0u8; 2 * KEY_LEN]);
+    Hkdf::<Sha256>::new(Some(salt), shared).expand(info, okm.as_mut()).expect("64 bytes is a valid HKDF output length");
+    let mut first = Zeroizing::new([0u8; KEY_LEN]);
+    let mut second = Zeroizing::new([0u8; KEY_LEN]);
+    first.copy_from_slice(&okm[..KEY_LEN]);
+    second.copy_from_slice(&okm[KEY_LEN..]);
+    (first, second)
+}
+
+/// Encrypts or decrypts one direction of a channel. Frames must be opened in the
+/// order they were sealed: each uses the next counter, so a frame replayed,
+/// dropped or reordered fails to open.
+pub struct ChannelCipher {
+    cipher: XChaCha20Poly1305,
+    counter: u64,
+}
+
+impl ChannelCipher {
+    pub fn new(key: &[u8; KEY_LEN]) -> Self {
+        Self { cipher: cipher(key), counter: 0 }
+    }
+
+    fn next_nonce(&mut self) -> XNonce {
+        let mut bytes = [0u8; NONCE_LEN];
+        bytes[..8].copy_from_slice(&self.counter.to_le_bytes());
+        self.counter += 1;
+        XNonce::from(bytes)
+    }
+
+    pub fn seal(&mut self, plain: &[u8]) -> Vec<u8> {
+        let nonce = self.next_nonce();
+        self.cipher.encrypt(&nonce, plain).expect("XChaCha20-Poly1305 encryption cannot fail")
+    }
+
+    pub fn open(&mut self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let nonce = self.next_nonce();
+        self.cipher.decrypt(&nonce, sealed).map(Zeroizing::new).map_err(|_| CryptoError("channel frame cannot be opened"))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // DPAPI: ties data to the current Windows user account.
 
@@ -308,11 +373,12 @@ pub use dpapi::{protect, unprotect};
 // ---------------------------------------------------------------------------
 // Secrets kept in memory only.
 
-/// A secret (the user's password) that is never written anywhere, kept encrypted in
-/// memory with a key Windows makes for this process and this boot (CryptProtectMemory):
-/// a memory or crash dump, the page file or the hibernation file shows no plain text,
-/// and once the app closes or the computer stops (even by a power cut) it can never be
-/// decrypted again. Wiped on drop (logout, app exit).
+/// A secret (the user's password, their LAN key) that is never written anywhere, kept
+/// encrypted in memory with a key Windows makes for this process and this boot
+/// (CryptProtectMemory): a memory or crash dump, the page file or the hibernation file
+/// shows no plain text, and once the app closes or the computer stops (even by a power
+/// cut) it can never be decrypted again. Wiped on drop (logout, app exit).
+#[derive(Clone)]
 pub struct ProtectedSecret(Zeroizing<Vec<u8>>);
 
 /// The secret's length in front of it, inside the encrypted blocks.
@@ -320,24 +386,31 @@ const SECRET_LEN_PREFIX: usize = 4;
 
 impl ProtectedSecret {
     pub fn new(secret: &str) -> Result<Self> {
+        Self::from_bytes(secret.as_bytes())
+    }
+
+    pub fn from_bytes(secret: &[u8]) -> Result<Self> {
         let len = SECRET_LEN_PREFIX + secret.len();
         let mut data = Zeroizing::new(vec![0u8; len.div_ceil(memory::BLOCK_SIZE) * memory::BLOCK_SIZE]);
         data[..SECRET_LEN_PREFIX].copy_from_slice(&(secret.len() as u32).to_le_bytes());
-        data[SECRET_LEN_PREFIX..len].copy_from_slice(secret.as_bytes());
+        data[SECRET_LEN_PREFIX..len].copy_from_slice(secret);
         memory::protect(&mut data)?;
         Ok(Self(data))
     }
 
     /// The secret in plain text, for as long as the returned copy lives.
     pub fn reveal(&self) -> Result<Zeroizing<String>> {
+        let bytes = self.reveal_bytes()?;
+        let secret = std::str::from_utf8(&bytes).map_err(|_| CryptoError("protected secret damaged"))?;
+        Ok(Zeroizing::new(secret.to_owned()))
+    }
+
+    pub fn reveal_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut data = self.0.clone();
         memory::unprotect(&mut data)?;
         let len = u32::from_le_bytes(data[..SECRET_LEN_PREFIX].try_into().expect("prefix length")) as usize;
-        let secret = data
-            .get(SECRET_LEN_PREFIX..SECRET_LEN_PREFIX + len)
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .ok_or(CryptoError("protected secret damaged"))?;
-        Ok(Zeroizing::new(secret.to_owned()))
+        let secret = data.get(SECRET_LEN_PREFIX..SECRET_LEN_PREFIX + len).ok_or(CryptoError("protected secret damaged"))?;
+        Ok(Zeroizing::new(secret.to_vec()))
     }
 }
 

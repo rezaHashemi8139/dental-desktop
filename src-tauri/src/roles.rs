@@ -56,6 +56,8 @@ pub const REPORTS_VIEW: &str = "reports.view";
 pub const WORK_HOURS_OWN: &str = "workHours.own";
 pub const WORK_HOURS_VIEW_ALL: &str = "workHours.viewAll";
 pub const WORK_HOURS_MANAGE_ALL: &str = "workHours.manageAll";
+/// Seeing which colleagues are online on the local network, to message them (lan.rs).
+pub const MESSAGES_USE: &str = "messages.use";
 pub const EMPLOYEES_VIEW: &str = "employees.view";
 /// Ending and restarting employment. The server also requires the clinic owner.
 pub const EMPLOYEES_EMPLOYMENT: &str = "employees.employment";
@@ -110,6 +112,7 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(WORK_HOURS_OWN, &[]),
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
+    permission(MESSAGES_USE, &[]),
     permission(EMPLOYEES_VIEW, &[]),
     permission(EMPLOYEES_EMPLOYMENT, &[EMPLOYEES_VIEW]),
     permission(EMPLOYEES_ADD, &[]),
@@ -149,6 +152,7 @@ const STAFF_PERMISSIONS: &[&str] = &[
     FINANCE_RECORD,
     WORK_HOURS_OWN,
     WORK_HOURS_VIEW_ALL,
+    MESSAGES_USE,
     EMPLOYEES_VIEW,
     EMPLOYEES_ADD,
     EMPLOYEES_EDIT,
@@ -173,11 +177,20 @@ pub const TEMPLATES: &[Template] = &[
             APPOINTMENTS_CANCEL,
             FINANCE_VIEW,
             WORK_HOURS_OWN,
+            MESSAGES_USE,
         ],
     },
     Template {
         key: "assistant",
-        permissions: &[PATIENTS_VIEW, PATIENTS_ALERTS, TREATMENTS_VIEW, TREATMENTS_CREATE, APPOINTMENTS_VIEW, WORK_HOURS_OWN],
+        permissions: &[
+            PATIENTS_VIEW,
+            PATIENTS_ALERTS,
+            TREATMENTS_VIEW,
+            TREATMENTS_CREATE,
+            APPOINTMENTS_VIEW,
+            WORK_HOURS_OWN,
+            MESSAGES_USE,
+        ],
     },
     Template {
         key: "receptionist",
@@ -193,6 +206,7 @@ pub const TEMPLATES: &[Template] = &[
             FINANCE_VIEW,
             FINANCE_RECORD,
             WORK_HOURS_OWN,
+            MESSAGES_USE,
         ],
     },
     Template {
@@ -213,6 +227,7 @@ pub const TEMPLATES: &[Template] = &[
             REPORTS_VIEW,
             WORK_HOURS_OWN,
             WORK_HOURS_VIEW_ALL,
+            MESSAGES_USE,
         ],
     },
     Template { key: "staff", permissions: STAFF_PERMISSIONS },
@@ -582,6 +597,16 @@ mod tests {
     }
 
     /// The financial summary is new: only the manager's role (and the accountant template) has it.
+    #[test]
+    fn messages_need_their_permission() {
+        let receptionist = TEMPLATES.iter().find(|t| t.key == "receptionist").unwrap();
+        let without = session(2, "front-desk", strings(&[PATIENTS_VIEW]));
+        assert_eq!(require(&without, MESSAGES_USE).unwrap_err().key, "roles.errors.denied");
+        require(&session(3, ROLE_STAFF, test_permissions(ROLE_STAFF)), MESSAGES_USE).unwrap();
+        require(&manager(1), MESSAGES_USE).unwrap();
+        assert!(receptionist.permissions.contains(&MESSAGES_USE));
+    }
+
     #[test]
     fn reports_need_their_permission() {
         let staff = session(2, ROLE_STAFF, test_permissions(ROLE_STAFF));

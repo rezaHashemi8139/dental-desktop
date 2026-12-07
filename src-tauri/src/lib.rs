@@ -13,6 +13,8 @@ mod employment;
 mod expense_summary;
 mod expenses;
 mod invoices;
+mod lan;
+mod lan_channel;
 mod languages;
 mod localdb;
 mod lockdown;
@@ -24,6 +26,7 @@ mod message;
 mod network_time;
 mod patients;
 mod payments;
+mod peer_identity;
 mod person;
 mod profile;
 mod proto;
@@ -61,6 +64,9 @@ const SESSION_ENDED_EVENT: &str = "session-ended";
 /// The open session's expiry is checked at least this often, besides at its deadline:
 /// timers may not fire on time across sleep, hibernation or clock changes.
 const ACCESS_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often the LAN service is matched to the session (`watch_lan`), besides at once
+/// at logout, lock and unlock.
+const LAN_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The current login, if any. Only one user is logged in at a time.
 struct AuthState {
@@ -78,6 +84,8 @@ struct AuthState {
     syncer: sync::Syncer,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
+    /// Colleagues on the local network (lan.rs): runs as the session's user (`refresh_lan`).
+    lan: lan::Lan,
 }
 
 /// The error for a call refused while the session is locked (`lock_session`).
@@ -1397,6 +1405,7 @@ async fn logout(state: State<'_, AuthState>) -> Result<(), Message> {
 /// Ends the open login, full or restricted, on the server too.
 async fn end_sessions(state: &AuthState) {
     let session = state.session.lock().unwrap().take();
+    refresh_lan(state);
     if let Some(session) = session {
         auth::logout(&state.ctx, session).await;
     }
@@ -1570,10 +1579,14 @@ async fn with_account_password<T>(
 /// goes on; the kept password is wiped (`Session::lock`). Only a full session can be locked.
 #[tauri::command]
 fn lock_session(state: State<'_, AuthState>) -> Result<SessionInfo, Message> {
-    let mut guard = state.session.lock().unwrap();
-    let session = guard.as_mut().ok_or_else(|| Message::new("errors.notLoggedIn"))?;
-    session.lock();
-    Ok(session.info.clone())
+    let info = {
+        let mut guard = state.session.lock().unwrap();
+        let session = guard.as_mut().ok_or_else(|| Message::new("errors.notLoggedIn"))?;
+        session.lock();
+        session.info.clone()
+    };
+    refresh_lan(&state);
+    Ok(info)
 }
 
 /// Opens a locked login again with the user's own password, which is kept again; an
@@ -1601,6 +1614,7 @@ async fn unlock_session(app: AppHandle, state: State<'_, AuthState>, password: S
         session.right_password();
         session.info.clone()
     };
+    refresh_lan(&state);
     if !info.online {
         tauri::async_runtime::spawn(async move { reconnect(app).await });
     }
@@ -1831,6 +1845,39 @@ fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
     let _ = app.emit(SESSION_ENDED_EVENT, Message::new(reason));
 }
 
+// --- Colleagues on the local network (lan.rs) -------------------------------
+
+/// Matches the LAN service to the session: running as its user, locked or not, while
+/// their role has `messages.use` and the server certified their key; stopped otherwise,
+/// so after logout nobody can reach the user here.
+fn refresh_lan(state: &AuthState) {
+    let wanted = state.session.lock().unwrap().as_ref().and_then(|session| {
+        if !roles::can(&session.info, roles::MESSAGES_USE) {
+            return None;
+        }
+        Some(lan::Wanted { identity: session.peer()?.clone(), locked: session.info.locked, now: session.now_unix() })
+    });
+    state.lan.apply(wanted);
+}
+
+/// Every `LAN_REFRESH_INTERVAL`: catches every other change of the session (login,
+/// reconnect, renewal, expiry, a role change) without each of them calling `refresh_lan`.
+fn watch_lan(app: AppHandle) {
+    let spawned = std::thread::Builder::new().name("lan".into()).spawn(move || loop {
+        refresh_lan(&app.state::<AuthState>());
+        std::thread::sleep(LAN_REFRESH_INTERVAL);
+    });
+    if let Err(e) = spawned {
+        eprintln!("LAN messaging not started: {e}");
+    }
+}
+
+/// The colleagues online on the local network now; later changes come as `lan::EVENT`.
+#[tauri::command]
+fn lan_colleagues(state: State<'_, AuthState>) -> Result<Vec<lan::Colleague>, Message> {
+    with_permission(&state, roles::MESSAGES_USE, |_| Ok(state.lan.colleagues()))
+}
+
 /// Ends the open session when the grant it was opened with expires, online or
 /// offline, so leaving the app open never outlasts it. Checked at the deadline and
 /// every `ACCESS_CHECK_INTERVAL`.
@@ -2002,14 +2049,15 @@ async fn renew_access(app: AppHandle) {
     let Ok(_busy) = state.busy.try_lock() else {
         return;
     };
-    let request = state.session.lock().unwrap().as_mut().and_then(|s| Some((s.info.clone(), s.renew_request()?)));
-    let Some((user, token)) = request else {
+    let request =
+        state.session.lock().unwrap().as_mut().and_then(|s| Some((s.info.clone(), s.renew_request()?, s.peer().cloned())));
+    let Some((user, token, peer)) = request else {
         return;
     };
 
     // Applied only to the session the request came from, and only if it is still open.
     let still_open = |session: &Session| session.token() == Some(token.as_str());
-    match auth::renew_access(&state.ctx, &user, &token).await {
+    match auth::renew_access(&state.ctx, &user, &token, peer).await {
         Ok(renewed) => {
             let info = state.session.lock().unwrap().as_mut().filter(|s| still_open(s)).map(|session| {
                 session.apply_renewal(&renewed);
@@ -2146,9 +2194,15 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let api = api::Api::new(settings::server_url(&data_dir));
             let watcher = Watcher::new(api.clone());
+            let ctx = Context::new(data_dir.clone(), api);
+            let handle = app.handle().clone();
+            let lan = lan::Lan::new(data_dir.clone(), ctx.signing_public_key, move |colleagues| {
+                let _ = handle.emit(lan::EVENT, colleagues);
+            });
             app.manage(AuthState {
                 updates: update::Updates::new(&data_dir),
-                ctx: Context::new(data_dir, api),
+                ctx,
+                lan,
                 watcher: Arc::clone(&watcher),
                 session: Mutex::new(None),
                 billing: Mutex::new(None),
@@ -2158,6 +2212,7 @@ pub fn run() {
             let handle = app.handle().clone();
             watcher.start(move |status, changed| on_connectivity(&handle, status, changed));
             watch_access_expiry(app.handle().clone());
+            watch_lan(app.handle().clone());
             caps_lock::watch(app.handle().clone());
 
             // The window starts hidden and the frontend shows it once its splash is drawn
@@ -2290,6 +2345,7 @@ pub fn run() {
             save_role,
             delete_role,
             assign_role,
+            lan_colleagues,
             languages::get_language_catalog,
             languages::list_installed_languages,
             languages::install_language,

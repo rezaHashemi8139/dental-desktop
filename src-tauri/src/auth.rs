@@ -30,6 +30,7 @@ use crate::api::{Api, ApiError};
 use crate::connectivity::ConnectivityStatus;
 use crate::localdb::MemberDetails;
 use crate::message::Message;
+use crate::peer_identity::PeerIdentity;
 use crate::person;
 use crate::proto;
 use crate::secure::{self, KeyPair, ProtectedSecret, KEY_LEN};
@@ -122,6 +123,9 @@ pub struct Session {
     data_epoch: u64,
     /// Measures the time to `info.offline_until`, from the time checked at login.
     clock: clock::TrustedClock,
+    /// Who the user is on the local network (lan.rs); none until the server certified
+    /// their key pair here (a vault entry from before LAN messaging). Boxed: rarely read.
+    peer: Option<Box<PeerIdentity>>,
 }
 
 /// A restricted login: the clinic's owner, while the clinic cannot be used (no
@@ -213,6 +217,18 @@ impl Session {
     pub fn apply_renewal(&mut self, renewed: &RenewedAccess) {
         self.info.offline_until = renewed.expires_at;
         self.clock = renewed.clock;
+        if let Some(peer) = &renewed.peer {
+            self.peer = Some(Box::new(peer.clone()));
+        }
+    }
+
+    pub fn peer(&self) -> Option<&PeerIdentity> {
+        self.peer.as_deref()
+    }
+
+    /// The current time (unix seconds), as the session measures it (`clock::TrustedClock`).
+    pub fn now_unix(&self) -> i64 {
+        self.clock.now_unix()
     }
 
     /// What reconnecting needs, if this is an offline session that can still reconnect
@@ -573,9 +589,7 @@ pub async fn login(ctx: &Context, username: &str, password: &str, online: bool) 
             revoke_offline_access(ctx, &installation, username, &response.billing_reason)?;
             billing_session(response, password).map(Login::Billing)
         }
-        Ok((client_key, response)) => {
-            login_online(ctx, &installation, &client_key, password, response).await.map(Login::Full)
-        }
+        Ok((keys, response)) => login_online(ctx, &installation, keys, password, response).await.map(Login::Full),
         Err(ApiError::Network(_)) => login_offline(ctx, &installation, username, password).map(Login::Full),
         // The server is up but checks no password now: the user is told to wait, rather
         // than logged in offline (its code, resource_exhausted, would otherwise count as
@@ -681,23 +695,33 @@ fn forget_offline_user(ctx: &Context, installation: &Installation, username: &st
     vault.save().map_err(internal)
 }
 
-/// Sends a login request with a one-time key pair for the database keys.
+/// The key pairs a login request is made with.
+struct LoginKeys {
+    /// One-time: the database keys are sealed to it.
+    client: KeyPair,
+    /// The user's on this installation from this login on: the vault keeps it, and
+    /// the server certifies it as their identity on the local network (peer_identity.rs).
+    user: KeyPair,
+}
+
+/// Sends a login request with fresh key pairs.
 async fn request_login(
     ctx: &Context,
     installation: &Installation,
     username: &str,
     password: &str,
-) -> Result<(KeyPair, proto::LoginResponse), ApiError> {
-    let client_key = KeyPair::generate();
+) -> Result<(LoginKeys, proto::LoginResponse), ApiError> {
+    let keys = LoginKeys { client: KeyPair::generate(), user: KeyPair::generate() };
     let request = proto::LoginRequest {
         installation_id: installation.id.to_vec(),
         installation_secret: installation.secret.to_vec(),
         username: username.to_owned(),
         password: password.to_owned(),
-        client_public_key: client_key.public.to_vec(),
+        client_public_key: keys.client.public.to_vec(),
+        peer_public_key: keys.user.public.to_vec(),
     };
     let response = ctx.api.login(&request).await?;
-    Ok((client_key, response))
+    Ok((keys, response))
 }
 
 fn verify_grant(
@@ -742,6 +766,10 @@ pub struct OnlineLogin {
     now: i64,
     /// Starts at `now`, when the response arrived.
     clock: clock::TrustedClock,
+    /// `LoginKeys::user`, for the vault.
+    user_key: KeyPair,
+    /// That key pair with the server's certificate of it, if one came.
+    peer: Option<PeerIdentity>,
 }
 
 impl OnlineLogin {
@@ -783,10 +811,24 @@ impl OnlineLogin {
     }
 }
 
+/// The server's certificate of the user's key pair as their identity on the local
+/// network. Without a valid one the login still works, only without LAN messaging.
+fn peer_identity(
+    ctx: &Context,
+    pair: &KeyPair,
+    signed: Option<proto::SignedPeerCertificate>,
+    installation_id: &[u8; 16],
+    user_id: &[u8],
+) -> Option<PeerIdentity> {
+    PeerIdentity::new(&ctx.signing_public_key, pair, signed?, installation_id, user_id)
+        .inspect_err(|e| eprintln!("Peer certificate refused: {e}"))
+        .ok()
+}
+
 fn open_login_response(
     ctx: &Context,
     installation: &Installation,
-    client_key: &KeyPair,
+    keys: LoginKeys,
     response: proto::LoginResponse,
 ) -> Result<OnlineLogin, Message> {
     let user = response.user.ok_or_else(|| internal("login response without user"))?;
@@ -796,43 +838,46 @@ fn open_login_response(
     // Only a box the server signed for this request's one-time key is opened: anyone who
     // could swap that key in transit (broken TLS) could otherwise read the database keys.
     // Refused before anything is opened or changed (login and reconnect alike).
-    secure::verify_sealed_box(&ctx.signing_public_key, &sealed, &client_key.public, &installation.id).map_err(|e| {
+    secure::verify_sealed_box(&ctx.signing_public_key, &sealed, &keys.client.public, &installation.id).map_err(|e| {
         eprintln!("Login refused, database keys not signed by the server: {e}");
         err("auth.errors.untrustedKeys")
     })?;
-    let plain = secure::open_sealed(client_key, &sealed, &installation.id).map_err(internal)?;
-    let keys = proto::DatabaseKeys::decode(plain.as_slice()).map_err(internal)?;
-    let current = if keys.current_version > 0 { Some(to_key(&keys.current_key)?) } else { None };
-    let next = to_key(&keys.next_key)?;
+    let plain = secure::open_sealed(&keys.client, &sealed, &installation.id).map_err(internal)?;
+    let database_keys = proto::DatabaseKeys::decode(plain.as_slice()).map_err(internal)?;
+    let current = if database_keys.current_version > 0 { Some(to_key(&database_keys.current_key)?) } else { None };
+    let next = to_key(&database_keys.next_key)?;
     let grant = verify_grant(ctx, &signed_grant, &installation.id)?;
     if grant.user_id != user.id {
         return Err(err("auth.errors.invalidGrant"));
     }
 
+    let peer = peer_identity(ctx, &keys.user, response.peer_certificate, &installation.id, &user.id);
     let now = clock::now_unix().max(seconds(&response.server_time));
     Ok(OnlineLogin {
         token: Zeroizing::new(response.session_token),
         user,
         is_owner: response.is_owner,
         is_admin: response.is_admin,
-        current_version: keys.current_version,
+        current_version: database_keys.current_version,
         current,
         next,
         signed_grant,
         grant,
         now,
         clock: clock::TrustedClock::new(now),
+        user_key: keys.user,
+        peer,
     })
 }
 
 async fn login_online(
     ctx: &Context,
     installation: &Installation,
-    client_key: &KeyPair,
+    keys: LoginKeys,
     password: &str,
     response: proto::LoginResponse,
 ) -> Result<Session, Message> {
-    let login = open_login_response(ctx, installation, client_key, response)?;
+    let login = open_login_response(ctx, installation, keys, response)?;
     // Kept to log in again once the server ends the token (`Session::go_offline`).
     let kept_password = ProtectedSecret::new(password).map_err(internal)?;
 
@@ -854,6 +899,7 @@ async fn login_online(
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
         clock: login.clock,
+        peer: login.peer.clone().map(Box::new),
     })
 }
 
@@ -879,8 +925,11 @@ async fn finish_online_login(
     let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
     vault.set_database_key(&database_key).map_err(internal)?;
     vault
-        .upsert_user(&login.user.id, &login.user.username, password, &login.signed_grant, &database_key)
+        .upsert_user(&login.user.id, &login.user.username, password, &login.user_key, &login.signed_grant, &database_key)
         .map_err(internal)?;
+    if let Some(peer) = &login.peer {
+        vault.set_peer_certificate(&hex::encode(&login.user.id), &peer.signed);
+    }
     vault.latest_seen = vault.latest_seen.max(login.now);
     vault.save().map_err(internal)?;
     clock::save_registry_last_seen(login.now);
@@ -977,6 +1026,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
     if hex::encode(&grant.user_id) != entry.user_id {
         return Err(err("auth.errors.invalidGrant"));
     }
+    let peer = peer_identity(ctx, &pair, vault.peer_certificate(&entry), &installation.id, &grant.user_id);
 
     let now = clock::now_unix();
     let known_times = [seconds(&grant.issued_at), vault.latest_seen, clock::registry_last_seen(), clock::system_activity_time()];
@@ -1029,6 +1079,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
         wrong_passwords: 0,
         data_epoch: next_data_epoch(),
         clock: session_clock,
+        peer: peer.map(Box::new),
     })
 }
 
@@ -1057,7 +1108,7 @@ pub async fn reconnect_login(ctx: &Context, request: &ReconnectRequest) -> Resul
         Err(e) => return Err(ReconnectError::GiveUp(internal(e))),
     };
 
-    let (client_key, response) = match request_login(ctx, &installation, &request.username, &request.password).await {
+    let (keys, response) = match request_login(ctx, &installation, &request.username, &request.password).await {
         Ok(result) => result,
         Err(ApiError::Network(e)) => return Err(ReconnectError::Later(e)),
         Err(ApiError::Server { reason, .. }) if reason == TOO_MANY_ATTEMPTS => return Err(ReconnectError::TooManyAttempts),
@@ -1090,7 +1141,7 @@ pub async fn reconnect_login(ctx: &Context, request: &ReconnectRequest) -> Resul
         }
         return Err(ReconnectError::Revoked(server_error("permission_denied", &response.billing_reason)));
     }
-    let login = open_login_response(ctx, &installation, &client_key, response).map_err(ReconnectError::GiveUp)?;
+    let login = open_login_response(ctx, &installation, keys, response).map_err(ReconnectError::GiveUp)?;
     if hex::encode(&login.user.id) != request.user_id {
         return Err(ReconnectError::GiveUp(err("auth.errors.invalidGrant")));
     }
@@ -1124,6 +1175,7 @@ pub fn switch_online(ctx: &Context, session: &mut Session, login: &OnlineLogin, 
     session.password = Some(password);
     // From here on it ends with the new grant, timed from the server's time.
     session.clock = login.clock;
+    session.peer = login.peer.clone().map(Box::new);
     Ok(())
 }
 
@@ -1147,6 +1199,8 @@ pub async fn discard_login(ctx: &Context, login: OnlineLogin) {
 pub struct RenewedAccess {
     expires_at: i64,
     clock: clock::TrustedClock,
+    /// The session's peer identity with the renewed certificate, if one came.
+    peer: Option<PeerIdentity>,
 }
 
 /// Why renewing the grant did not work.
@@ -1159,12 +1213,17 @@ pub enum RenewError {
 
 /// Asks the server for a new grant for an online session (`Session::renew_request`) and
 /// keeps it in the user's vault entry, so offline login lasts as long. The token and the
-/// database key stay the same.
-pub async fn renew_access(ctx: &Context, user: &SessionInfo, token: &str) -> Result<RenewedAccess, RenewError> {
+/// database key stay the same. The session's peer identity `peer` is certified again.
+pub async fn renew_access(
+    ctx: &Context,
+    user: &SessionInfo,
+    token: &str,
+    peer: Option<PeerIdentity>,
+) -> Result<RenewedAccess, RenewError> {
     let installation = Installation::load(&ctx.data_dir)
         .map_err(|e| RenewError::Later(internal(e)))?
         .ok_or_else(|| RenewError::Later(err("setup.errors.required")))?;
-    let response = match ctx.api.renew_access(token).await {
+    let response = match ctx.api.renew_access(token, peer.as_ref().map(PeerIdentity::public_key)).await {
         Ok(response) => response,
         Err(ApiError::Network(_)) => return Err(RenewError::Later(err("auth.errors.serverUnreachable"))),
         Err(ApiError::Server { code, reason }) if access_revoked(&reason) => {
@@ -1184,10 +1243,15 @@ pub async fn renew_access(ctx: &Context, user: &SessionInfo, token: &str) -> Res
     let now = clock::now_unix().max(seconds(&response.server_time));
     let mut vault = Vault::load(&ctx.data_dir, &installation.id).map_err(|e| RenewError::Later(internal(e)))?;
     vault.set_grant(&user.user_id, &signed);
+    let peer = peer.zip(response.peer_certificate).and_then(|(mut peer, signed)| {
+        peer.renew(&ctx.signing_public_key, signed).inspect_err(|e| eprintln!("Renewed peer certificate refused: {e}")).ok()?;
+        vault.set_peer_certificate(&user.user_id, &peer.signed);
+        Some(peer)
+    });
     vault.latest_seen = vault.latest_seen.max(now);
     vault.save().map_err(|e| RenewError::Later(internal(e)))?;
     clock::save_registry_last_seen(now);
-    Ok(RenewedAccess { expires_at: seconds(&grant.expires_at), clock: clock::TrustedClock::new(now) })
+    Ok(RenewedAccess { expires_at: seconds(&grant.expires_at), clock: clock::TrustedClock::new(now), peer })
 }
 
 /// Ends a restricted session on the server.
@@ -1480,6 +1544,7 @@ mod e2e {
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(0),
+            peer: None,
         };
         assert_eq!(MAX_WRONG_PASSWORDS, 3);
         assert_eq!(session.wrong_password(), 2);
@@ -1516,6 +1581,7 @@ mod e2e {
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(0),
+            peer: None,
         };
         assert!(session.reconnect_request().is_some());
         session.wait_before_reconnecting();
@@ -1550,6 +1616,7 @@ mod e2e {
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(clock::now_unix()),
+            peer: None,
         };
         assert!(session.access_left() > Duration::from_secs(3500));
         // The server's time at login was later than the system clock (turned back).
@@ -1568,7 +1635,7 @@ mod e2e {
             let signed = proto::SignedOfflineGrant { grant: grant.encode_to_vec(), signature: Vec::new() };
             let key = DatabaseKey { version: 1, key: Zeroizing::new([9; KEY_LEN]) };
             let mut vault = Vault::load(&ctx.data_dir, &installation.id).unwrap();
-            vault.upsert_user(&[1; 16], "doctor", "doctor-password", &signed, &key).unwrap();
+            vault.upsert_user(&[1; 16], "doctor", "doctor-password", &KeyPair::generate(), &signed, &key).unwrap();
             vault.save().unwrap();
         };
         let has_entry = || Vault::load(&ctx.data_dir, &installation.id).unwrap().find("doctor").is_some();
@@ -1610,6 +1677,7 @@ mod e2e {
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(now),
+            peer: None,
         };
         assert!(session.renew_request().is_none(), "more than an hour left");
 
@@ -1619,7 +1687,7 @@ mod e2e {
         session.renew_not_before = now - 1;
         assert!(session.renew_request().is_some(), "tried again after the wait");
 
-        session.apply_renewal(&RenewedAccess { expires_at: now + 48 * 3600, clock: clock::TrustedClock::new(now) });
+        session.apply_renewal(&RenewedAccess { expires_at: now + 48 * 3600, clock: clock::TrustedClock::new(now), peer: None });
         assert!(session.access_left() > Duration::from_secs(47 * 3600));
         session.renew_not_before = 0;
         assert!(session.renew_request().is_none(), "renewed");
@@ -1655,6 +1723,7 @@ mod e2e {
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(now),
+            peer: None,
         };
         assert!(!session.go_offline(), "no password to log in again with");
         assert!(session.token().is_some());

@@ -6,6 +6,7 @@ import {
   DatabaseIcon,
   FileChartColumnIcon,
   HouseIcon,
+  MessagesSquareIcon,
   ReceiptIcon,
   ShieldCheckIcon,
   TruckIcon,
@@ -39,6 +40,9 @@ export function AppSidebar() {
         {workHours && <SidebarLink to="/work-hours" exact icon={ClockIcon} label={t("nav.workHours")} />}
         {workHours && (
           <SidebarLink to="/work-hours/report" icon={FileChartColumnIcon} label={t("nav.workHoursReport")} />
+        )}
+        {can(session, "messages.use") && (
+          <SidebarLink to="/messages" icon={MessagesSquareIcon} label={t("nav.messages")} />
         )}
         {can(session, "reports.view") && (
           <SidebarLink to="/reports" icon={ChartNoAxesCombinedIcon} label={t("nav.reports")} />

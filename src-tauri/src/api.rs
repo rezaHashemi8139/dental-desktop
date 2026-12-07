@@ -296,8 +296,10 @@ impl Api {
     }
 
     /// A new offline grant for the session, before the one it has expires. Same token and keys.
-    pub async fn renew_access(&self, token: &str) -> Result<proto::RenewAccessResponse, ApiError> {
-        self.call("AuthService", "RenewAccess", &proto::RenewAccessRequest {}, Some(token)).await
+    /// With `peer_public_key`, the session's key pair is certified again too.
+    pub async fn renew_access(&self, token: &str, peer_public_key: Option<[u8; 32]>) -> Result<proto::RenewAccessResponse, ApiError> {
+        let request = proto::RenewAccessRequest { peer_public_key: peer_public_key.map(Vec::from).unwrap_or_default() };
+        self.call("AuthService", "RenewAccess", &request, Some(token)).await
     }
 
     /// The logged-in user's own account details. A restricted session may call it too.

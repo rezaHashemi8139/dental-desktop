@@ -26,6 +26,7 @@ import { ExpensesPage } from "@/pages/expenses-page";
 import { HomePage } from "@/pages/home-page";
 import { InvoicePage } from "@/pages/invoice-page";
 import { InvoicesPage } from "@/pages/invoices-page";
+import { MessagesPage } from "@/pages/messages-page";
 import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
 import { PatientTreatmentsPage } from "@/pages/patient-treatments-page";
@@ -52,6 +53,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /patients/$patientId/finance │ their financial record (this computer only): debts, payments, refunds
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
+ * /messages   │ colleagues online on the clinic's local network
  * /reports     │ the financial summary (this computer only): income, expenses, profit, activity, by month or year
  * /expenses    │ the clinic's expenses (this computer only): what was paid in a month, and what is owed
  * /expenses/running │ running costs: rent, bills, general purchases, repairs and services
@@ -195,6 +197,13 @@ const workHoursReportRoute = createRoute({
   component: WorkHoursReportPage,
 });
 
+const messagesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "messages",
+  beforeLoad: requireAny("messages.use"),
+  component: MessagesPage,
+});
+
 const reportsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "reports",
@@ -289,6 +298,7 @@ const routeTree = rootRoute.addChildren([
     patientTreatmentsRoute,
     patientFinanceRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
+    messagesRoute,
     reportsRoute,
     expensesSectionRoute.addChildren([
       expensesRoute,

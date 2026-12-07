@@ -555,6 +555,8 @@ const MIGRATIONS: &[Migration] = &[
     CREATE INDEX colleague_payments_user ON colleague_payments (user_id, paid_at);"),
     // 33: working hours are no longer turned on or off: permissions alone decide who uses them.
     Migration::Sql("DROP TABLE clinic_settings;"),
+    // 34: staff see the colleagues online on the local network (lan.rs).
+    Migration::Code(|db| crate::roles::grant_staff(db, crate::roles::MESSAGES_USE)),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but

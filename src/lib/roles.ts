@@ -41,6 +41,7 @@ export type Permission =
   | "workHours.own"
   | "workHours.viewAll"
   | "workHours.manageAll"
+  | "messages.use"
   | "employees.view"
   | "employees.employment"
   | "employees.add"
