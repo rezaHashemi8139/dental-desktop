@@ -32,6 +32,9 @@ export type Permission =
   | "expenses.view"
   | "expenses.record"
   | "expenses.manageAll"
+  | "colleaguePayments.own"
+  | "colleaguePayments.viewAll"
+  | "colleaguePayments.record"
   | "suppliers.view"
   | "suppliers.manage"
   | "reports.view"
@@ -54,6 +57,10 @@ export type PermissionGroup = GroupOf<Permission>;
 
 /** Each opens its page: recording or seeing working hours. */
 export const WORK_HOURS_PERMISSIONS: Permission[] = ["workHours.own", "workHours.viewAll"];
+/** Each opens the page of payments to colleagues: the user's own, or everyone's. */
+export const COLLEAGUE_PAYMENTS_PERMISSIONS: Permission[] = ["colleaguePayments.own", "colleaguePayments.viewAll"];
+/** Each opens the expenses pages: the clinic's expenses, or payments to colleagues. */
+export const EXPENSES_SECTION_PERMISSIONS: Permission[] = ["expenses.view", ...COLLEAGUE_PAYMENTS_PERMISSIONS];
 /** Each opens the database page, with its own action. */
 export const DATABASE_PERMISSIONS: Permission[] = ["database.backup", "database.restore", "database.clear"];
 

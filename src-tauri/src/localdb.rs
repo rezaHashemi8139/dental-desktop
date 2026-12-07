@@ -537,6 +537,22 @@ const MIGRATIONS: &[Migration] = &[
     ALTER TABLE treatments ADD COLUMN rejected_reason TEXT NOT NULL DEFAULT '';  -- RejectedRecord.reason while sync_state is 'rejected'
     ALTER TABLE patients ADD COLUMN father_name TEXT NOT NULL DEFAULT '';  -- '' for none
     DELETE FROM sync_cursors;"),
+    // 32: what the clinic paid its colleagues (colleague_payments.rs). Financial: local only.
+    Migration::Sql("CREATE TABLE colleague_payments (
+        id          BLOB PRIMARY KEY,     -- random, 16 bytes
+        user_id     BLOB NOT NULL,        -- server user id (users.id) of who was paid
+        kind        TEXT NOT NULL,        -- one of colleague_payments::KINDS
+        amount      REAL NOT NULL,        -- stored amount (src/i18n/currency.ts), always positive
+        method      TEXT NOT NULL,        -- one of payments::METHODS
+        paid_at     INTEGER NOT NULL,     -- unix milliseconds
+        reference   TEXT NOT NULL DEFAULT '',  -- tracking code; '' for none
+        notes       TEXT NOT NULL DEFAULT '',
+        recorded_by BLOB NOT NULL,        -- server user id (users.id) of who recorded it
+        created_at  INTEGER NOT NULL,     -- unix milliseconds
+        updated_at  INTEGER NOT NULL      -- unix milliseconds
+    );
+    CREATE INDEX colleague_payments_paid ON colleague_payments (paid_at);
+    CREATE INDEX colleague_payments_user ON colleague_payments (user_id, paid_at);"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -648,6 +664,7 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "invoice_items",
     "invoice_payments",
     "invoice_log",
+    "colleague_payments",
 ];
 
 /// The schema version this app writes: how many migrations it has.

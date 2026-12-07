@@ -8,12 +8,19 @@ import {
 import { checkConnectivity } from "@/auth/connectivity";
 import { connectionStatus, type ConnectionMode } from "@/auth/session";
 import { canAny, getSession } from "@/auth/store";
-import { DATABASE_PERMISSIONS, WORK_HOURS_PERMISSIONS, type Permission } from "@/lib/roles";
+import {
+  COLLEAGUE_PAYMENTS_PERMISSIONS,
+  DATABASE_PERMISSIONS,
+  EXPENSES_SECTION_PERMISSIONS,
+  WORK_HOURS_PERMISSIONS,
+  type Permission,
+} from "@/lib/roles";
 import { getClinicSettings } from "@/lib/clinic-settings";
 import { ExpensesSection } from "@/components/expense-parts";
 import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
+import { ColleaguePaymentsPage } from "@/pages/colleague-payments-page";
 import { DatabasePage } from "@/pages/database-page";
 import { EmployeesPage } from "@/pages/employees-page";
 import { ExpensesPage } from "@/pages/expenses-page";
@@ -52,6 +59,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /expenses/running │ running costs: rent, bills, general purchases, repairs and services
  * /expenses/invoices │ suppliers' invoices: medical supplies and work done outside, such as by labs
  * /expenses/invoices/$invoiceId │ one invoice: items, payments, history
+ * /expenses/colleagues │ payments to colleagues: salaries, advances, bonuses, doctors' shares
  * /suppliers   │ suppliers and collaborators, shared with other clinics (never anything financial)
  * /database    │ backups and clearing the clinic database
  * /employees   │ everyone who works or worked at the clinic: employment status, history, ending and restarting
@@ -201,36 +209,47 @@ const reportsRoute = createRoute({
   component: ReportsPage,
 });
 
-// The expenses pages share their tabs (ExpensesSection), for roles that see expenses.
+// The expenses pages share their tabs (ExpensesSection), for roles that see expenses or payments to colleagues.
 const expensesSectionRoute = createRoute({
   getParentRoute: () => appRoute,
   id: "expenses-section",
-  beforeLoad: requireAny("expenses.view"),
+  beforeLoad: requireAny(...EXPENSES_SECTION_PERMISSIONS),
   component: ExpensesSection,
 });
 
 const expensesRoute = createRoute({
   getParentRoute: () => expensesSectionRoute,
   path: "expenses",
+  beforeLoad: requireAny("expenses.view"),
   component: ExpensesPage,
 });
 
 const runningCostsRoute = createRoute({
   getParentRoute: () => expensesSectionRoute,
   path: "expenses/running",
+  beforeLoad: requireAny("expenses.view"),
   component: RunningCostsPage,
 });
 
 const invoicesRoute = createRoute({
   getParentRoute: () => expensesSectionRoute,
   path: "expenses/invoices",
+  beforeLoad: requireAny("expenses.view"),
   component: InvoicesPage,
 });
 
 const invoiceRoute = createRoute({
   getParentRoute: () => expensesSectionRoute,
   path: "expenses/invoices/$invoiceId",
+  beforeLoad: requireAny("expenses.view"),
   component: InvoicePage,
+});
+
+const colleaguePaymentsRoute = createRoute({
+  getParentRoute: () => expensesSectionRoute,
+  path: "expenses/colleagues",
+  beforeLoad: requireAny(...COLLEAGUE_PAYMENTS_PERMISSIONS),
+  component: ColleaguePaymentsPage,
 });
 
 const suppliersRoute = createRoute({
@@ -283,6 +302,7 @@ const routeTree = rootRoute.addChildren([
       runningCostsRoute,
       invoicesRoute,
       invoiceRoute,
+      colleaguePaymentsRoute,
     ]),
     suppliersRoute,
     databaseRoute,

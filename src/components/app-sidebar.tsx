@@ -16,7 +16,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { can, canAny, useSession } from "@/auth/store";
 import { useClinicSettings } from "@/lib/clinic-settings";
-import { DATABASE_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
+import { DATABASE_PERMISSIONS, EXPENSES_SECTION_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
 import { UserMenu } from "@/components/user-menu";
 import { Button } from "@/components/ui/button";
 
@@ -45,7 +45,13 @@ export function AppSidebar() {
         {can(session, "reports.view") && (
           <SidebarLink to="/reports" icon={ChartNoAxesCombinedIcon} label={t("nav.reports")} />
         )}
-        {can(session, "expenses.view") && <SidebarLink to="/expenses" icon={ReceiptIcon} label={t("nav.expenses")} />}
+        {canAny(session, EXPENSES_SECTION_PERMISSIONS) && (
+          <SidebarLink
+            to={can(session, "expenses.view") ? "/expenses" : "/expenses/colleagues"}
+            icon={ReceiptIcon}
+            label={t("nav.expenses")}
+          />
+        )}
         {can(session, "suppliers.view") && <SidebarLink to="/suppliers" icon={TruckIcon} label={t("nav.suppliers")} />}
         {can(session, "employees.view") && (
           <SidebarLink to="/employees" icon={UsersRoundIcon} label={t("nav.employees")} />

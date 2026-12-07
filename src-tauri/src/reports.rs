@@ -1,6 +1,6 @@
 //! The clinic's financial summary for its owner: in a period, the money received from
 //! patients and refunded to them (payments.rs), what the clinic paid (expenses.rs,
-//! invoices.rs), the fees of the treatments performed (treatment_fees.rs), and how busy
+//! invoices.rs, colleague_payments.rs), the fees of the treatments performed (treatment_fees.rs), and how busy
 //! it was: treatments, appointments and patients treated here for the first time. Each
 //! figure is also split into the period's days or months, whose boundaries the frontend
 //! sends, since only it knows the calendar in use.
@@ -93,7 +93,9 @@ const FIGURES: &[(&str, AddRow)] = &[
     (
         "SELECT paid_at, amount FROM expenses WHERE paid_at >= ?1 AND paid_at < ?2
          UNION ALL
-         SELECT paid_at, amount FROM invoice_payments WHERE paid_at >= ?1 AND paid_at < ?2",
+         SELECT paid_at, amount FROM invoice_payments WHERE paid_at >= ?1 AND paid_at < ?2
+         UNION ALL
+         SELECT paid_at, amount FROM colleague_payments WHERE paid_at >= ?1 AND paid_at < ?2",
         |totals, row| {
             totals.expenses += row.get::<_, f64>(1)?;
             Ok(())

@@ -3,10 +3,11 @@ import { Link, Outlet, type LinkProps } from "@tanstack/react-router";
 import { LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Session } from "@/auth/session";
-import { can } from "@/auth/store";
+import { can, canAny, useSession } from "@/auth/store";
 import { useFormatMoney, useMoneyInWords } from "@/i18n/currency";
 import { translateMessage, type RustMessage } from "@/i18n/message";
 import type { InvoiceStatus } from "@/lib/invoices";
+import { COLLEAGUE_PAYMENTS_PERMISSIONS, type Permission } from "@/lib/roles";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -33,18 +34,20 @@ export function canChangeExpense(session: Session, recordedBy: string) {
   return can(session, "expenses.record") && (recordedBy === session.userId || can(session, "expenses.manageAll"));
 }
 
-/** The expenses pages, as links under the sidebar's "Expenses". */
-const PAGES: { to: LinkProps["to"]; label: "dashboard" | "running" | "invoices" }[] = [
-  { to: "/expenses", label: "dashboard" },
-  { to: "/expenses/running", label: "running" },
-  { to: "/expenses/invoices", label: "invoices" },
+/** The expenses pages, as links under the sidebar's "Expenses", each shown to roles with one of its permissions. */
+const PAGES: { to: LinkProps["to"]; label: "dashboard" | "running" | "invoices" | "colleagues"; permissions: Permission[] }[] = [
+  { to: "/expenses", label: "dashboard", permissions: ["expenses.view"] },
+  { to: "/expenses/running", label: "running", permissions: ["expenses.view"] },
+  { to: "/expenses/invoices", label: "invoices", permissions: ["expenses.view"] },
+  { to: "/expenses/colleagues", label: "colleagues", permissions: COLLEAGUE_PAYMENTS_PERMISSIONS },
 ];
 
 function ExpensesNav() {
   const { t } = useTranslation();
+  const session = useSession();
   return (
     <nav aria-label={t("expenses.nav.label")} className="flex flex-wrap gap-1 rounded-lg border bg-muted/30 p-1">
-      {PAGES.map((page) => (
+      {PAGES.filter((page) => canAny(session, page.permissions)).map((page) => (
         <Button
           key={page.label}
           asChild

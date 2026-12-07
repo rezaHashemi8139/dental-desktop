@@ -43,6 +43,11 @@ pub const FINANCE_MANAGE_ALL: &str = "finance.manageAll";
 pub const EXPENSES_VIEW: &str = "expenses.view";
 pub const EXPENSES_RECORD: &str = "expenses.record";
 pub const EXPENSES_MANAGE_ALL: &str = "expenses.manageAll";
+/// Seeing only what the user was paid (colleague_payments.rs).
+pub const COLLEAGUE_PAYMENTS_OWN: &str = "colleaguePayments.own";
+pub const COLLEAGUE_PAYMENTS_VIEW_ALL: &str = "colleaguePayments.viewAll";
+/// Recording, editing and deleting payments to any colleague.
+pub const COLLEAGUE_PAYMENTS_RECORD: &str = "colleaguePayments.record";
 pub const SUPPLIERS_VIEW: &str = "suppliers.view";
 /// Creating, editing, adding found ones and removing suppliers. Their details are shared with other clinics.
 pub const SUPPLIERS_MANAGE: &str = "suppliers.manage";
@@ -96,6 +101,9 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(EXPENSES_VIEW, &[]),
     permission(EXPENSES_RECORD, &[EXPENSES_VIEW]),
     permission(EXPENSES_MANAGE_ALL, &[EXPENSES_RECORD]),
+    permission(COLLEAGUE_PAYMENTS_OWN, &[]),
+    permission(COLLEAGUE_PAYMENTS_VIEW_ALL, &[]),
+    permission(COLLEAGUE_PAYMENTS_RECORD, &[COLLEAGUE_PAYMENTS_VIEW_ALL]),
     permission(SUPPLIERS_VIEW, &[]),
     permission(SUPPLIERS_MANAGE, &[SUPPLIERS_VIEW]),
     permission(REPORTS_VIEW, &[]),
@@ -198,6 +206,8 @@ pub const TEMPLATES: &[Template] = &[
             EXPENSES_VIEW,
             EXPENSES_RECORD,
             EXPENSES_MANAGE_ALL,
+            COLLEAGUE_PAYMENTS_VIEW_ALL,
+            COLLEAGUE_PAYMENTS_RECORD,
             SUPPLIERS_VIEW,
             SUPPLIERS_MANAGE,
             REPORTS_VIEW,
@@ -557,6 +567,18 @@ mod tests {
         let accountant = TEMPLATES.iter().find(|t| t.key == "accountant").unwrap();
         assert!(accountant.permissions.contains(&SUPPLIERS_MANAGE) && accountant.permissions.contains(&EXPENSES_MANAGE_ALL));
         assert_eq!(with_requirements(&[SUPPLIERS_MANAGE]), strings(&[SUPPLIERS_VIEW, SUPPLIERS_MANAGE]));
+    }
+
+    /// Payments to colleagues are new: no stored role has them, and expenses do not open them.
+    #[test]
+    fn colleague_payments_need_their_permissions() {
+        let staff = session(2, ROLE_STAFF, test_permissions(ROLE_STAFF));
+        for permission in [COLLEAGUE_PAYMENTS_OWN, COLLEAGUE_PAYMENTS_VIEW_ALL, COLLEAGUE_PAYMENTS_RECORD] {
+            assert_eq!(require(&staff, permission).unwrap_err().key, "roles.errors.denied", "{permission}");
+            require(&manager(1), permission).unwrap();
+        }
+        assert_eq!(with_requirements(&[EXPENSES_MANAGE_ALL]), strings(&[EXPENSES_VIEW, EXPENSES_RECORD, EXPENSES_MANAGE_ALL]));
+        assert_eq!(with_requirements(&[COLLEAGUE_PAYMENTS_RECORD]), strings(&[COLLEAGUE_PAYMENTS_VIEW_ALL, COLLEAGUE_PAYMENTS_RECORD]));
     }
 
     /// The financial summary is new: only the manager's role (and the accountant template) has it.

@@ -10,6 +10,7 @@ import { MAX_EMPLOYMENT_REASON } from "@/lib/employment";
 import { ITEM_QUANTITY_MAX } from "@/lib/invoices";
 import { MEDICAL_CODE_PATTERN } from "@/lib/members";
 import { BLOOD_TYPES } from "@/lib/patients";
+import { COLLEAGUE_PAYMENT_KINDS } from "@/lib/colleague-payments";
 import { SUPPLIER_KINDS } from "@/lib/suppliers";
 import {
   PAYMENT_KINDS,
@@ -461,6 +462,16 @@ export type ExpenseValues = z.infer<typeof expenseSchema>;
 
 export const expenseCategorySchema = z.object({ name: expenseName });
 export type ExpenseCategoryValues = z.infer<typeof expenseCategorySchema>;
+
+// --- Payments to colleagues (src/components/colleague-payment-dialog.tsx) ----
+
+export const colleaguePaymentSchema = z.object({
+  ...moneyMovementFields,
+  userId: z.string().min(1, message("colleaguePayments.errors.colleagueRequired")),
+  kind: z.enum(COLLEAGUE_PAYMENT_KINDS),
+});
+export type ColleaguePaymentFormValues = z.input<typeof colleaguePaymentSchema>;
+export type ColleaguePaymentValues = z.infer<typeof colleaguePaymentSchema>;
 
 // --- Suppliers (src/components/supplier-dialog.tsx) -------------------------
 

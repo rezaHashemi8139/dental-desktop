@@ -45,7 +45,7 @@ fn required_text(text: &str, max: usize) -> Result<&str, Message> {
 }
 
 /// `text` trimmed, refused when longer than `max` characters.
-fn optional_text(text: &str, max: usize) -> Result<&str, Message> {
+pub(crate) fn optional_text(text: &str, max: usize) -> Result<&str, Message> {
     let text = text.trim();
     if text.chars().count() > max {
         return Err(err("patients.errors.tooLong").with("max", max));

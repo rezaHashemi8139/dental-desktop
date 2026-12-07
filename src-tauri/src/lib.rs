@@ -7,6 +7,7 @@ mod clinic_settings;
 mod calendar_events;
 mod caps_lock;
 mod clock;
+mod colleague_payments;
 mod connectivity;
 mod device;
 mod employment;
@@ -513,9 +514,39 @@ fn delete_expense(state: State<'_, AuthState>, id: String) -> Result<(), Message
 }
 
 /// What was paid in [from, to) (unix milliseconds), and what is owed to suppliers now.
+/// Payments to colleagues count only for a role that may see them all.
 #[tauri::command]
 fn expense_summary(state: State<'_, AuthState>, from: i64, to: i64) -> Result<expense_summary::Summary, Message> {
-    with_permission(&state, roles::EXPENSES_VIEW, |session| expense_summary::summary(&session.db, from, to))
+    with_permission(&state, roles::EXPENSES_VIEW, |session| {
+        let with_colleagues = roles::can(&session.info, roles::COLLEAGUE_PAYMENTS_VIEW_ALL);
+        expense_summary::summary(&session.db, from, to, with_colleagues)
+    })
+}
+
+/// Payments to colleagues in a period: everyone's, or only the user's own, as their role allows.
+#[tauri::command]
+fn list_colleague_payments(
+    state: State<'_, AuthState>,
+    filter: colleague_payments::ColleaguePaymentFilter,
+) -> Result<colleague_payments::ColleaguePaymentList, Message> {
+    with_session(&state, |session| colleague_payments::list(&session.db, &session.info, &filter))
+}
+
+/// Records (no `id`) or changes a payment to a colleague.
+#[tauri::command]
+fn save_colleague_payment(
+    state: State<'_, AuthState>,
+    id: Option<String>,
+    payment: colleague_payments::ColleaguePaymentInput,
+) -> Result<colleague_payments::ColleaguePayment, Message> {
+    with_permission(&state, roles::COLLEAGUE_PAYMENTS_RECORD, |session| {
+        colleague_payments::save(&session.db, &session.info, id.as_deref(), &payment, clock::now_millis())
+    })
+}
+
+#[tauri::command]
+fn delete_colleague_payment(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_permission(&state, roles::COLLEAGUE_PAYMENTS_RECORD, |session| colleague_payments::delete(&session.db, &id))
 }
 
 #[tauri::command]
@@ -2244,6 +2275,9 @@ pub fn run() {
             save_expense,
             delete_expense,
             expense_summary,
+            list_colleague_payments,
+            save_colleague_payment,
+            delete_colleague_payment,
             list_invoices,
             invoice_details,
             save_invoice,

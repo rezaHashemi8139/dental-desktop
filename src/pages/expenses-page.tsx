@@ -24,11 +24,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 const SECTION_PAGES: Record<SectionTotal["section"], LinkProps["to"]> = {
   running: "/expenses/running",
   invoices: "/expenses/invoices",
+  colleagues: "/expenses/colleagues",
 };
 
 /**
  * /expenses: what the clinic paid in a month, in total and by section, its latest
- * payments, and what it owes its suppliers now. Read from this computer only.
+ * payments, and what it owes its suppliers now. Payments to colleagues count only
+ * for roles that see them all. Read from this computer only.
  */
 export function ExpensesPage() {
   const { t } = useTranslation();

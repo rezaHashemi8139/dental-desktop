@@ -11,8 +11,11 @@ import type { SupplierBalance } from "@/lib/invoices";
  * Each call throws a RustMessage (src/i18n/message.ts) on failure.
  */
 
-/** What the dashboard totals: running costs, and payments of suppliers' invoices (expense_summary.rs). */
-export type ExpenseSection = "running" | "invoices";
+/**
+ * What the dashboard totals: running costs, payments of suppliers' invoices, and payments
+ * to colleagues for roles that see them all (expense_summary.rs).
+ */
+export type ExpenseSection = "running" | "invoices" | "colleagues";
 
 export interface ExpenseCategory {
   id: string;
@@ -71,11 +74,11 @@ export interface SectionTotal {
   count: number;
 }
 
-/** An expense, or a payment of a supplier's invoice. */
+/** An expense, a payment of a supplier's invoice, or a payment to a colleague. */
 export interface RecentPayment {
   id: string;
   section: ExpenseSection;
-  /** The expense's title, or the supplier's name. */
+  /** The expense's title, the supplier's name, or the colleague's. */
   title: string;
   amount: number;
   method: PaymentMethod;
@@ -87,7 +90,7 @@ export interface RecentPayment {
 export interface ExpenseSummary {
   /** Everything paid in the period. */
   total: number;
-  /** Running costs, then invoices, even with nothing paid. */
+  /** Running costs, invoices, then colleagues when shown, even with nothing paid. */
   sections: SectionTotal[];
   /** What the clinic owes its suppliers now. */
   outstanding: number;
