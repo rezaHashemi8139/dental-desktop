@@ -34,3 +34,34 @@ export function useOnlineColleagues(): { colleagues: Colleague[] | null; error: 
 
   return { colleagues, error };
 }
+
+/**
+ * Whether the logged-in colleague takes part in messaging on the local network
+ * (src-tauri/src/lan_setting.rs), read while `active`; null until read.
+ */
+export function useLanEnabled(active: boolean) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [error, setError] = useState<RustMessage | null>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    let current = true;
+    invoke<boolean>("lan_enabled").then(
+      (value) => current && setEnabled(value),
+      (e) => current && setError(toRustMessage(e)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [active]);
+
+  const change = (next: boolean) => {
+    setError(null);
+    invoke("set_lan_enabled", { enabled: next }).then(
+      () => setEnabled(next),
+      (e) => setError(toRustMessage(e)),
+    );
+  };
+
+  return { enabled, error, change };
+}

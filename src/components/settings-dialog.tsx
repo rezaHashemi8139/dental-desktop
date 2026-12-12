@@ -6,6 +6,8 @@ import { useTranslation } from "react-i18next";
 import { version } from "../../package.json";
 import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
+import { translateMessage } from "@/i18n/message";
+import { useLanEnabled } from "@/lib/lan";
 import { useFont } from "@/theme/font";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
@@ -14,6 +16,7 @@ import { FontSwitcher } from "@/components/font-switcher";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
 
 const CREATOR_NAME = "Reza Hashemi";
 const CREATOR_URL = "https://www.linkedin.com/in/reza-hashemi-487b2566/";
@@ -73,6 +76,8 @@ export function SettingsDialog() {
           </SettingsSection>
         )}
 
+        <LanSection />
+
         <DeviceSection />
 
         <section className="flex flex-col gap-1 border-t pt-3 text-xs text-muted-foreground">
@@ -131,6 +136,32 @@ function DeviceSection() {
         </Button>
       </SettingsRow>
       <DeactivateInstallationDialog open={open} onOpenChange={setOpen} username={session.username} />
+    </SettingsSection>
+  );
+}
+
+/**
+ * Messaging on the local network for the logged-in colleague: shown to roles that may
+ * use messages and change the clinic's settings (checked again in src-tauri/src/lan_setting.rs).
+ */
+function LanSection() {
+  const { t } = useTranslation();
+  const session = useSession();
+  const shown =
+    can(session, "messages.use") && can(session, "settings.clinic") && !session?.locked && !session?.billing;
+  const { enabled, error, change } = useLanEnabled(shown);
+  if (!shown) return null;
+
+  return (
+    <SettingsSection title={t("settings.lan.title")}>
+      <SettingsRow label={t("settings.lan.enabled")} hint={error ? translateMessage(error) : t("settings.lan.hint")}>
+        <Switch
+          aria-label={t("settings.lan.enabled")}
+          checked={enabled ?? false}
+          disabled={enabled === null}
+          onCheckedChange={change}
+        />
+      </SettingsRow>
     </SettingsSection>
   );
 }

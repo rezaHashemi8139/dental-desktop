@@ -15,6 +15,7 @@ mod expenses;
 mod invoices;
 mod lan;
 mod lan_channel;
+mod lan_setting;
 mod languages;
 mod localdb;
 mod lockdown;
@@ -1848,11 +1849,11 @@ fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
 // --- Colleagues on the local network (lan.rs) -------------------------------
 
 /// Matches the LAN service to the session: running as its user, locked or not, while
-/// their role has `messages.use` and the server certified their key; stopped otherwise,
-/// so after logout nobody can reach the user here.
+/// their role has `messages.use`, they have not turned it off (lan_setting.rs) and the
+/// server certified their key; stopped otherwise, so after logout nobody can reach the user here.
 fn refresh_lan(state: &AuthState) {
     let wanted = state.session.lock().unwrap().as_ref().and_then(|session| {
-        if !roles::can(&session.info, roles::MESSAGES_USE) {
+        if !roles::can(&session.info, roles::MESSAGES_USE) || !lan_setting::enabled(&session.db, &session.info).unwrap_or(false) {
             return None;
         }
         Some(lan::Wanted { identity: session.peer()?.clone(), locked: session.info.locked, now: session.now_unix() })
@@ -1875,7 +1876,26 @@ fn watch_lan(app: AppHandle) {
 /// The colleagues online on the local network now; later changes come as `lan::EVENT`.
 #[tauri::command]
 fn lan_colleagues(state: State<'_, AuthState>) -> Result<Vec<lan::Colleague>, Message> {
-    with_permission(&state, roles::MESSAGES_USE, |_| Ok(state.lan.colleagues()))
+    with_permission(&state, roles::MESSAGES_USE, |session| {
+        if !lan_setting::enabled(&session.db, &session.info)? {
+            return Err(Message::new("messages.errors.turnedOff"));
+        }
+        Ok(state.lan.colleagues())
+    })
+}
+
+/// Whether the logged-in user takes part in messaging on the local network (lan_setting.rs).
+#[tauri::command]
+fn lan_enabled(state: State<'_, AuthState>) -> Result<bool, Message> {
+    with_permission(&state, roles::SETTINGS_CLINIC, |session| lan_setting::enabled(&session.db, &session.info))
+}
+
+/// Turns messaging on the local network on or off for the logged-in user; the service follows at once.
+#[tauri::command]
+fn set_lan_enabled(state: State<'_, AuthState>, enabled: bool) -> Result<(), Message> {
+    with_session(&state, |session| lan_setting::set_enabled(&session.db, &session.info, enabled))?;
+    refresh_lan(&state);
+    Ok(())
 }
 
 /// Ends the open session when the grant it was opened with expires, online or
@@ -2346,6 +2366,8 @@ pub fn run() {
             delete_role,
             assign_role,
             lan_colleagues,
+            lan_enabled,
+            set_lan_enabled,
             languages::get_language_catalog,
             languages::list_installed_languages,
             languages::install_language,
