@@ -203,6 +203,12 @@ function InvoiceTotals({ invoice }: { invoice: Invoice }) {
     <MoneyTotals
       words
       totals={[
+        ...(invoice.discount > 0
+          ? [
+              { label: t("invoices.totals.subtotal"), value: invoice.subtotal },
+              { label: t("invoices.totals.discount"), value: invoice.discount },
+            ]
+          : []),
         { label: t("invoices.totals.total"), value: invoice.total },
         { label: t("invoices.totals.paid"), value: invoice.paid, className: PAID_CLASS },
         remaining < 0

@@ -21,6 +21,7 @@ import {
 } from "@/lib/invoices";
 import { listSuppliers, type Supplier } from "@/lib/suppliers";
 import { DateField } from "@/components/date-field";
+import { DiscountedAmount } from "@/components/discounted-amount";
 import { MoneyInput } from "@/components/money-input";
 import { SelectField } from "@/components/select-field";
 import { TextareaField } from "@/components/textarea-field";
@@ -28,6 +29,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 /** Longest notes (MAX_NOTES_CHARS in src-tauri/src/invoices.rs). */
@@ -49,7 +51,7 @@ interface InvoiceFormProps {
 /**
  * Records a supplier's invoice (medical supplies, or work done outside the
  * clinic such as by a lab), or edits one: its items, each with a quantity and unit
- * price. Totals are shown while typing; Rust computes the saved ones.
+ * price, and an optional discount. Totals are shown while typing; Rust computes the saved ones.
  */
 export function InvoiceDialog({
   open,
@@ -90,6 +92,7 @@ function InvoiceForm({ invoice, onSaved, onCancel }: InvoiceFormProps & { onCanc
       items: invoice?.items.map(({ name, unit, quantity, unitPrice }) => ({ name, unit, quantity: quantityText(quantity), unitPrice })) ?? [
         emptyItem,
       ],
+      discount: invoice?.invoice.discount || null,
     },
   });
   const items = useFieldArray({ control, name: "items" });
@@ -121,6 +124,7 @@ function InvoiceForm({ invoice, onSaved, onCancel }: InvoiceFormProps & { onCanc
           issuedAt: invoice && localIsoDate(invoice.invoice.issuedAt) === values.issuedOn ? invoice.invoice.issuedAt : issuedAt,
           notes: values.notes,
           items: values.items.map((item) => ({ ...item, unitPrice: item.unitPrice! })),
+          discount: values.discount ?? 0,
         },
         invoice?.invoice.id,
       );
@@ -270,6 +274,31 @@ function InvoiceForm({ invoice, onSaved, onCancel }: InvoiceFormProps & { onCanc
         </div>
       </fieldset>
 
+      <div className="flex flex-col gap-1.5 sm:max-w-60">
+        <Label htmlFor="invoice-discount" className="mb-1">
+          {t("invoices.totals.discount")}
+        </Label>
+        <Controller
+          control={control}
+          name="discount"
+          render={({ field, fieldState }) => (
+            <MoneyInput
+              id="invoice-discount"
+              ref={field.ref}
+              aria-invalid={!!fieldState.error}
+              aria-describedby={fieldState.error ? "invoice-discount-error" : undefined}
+              value={field.value}
+              onChange={field.onChange}
+            />
+          )}
+        />
+        {errors.discount && (
+          <p id="invoice-discount-error" className="text-xs text-destructive">
+            {fieldError(errors.discount)}
+          </p>
+        )}
+      </div>
+
       <TextareaField
         id="invoice-notes"
         label={t("payments.fields.notes")}
@@ -359,12 +388,13 @@ function ItemTotal({ control, index }: { control: FormControl; index: number }) 
 function InvoiceTotal({ control }: { control: FormControl }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
-  const formatMoney = useFormatMoney();
   const items = useWatch({ control, name: "items" });
-  const total = items.reduce((sum, item) => sum + typedTotal(item, language.code), 0);
+  const discount = useWatch({ control, name: "discount" }) ?? 0;
+  const subtotal = items.reduce((sum, item) => sum + typedTotal(item, language.code), 0);
   return (
-    <span className="text-sm">
-      {t("invoices.totals.total")}: <span className="font-semibold tabular-nums">{formatMoney(total)}</span>
+    <span className="flex items-start gap-1 text-sm">
+      {t("invoices.totals.total")}:
+      <DiscountedAmount before={subtotal} discount={discount} total={subtotal - discount} className="font-semibold" />
     </span>
   );
 }

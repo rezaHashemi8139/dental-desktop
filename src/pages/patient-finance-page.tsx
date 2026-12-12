@@ -20,6 +20,7 @@ import { getPatient, listLocalUsers, listTreatments, type Treatment } from "@/li
 import { deletePayment, listPayments, type Payment, type PaymentKind, type PaymentList } from "@/lib/payments";
 import { listTreatmentFees, type TreatmentFee, type TreatmentFeeList } from "@/lib/treatment-fees";
 import { cn } from "@/lib/utils";
+import { DiscountedAmount } from "@/components/discounted-amount";
 import {
   canChangeFinancial,
   defaultPerformer,
@@ -219,7 +220,7 @@ function DebtsCard({
                     {t("payments.recordedBy", { name: userName(fee.recordedBy) ?? t("treatments.unknown") })}
                   </div>
                 </div>
-                <span className="font-semibold tabular-nums">{formatMoney(fee.amount)}</span>
+                <DiscountedAmount before={fee.amount} discount={fee.discount} total={fee.total} className="font-semibold" />
                 {onEdit && (
                   <Button
                     variant="ghost"

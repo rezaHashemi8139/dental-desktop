@@ -245,7 +245,7 @@ fn list_treatment_types(state: State<'_, AuthState>) -> Result<Vec<treatment_typ
 }
 
 /// Adds (no `id`, recorded by the user logged in on this computer) or updates a
-/// treatment and syncs it. Its `fee` (None: no fee) stays on this computer
+/// treatment and syncs it. Its `fee` (None: no fee), with its discount, stays on this computer
 /// (treatment_fees.rs); it is checked first, so a fee that cannot be set leaves
 /// the treatment unsaved. Without the permission to record fees, `fee` is ignored
 /// and the treatment keeps the one it has.
@@ -255,7 +255,7 @@ fn save_treatment(
     state: State<'_, AuthState>,
     id: Option<String>,
     treatment: patients::TreatmentInput,
-    fee: Option<f64>,
+    fee: Option<treatment_fees::FeeInput>,
 ) -> Result<patients::TreatmentRecord, Message> {
     let computer_name = device::computer_name();
     let permission = save_permission(id.as_deref(), roles::TREATMENTS_CREATE, roles::TREATMENTS_EDIT);

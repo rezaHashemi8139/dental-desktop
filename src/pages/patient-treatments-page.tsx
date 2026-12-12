@@ -4,7 +4,6 @@ import { Building2Icon, LoaderCircleIcon, PencilIcon, PlusIcon, StethoscopeIcon,
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
-import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import {
   deleteTreatment,
@@ -17,6 +16,7 @@ import {
 } from "@/lib/patients";
 import { listTreatmentFees, type TreatmentFee } from "@/lib/treatment-fees";
 import { typeRefusal } from "@/lib/treatment-types";
+import { DiscountedAmount } from "@/components/discounted-amount";
 import {
   canChangeFinancial,
   defaultPerformer,
@@ -236,7 +236,6 @@ function ThisClinicRow({
 }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
-  const formatMoney = useFormatMoney();
   const clinicLabel = useClinicLabel();
   const doctor = performer ?? (server?.performedByName || null);
   const refusal = treatment.syncState === "rejected" ? typeRefusal(treatment.rejectedReason) : undefined;
@@ -269,8 +268,8 @@ function ThisClinicRow({
         {treatment.notes && <p className="text-xs whitespace-pre-wrap text-muted-foreground">{treatment.notes}</p>}
       </div>
       {fee && (
-        <span className="font-semibold tabular-nums" title={t("treatments.fields.fee")}>
-          {formatMoney(fee.amount)}
+        <span title={t("treatments.fields.fee")}>
+          <DiscountedAmount before={fee.amount} discount={fee.discount} total={fee.total} className="font-semibold" />
         </span>
       )}
       {onEdit && (

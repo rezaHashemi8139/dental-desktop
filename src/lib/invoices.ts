@@ -41,6 +41,8 @@ export interface InvoiceInput {
   issuedAt: number;
   notes: string;
   items: ItemInput[];
+  /** Stored amount taken off the items' total; 0 for none, never more than it. */
+  discount: number;
 }
 
 export interface Invoice {
@@ -51,6 +53,10 @@ export interface Invoice {
   issuedAt: number;
   notes: string;
   canceledAt: number | null;
+  /** The sum of its items' totals. */
+  subtotal: number;
+  discount: number;
+  /** What is owed for it: subtotal − discount. */
   total: number;
   paid: number;
   /** total − paid (−paid once canceled); below 0 when overpaid. */
@@ -120,6 +126,7 @@ export interface SupplierBalance {
   supplierId: string;
   supplierName: string;
   invoiceCount: number;
+  /** The totals of its invoices, discounts taken off. */
   invoiced: number;
   paid: number;
   /** Below 0 when the supplier was paid more. */

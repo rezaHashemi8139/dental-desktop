@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { treatmentSchema, type TreatmentValues } from "@/auth/schemas";
 import { can, useSession } from "@/auth/store";
 import { localIsoDate } from "@/i18n/calendar";
+import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
 import { saveTreatment, type LocalUser, type Treatment } from "@/lib/patients";
@@ -23,7 +24,7 @@ import { Label } from "@/components/ui/label";
 
 /**
  * Adds a treatment to a patient, or edits one (`treatment`), with its treating
- * doctor and an optional fee that goes into the patient's debts. Saved on this computer first and
+ * doctor and an optional fee, less an optional discount, that goes into the patient's debts. Saved on this computer first and
  * synced by Rust; the fee never leaves this computer. Opened from the patient page.
  */
 export function TreatmentDialog({
@@ -97,6 +98,7 @@ function TreatmentForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const formatMoney = useFormatMoney();
   const session = useSession();
   const types = useTreatmentTypes();
   const [error, setError] = useState<RustMessage | null>(null);
@@ -104,6 +106,7 @@ function TreatmentForm({
     register,
     handleSubmit,
     control,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<TreatmentValues>({
     resolver: zodResolver(treatmentSchema),
@@ -115,8 +118,10 @@ function TreatmentForm({
       notes: treatment?.notes ?? "",
       performedBy: treatment ? (treatment.performedBy ?? "") : defaultPerformer,
       fee: fee?.amount ?? null,
+      discount: fee?.discount || null,
     },
   });
+  const [typedFee, typedDiscount] = watch(["fee", "discount"]);
 
   // `values` are already checked and trimmed by the schema.
   async function submit(values: TreatmentValues) {
@@ -132,7 +137,7 @@ function TreatmentForm({
           procedure: values.procedure,
           notes: values.notes,
         },
-        values.fee,
+        values.fee === null ? null : { amount: values.fee, discount: values.discount ?? 0 },
         treatment?.id,
       );
       onSaved();
@@ -234,32 +239,61 @@ function TreatmentForm({
       {doctors.length === 0 && <p className="-mt-2 text-xs text-muted-foreground">{t("treatments.hints.noDoctors")}</p>}
       {/* Without the permission to record fees, Rust keeps the fee as it is. */}
       {can(session, "finance.record") && (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="treatment-fee" className="mb-1">
-            {t("treatments.fields.fee")}
-          </Label>
-          <Controller
-            control={control}
-            name="fee"
-            render={({ field, fieldState }) => (
-              <MoneyInput
-                id="treatment-fee"
-                ref={field.ref}
-                disabled={!canChangeFee}
-                aria-invalid={!!fieldState.error}
-                aria-describedby="treatment-fee-note"
-                value={field.value}
-                onChange={field.onChange}
-              />
-            )}
-          />
-          <p id="treatment-fee-note" className={errors.fee ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-            {errors.fee
-              ? fieldError(errors.fee)
-              : canChangeFee
-                ? t("treatments.hints.fee")
-                : t("payments.errors.notAllowed")}
-          </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="treatment-fee" className="mb-1">
+              {t("treatments.fields.fee")}
+            </Label>
+            <Controller
+              control={control}
+              name="fee"
+              render={({ field, fieldState }) => (
+                <MoneyInput
+                  id="treatment-fee"
+                  ref={field.ref}
+                  disabled={!canChangeFee}
+                  aria-invalid={!!fieldState.error}
+                  aria-describedby="treatment-fee-note"
+                  value={field.value}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+            <p id="treatment-fee-note" className={errors.fee ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+              {errors.fee
+                ? fieldError(errors.fee)
+                : canChangeFee
+                  ? t("treatments.hints.fee")
+                  : t("payments.errors.notAllowed")}
+            </p>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="treatment-discount" className="mb-1">
+              {t("treatments.fields.discount")}
+            </Label>
+            <Controller
+              control={control}
+              name="discount"
+              render={({ field, fieldState }) => (
+                <MoneyInput
+                  id="treatment-discount"
+                  ref={field.ref}
+                  disabled={!canChangeFee}
+                  aria-invalid={!!fieldState.error}
+                  aria-describedby="treatment-discount-note"
+                  value={field.value}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+            <p id="treatment-discount-note" className={errors.discount ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+              {errors.discount
+                ? fieldError(errors.discount)
+                : typedFee && typedDiscount && typedDiscount <= typedFee
+                  ? t("treatments.hints.payable", { amount: formatMoney(typedFee - typedDiscount) })
+                  : t("treatments.hints.discount")}
+            </p>
+          </div>
         </div>
       )}
       <TextareaField

@@ -177,6 +177,7 @@ mod tests {
             issued_at: 10,
             notes: String::new(),
             items: vec![ItemInput { name: "Crown".into(), unit: String::new(), quantity: 2.0, unit_price: 1_000.0 }],
+            discount: 0.0,
         };
         let invoice = invoices::save(&db, &session, None, &invoice, 1).unwrap();
         let payment = PaymentInput { invoice_id: invoice.id.clone(), amount: 700.0, method: "pos".into(), paid_at: 20, reference: String::new(), notes: String::new() };

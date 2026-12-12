@@ -33,7 +33,7 @@ pub struct Totals {
     pub refunded: f64,
     /// What the clinic paid: running costs and payments of suppliers' invoices.
     pub expenses: f64,
-    /// Fees of the treatments performed, paid or not.
+    /// Fees of the treatments performed, less their discounts, paid or not.
     pub billed: f64,
     pub treatments: i64,
     pub appointments: i64,
@@ -102,7 +102,7 @@ const FIGURES: &[(&str, AddRow)] = &[
         },
     ),
     (
-        "SELECT t.performed_at, f.amount FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
+        "SELECT t.performed_at, f.amount - f.discount FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
          WHERE t.deleted_at IS NULL AND t.performed_at >= ?1 AND t.performed_at < ?2",
         |totals, row| {
             totals.billed += row.get::<_, f64>(1)?;
@@ -194,7 +194,7 @@ pub fn report(db: &Connection, edges: &[i64], previous_from: i64) -> Result<Repo
 
     let procedures = db
         .prepare(
-            "SELECT coalesce(tt.name, trim(t.procedure)), count(*), coalesce(sum(f.amount), 0)
+            "SELECT coalesce(tt.name, trim(t.procedure)), count(*), coalesce(sum(f.amount - f.discount), 0)
              FROM treatments t LEFT JOIN treatment_fees f ON f.treatment_id = t.id
                 LEFT JOIN treatment_types tt ON tt.id = t.treatment_type_id
              WHERE t.deleted_at IS NULL AND t.performed_at >= ?1 AND t.performed_at < ?2
@@ -229,7 +229,7 @@ pub fn report(db: &Connection, edges: &[i64], previous_from: i64) -> Result<Repo
         .query_row(
             "SELECT coalesce(sum(max(owed, 0)), 0) FROM (
                 SELECT sum(amount) AS owed FROM (
-                    SELECT t.patient_id, f.amount FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
+                    SELECT t.patient_id, f.amount - f.discount AS amount FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
                     WHERE t.deleted_at IS NULL
                     UNION ALL
                     SELECT patient_id, CASE kind WHEN ?1 THEN amount ELSE -amount END FROM patient_payments
@@ -290,6 +290,8 @@ mod tests {
         treatment(&db, 3, 2, DAY + 10, "Scaling", Some(300.0), false);
         treatment(&db, 4, 2, DAY + 20, "Filling", None, false);
         treatment(&db, 5, 2, DAY + 30, "Extraction", Some(9_000.0), true);
+        // Scaling counts as 300: its fee less the discount.
+        db.execute("UPDATE treatment_fees SET amount = 400.0, discount = 100.0 WHERE treatment_id = ?1", [[3u8; 16]]).unwrap();
         payment(&db, 1, 1, KIND_PAYMENT, 1_200.0, "cash", 20);
         payment(&db, 2, 2, KIND_PAYMENT, 100.0, "pos", DAY + 40);
         payment(&db, 3, 1, KIND_REFUND, 50.0, "cash", DAY + 50);

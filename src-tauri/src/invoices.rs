@@ -1,8 +1,8 @@
 //! Suppliers' invoices (suppliers.rs): medical supplies bought, and work done
 //! outside the clinic, such as by labs. An invoice has items (name, unit, quantity, unit
-//! price) and is paid by any number of payments, never more than its total. Nothing derived is stored: an
-//! item's total is its quantity times its unit price, an invoice's total the sum of
-//! its items, what was paid the sum of its payments, and what remains the
+//! price), an optional discount, and is paid by any number of payments, never more than its total. Nothing
+//! derived is stored: an item's total is its quantity times its unit price, an invoice's total the sum of
+//! its items less its discount, what was paid the sum of its payments, and what remains the
 //! difference, so changing or deleting anything can never leave a total behind.
 //!
 //! Every change to an invoice or its payments is kept in `invoice_log`, with the
@@ -116,6 +116,9 @@ pub struct InvoiceInput {
     #[serde(default)]
     pub notes: String,
     pub items: Vec<ItemInput>,
+    /// Stored amount taken off the items' total; 0 for none, never more than it.
+    #[serde(default)]
+    pub discount: f64,
 }
 
 /// An item as stored, with its total.
@@ -143,6 +146,9 @@ pub struct InvoiceSummary {
     pub notes: String,
     pub canceled_at: Option<i64>,
     /// The sum of its items' totals.
+    pub subtotal: f64,
+    pub discount: f64,
+    /// What is owed for it: subtotal − discount.
     pub total: f64,
     /// The sum of its payments.
     pub paid: f64,
@@ -184,21 +190,23 @@ fn balance(total: f64, paid: f64, canceled: bool) -> (f64, &'static str) {
     (remaining, status)
 }
 
-/// SQL for an invoice's total and paid amount, of the invoice `i`.
-const TOTAL_SQL: &str = "coalesce((SELECT sum(round(quantity * unit_price, 2)) FROM invoice_items WHERE invoice_id = i.id), 0)";
+/// SQL for the sum of an invoice's items (its total before i.discount) and its paid amount, of the invoice `i`.
+const SUBTOTAL_SQL: &str = "coalesce((SELECT sum(round(quantity * unit_price, 2)) FROM invoice_items WHERE invoice_id = i.id), 0)";
 const PAID_SQL: &str = "coalesce((SELECT sum(amount) FROM invoice_payments WHERE invoice_id = i.id), 0)";
 
 fn summary_columns() -> String {
     format!(
         "i.id, i.number, i.supplier_id, coalesce(s.name, ''), i.issued_at, i.notes, i.canceled_at,
-         {TOTAL_SQL}, {PAID_SQL}, i.recorded_by, i.created_at, i.updated_at"
+         {SUBTOTAL_SQL}, {PAID_SQL}, i.recorded_by, i.created_at, i.updated_at, i.discount"
     )
 }
 const FROM: &str = "invoices i LEFT JOIN suppliers s ON s.id = i.supplier_id";
 
 fn summary_from_row(row: &Row) -> rusqlite::Result<InvoiceSummary> {
     let canceled_at: Option<i64> = row.get(6)?;
-    let total = round_money(row.get(7)?);
+    let subtotal = round_money(row.get(7)?);
+    let discount: f64 = row.get(12)?;
+    let total = round_money(subtotal - discount);
     let paid = round_money(row.get(8)?);
     let (remaining, status) = balance(total, paid, canceled_at.is_some());
     Ok(InvoiceSummary {
@@ -209,6 +217,8 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<InvoiceSummary> {
         issued_at: row.get(4)?,
         notes: row.get(5)?,
         canceled_at,
+        subtotal,
+        discount,
         total,
         paid,
         remaining,
@@ -286,8 +296,8 @@ fn log_payment(db: &Connection, session: &SessionInfo, invoice: &[u8], payment: 
     log(db, session, Change { invoice, entity: ENTITY_PAYMENT, entity_id: &id, action }, &json!(payment), now)
 }
 
-/// Checks typed items: trimmed, at least one, and a total that fits.
-fn check_items(items: &[ItemInput]) -> Result<Vec<ItemInput>, Message> {
+/// Checks typed items: trimmed, at least one, and a total that fits. Returns them with their total.
+fn check_items(items: &[ItemInput]) -> Result<(Vec<ItemInput>, f64), Message> {
     if items.is_empty() {
         return Err(err("invoices.errors.noItems"));
     }
@@ -314,7 +324,7 @@ fn check_items(items: &[ItemInput]) -> Result<Vec<ItemInput>, Message> {
     if total > MAX_AMOUNT {
         return Err(err("invoices.errors.invalidUnitPrice"));
     }
-    Ok(checked)
+    Ok((checked, total))
 }
 
 /// Records an invoice (no `id`), with the next number, or changes one that is not
@@ -328,7 +338,10 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
         return Err(err("invoices.errors.invalidDate"));
     }
     let notes = optional_text(&input.notes, MAX_NOTES_CHARS)?;
-    let items = check_items(&input.items)?;
+    let (items, subtotal) = check_items(&input.items)?;
+    if !(input.discount.is_finite() && input.discount >= 0.0 && input.discount <= subtotal + MONEY_EPSILON) {
+        return Err(err("invoices.errors.invalidDiscount"));
+    }
 
     let tx = db.unchecked_transaction().map_err(internal)?;
     let (target, action) = match id {
@@ -338,9 +351,9 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
                 tx.query_row("SELECT coalesce(max(number), 0) + 1 FROM invoices", [], |row| row.get(0)).map_err(internal)?;
             let recorded_by = parse_id(&session.user_id, "errors.unknown")?;
             tx.execute(
-                "INSERT INTO invoices (id, number, supplier_id, issued_at, notes, recorded_by, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![target, number, supplier, input.issued_at, notes, recorded_by, now],
+                "INSERT INTO invoices (id, number, supplier_id, issued_at, notes, discount, recorded_by, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![target, number, supplier, input.issued_at, notes, input.discount, recorded_by, now],
             )
             .map_err(internal)?;
             (target, ACTION_CREATE)
@@ -353,8 +366,8 @@ pub fn save(db: &Connection, session: &SessionInfo, id: Option<&str>, input: &In
                 return Err(err("invoices.errors.canceled"));
             }
             tx.execute(
-                "UPDATE invoices SET supplier_id = ?2, issued_at = ?3, notes = ?4, updated_at = ?5 WHERE id = ?1",
-                params![target, supplier, input.issued_at, notes, now],
+                "UPDATE invoices SET supplier_id = ?2, issued_at = ?3, notes = ?4, discount = ?5, updated_at = ?6 WHERE id = ?1",
+                params![target, supplier, input.issued_at, notes, input.discount, now],
             )
             .map_err(internal)?;
             tx.execute("DELETE FROM invoice_items WHERE invoice_id = ?1", [target]).map_err(internal)?;
@@ -448,7 +461,7 @@ pub fn list(db: &Connection, filter: &InvoiceFilter) -> Result<InvoicePage, Mess
     let query = filter.query.trim();
     let where_clause = format!(
         "WHERE (?1 IS NULL OR i.supplier_id = ?1)
-           AND (NOT ?2 OR (i.canceled_at IS NULL AND round({TOTAL_SQL} - {PAID_SQL}, 2) > 0))
+           AND (NOT ?2 OR (i.canceled_at IS NULL AND round({SUBTOTAL_SQL} - i.discount - {PAID_SQL}, 2) > 0))
            AND (?3 = '%%' OR s.name LIKE ?3 ESCAPE '\\' OR i.notes LIKE ?3 ESCAPE '\\' OR CAST(i.number AS TEXT) = ?4)"
     );
     let pattern = contains_pattern(query);
@@ -675,7 +688,7 @@ pub struct SupplierBalance {
     pub supplier_id: String,
     pub supplier_name: String,
     pub invoice_count: i64,
-    /// The totals of its invoices.
+    /// The totals of its invoices, discounts taken off.
     pub invoiced: f64,
     /// Everything paid on them, canceled ones included.
     pub paid: f64,
@@ -688,7 +701,7 @@ pub fn supplier_balances(db: &Connection) -> Result<Vec<SupplierBalance>, Messag
     let mut statement = db
         .prepare(&format!(
             "SELECT i.supplier_id, coalesce(s.name, ''), count(*),
-                sum(CASE WHEN i.canceled_at IS NULL THEN {TOTAL_SQL} ELSE 0 END), sum({PAID_SQL})
+                sum(CASE WHEN i.canceled_at IS NULL THEN {SUBTOTAL_SQL} - i.discount ELSE 0 END), sum({PAID_SQL})
              FROM {FROM} GROUP BY i.supplier_id"
         ))
         .map_err(internal)?;
@@ -769,7 +782,7 @@ mod tests {
     }
 
     fn invoice(supplier_id: &str, items: Vec<ItemInput>) -> InvoiceInput {
-        InvoiceInput { supplier_id: supplier_id.into(), issued_at: 100, notes: String::new(), items }
+        InvoiceInput { supplier_id: supplier_id.into(), issued_at: 100, notes: String::new(), items, discount: 0.0 }
     }
 
     fn payment(invoice_id: &str, amount: f64) -> PaymentInput {
@@ -824,6 +837,30 @@ mod tests {
         let open = list(&db, &InvoiceFilter { open_only: true, ..Default::default() }).unwrap();
         assert_eq!(open.invoices.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [second.id.as_str()]);
         assert_eq!(list(&db, &InvoiceFilter { query: "2".into(), ..Default::default() }).unwrap().total, 1, "by number");
+    }
+
+    #[test]
+    fn a_discount_lowers_the_total() {
+        let db = database("discount");
+        let user = manager();
+        let lab = supplier(&db, "Lab");
+        let discounted = |discount: f64| InvoiceInput { discount, ..invoice(&lab, vec![item("Crown", 2.0, 1_000.0)]) };
+        let saved = save(&db, &user, None, &discounted(300.0), 1).unwrap();
+        assert_eq!((saved.subtotal, saved.discount, saved.total, saved.remaining), (2_000.0, 300.0, 1_700.0, 1_700.0));
+
+        // Payments count against the total after the discount.
+        assert_eq!(save_payment(&db, &user, None, &payment(&saved.id, 1_800.0), 2).unwrap_err().key, "invoices.errors.overpaid");
+        save_payment(&db, &user, None, &payment(&saved.id, 1_700.0), 2).unwrap();
+        assert_eq!(details(&db, &saved.id).unwrap().invoice.status, STATUS_PAID);
+        assert!(list(&db, &InvoiceFilter { open_only: true, ..Default::default() }).unwrap().invoices.is_empty());
+        assert_eq!(supplier_balances(&db).unwrap()[0].invoiced, 1_700.0);
+        // A bigger discount would leave the total below what was paid.
+        assert_eq!(save(&db, &user, Some(&saved.id), &discounted(400.0), 3).unwrap_err().key, "invoices.errors.totalBelowPaid");
+
+        for discount in [-1.0, 2_000.01, f64::NAN] {
+            assert_eq!(save(&db, &user, None, &discounted(discount), 4).unwrap_err().key, "invoices.errors.invalidDiscount");
+        }
+        assert_eq!(save(&db, &user, None, &discounted(2_000.0), 4).unwrap().status, STATUS_PAID, "a discount of the whole total");
     }
 
     #[test]

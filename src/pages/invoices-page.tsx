@@ -15,6 +15,7 @@ import {
   InvoiceStatusBadge,
   OWED_CLASS,
 } from "@/components/expense-parts";
+import { DiscountedAmount } from "@/components/discounted-amount";
 import { InvoiceDialog } from "@/components/invoice-dialog";
 import { ListPagination } from "@/components/list-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -197,7 +198,9 @@ function InvoiceTable({ list, onOpen }: { list: InvoicePage; onOpen: (id: string
               </td>
               <td className="max-w-0 truncate px-3 py-2.5">{invoice.supplierName}</td>
               <td className="px-3 py-2.5 whitespace-nowrap">{formatDate(invoice.issuedAt, { dateStyle: "medium" })}</td>
-              <td className="px-3 py-2.5 text-end whitespace-nowrap tabular-nums">{formatMoney(invoice.total)}</td>
+              <td className="px-3 py-2.5 text-end">
+                <DiscountedAmount before={invoice.subtotal} discount={invoice.discount} total={invoice.total} />
+              </td>
               <td
                 className={cn(
                   "px-3 py-2.5 text-end whitespace-nowrap tabular-nums",

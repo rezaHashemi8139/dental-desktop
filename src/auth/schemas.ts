@@ -7,7 +7,7 @@ import { isRecoveryKeyFormat } from "@/lib/backup";
 import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
 import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
 import { MAX_EMPLOYMENT_REASON } from "@/lib/employment";
-import { ITEM_QUANTITY_MAX } from "@/lib/invoices";
+import { ITEM_QUANTITY_MAX, itemTotal } from "@/lib/invoices";
 import { MEDICAL_CODE_PATTERN } from "@/lib/members";
 import { BLOOD_TYPES } from "@/lib/patients";
 import { COLLEAGUE_PAYMENT_KINDS } from "@/lib/colleague-payments";
@@ -190,24 +190,31 @@ export const patientSchema = z.object({
 export type PatientFormValues = z.input<typeof patientSchema>;
 export type PatientValues = z.infer<typeof patientSchema>;
 
-export const treatmentSchema = z.object({
-  performedOn: z
-    .string()
-    .nullable()
-    .refine((v) => !!v, message("treatments.errors.invalidDate")),
-  /** A TreatmentType id. */
-  treatmentTypeId: z.string().min(1, message("treatments.errors.typeRequired")),
-  tooth: z.string().trim(),
-  procedure: z.string().trim(),
-  notes: z.string().trim(),
-  /** The LocalUser id of the treating doctor. */
-  performedBy: z.string().min(1, message("treatments.errors.performerRequired")),
-  /** A stored amount from <MoneyInput>; null for no fee. */
-  fee: z
-    .number()
-    .nullable()
-    .refine((v) => v === null || v > 0, message("treatments.errors.invalidFee")),
-});
+export const treatmentSchema = z
+  .object({
+    performedOn: z
+      .string()
+      .nullable()
+      .refine((v) => !!v, message("treatments.errors.invalidDate")),
+    /** A TreatmentType id. */
+    treatmentTypeId: z.string().min(1, message("treatments.errors.typeRequired")),
+    tooth: z.string().trim(),
+    procedure: z.string().trim(),
+    notes: z.string().trim(),
+    /** The LocalUser id of the treating doctor. */
+    performedBy: z.string().min(1, message("treatments.errors.performerRequired")),
+    /** A stored amount from <MoneyInput>; null for no fee. */
+    fee: z
+      .number()
+      .nullable()
+      .refine((v) => v === null || v > 0, message("treatments.errors.invalidFee")),
+    /** A stored amount from <MoneyInput> taken off the fee; null for none. */
+    discount: z.number().nullable(),
+  })
+  .refine((v) => !v.discount || (v.discount > 0 && v.fee !== null && v.discount <= v.fee), {
+    path: ["discount"],
+    message: message("treatments.errors.invalidDiscount"),
+  });
 export type TreatmentValues = z.infer<typeof treatmentSchema>;
 
 // --- Appointments (src/components/appointment-dialog.tsx) -------------------
@@ -514,15 +521,24 @@ export function invoiceSchema(languageCode: string) {
       .nullable()
       .refine((v) => v !== null && v >= 0, message("invoices.errors.invalidUnitPrice")),
   });
-  return z.object({
-    supplierId: z.string().min(1, message("invoices.errors.supplierRequired")),
-    issuedOn: z
-      .string()
-      .nullable()
-      .refine((v) => !!v, message("invoices.errors.invalidDate")),
-    notes: z.string().trim(),
-    items: z.array(item).min(1, message("invoices.errors.noItems")),
-  });
+  return z
+    .object({
+      supplierId: z.string().min(1, message("invoices.errors.supplierRequired")),
+      issuedOn: z
+        .string()
+        .nullable()
+        .refine((v) => !!v, message("invoices.errors.invalidDate")),
+      notes: z.string().trim(),
+      items: z.array(item).min(1, message("invoices.errors.noItems")),
+      /** A stored amount from <MoneyInput> taken off the items' total; null for none. */
+      discount: z.number().nullable(),
+    })
+    .refine(
+      (v) =>
+        !v.discount ||
+        (v.discount > 0 && v.discount <= v.items.reduce((sum, item) => sum + itemTotal(item.quantity, item.unitPrice ?? 0), 0)),
+      { path: ["discount"], message: message("invoices.errors.invalidDiscount") },
+    );
 }
 export type InvoiceFormValues = z.input<ReturnType<typeof invoiceSchema>>;
 export type InvoiceValues = z.infer<ReturnType<typeof invoiceSchema>>;

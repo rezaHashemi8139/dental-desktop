@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PersonIdentityInput } from "@/auth/setup";
+import type { FeeInput } from "@/lib/treatment-fees";
 
 /**
  * Patients and treatments (src-tauri/src/patients.rs). Every change is saved in
@@ -181,10 +182,10 @@ export function listTreatments(patientId: string): Promise<Treatment[]> {
 }
 
 /**
- * Adds a treatment, or updates one (`id`), with its `fee`: a stored amount, or
+ * Adds a treatment, or updates one (`id`), with its `fee` and its discount, or
  * null for none. The fee stays on this computer (src/lib/treatment-fees.ts).
  */
-export function saveTreatment(treatment: TreatmentInput, fee: number | null, id?: string): Promise<Treatment> {
+export function saveTreatment(treatment: TreatmentInput, fee: FeeInput | null, id?: string): Promise<Treatment> {
   return invoke<Treatment>("save_treatment", { id: id ?? null, treatment, fee });
 }
 

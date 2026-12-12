@@ -557,6 +557,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql("DROP TABLE clinic_settings;"),
     // 34: staff see the colleagues online on the local network (lan.rs).
     Migration::Code(|db| crate::roles::grant_staff(db, crate::roles::MESSAGES_USE)),
+    // 35: a discount taken off a treatment's fee (treatment_fees.rs) and off an invoice's items (invoices.rs).
+    Migration::Sql("ALTER TABLE treatment_fees ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount, at most amount
+    ALTER TABLE invoices ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount, at most the items' total"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
