@@ -1239,6 +1239,13 @@ async fn connection_status(state: State<'_, AuthState>, refresh: bool) -> Result
     Ok(auth::connection_mode(&state.ctx, &status))
 }
 
+/// Whether this computer is not connected to a clinic yet (no local database):
+/// the login screen then introduces the app once.
+#[tauri::command]
+fn setup_needed(state: State<'_, AuthState>) -> bool {
+    setup::needed(&state.ctx)
+}
+
 /// First start, after a login refused with "setup.errors.required": the clinics
 /// the account owns or administers, to pick the one this computer belongs to.
 #[tauri::command]
@@ -2257,6 +2264,7 @@ pub fn run() {
             network_time,
             calendar_events,
             connection_status,
+            setup_needed,
             list_my_clinics,
             list_cities,
             setup_clinic,

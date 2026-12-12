@@ -96,6 +96,11 @@ export function sortByName(provinces: Province[]): Province[] {
 
 // Each call throws a RustMessage (see src/i18n/message.ts) on failure.
 
+/** Whether this computer is not connected to a clinic yet, so has no local database. */
+export function setupNeeded(): Promise<boolean> {
+  return invoke<boolean>("setup_needed");
+}
+
 /** Provinces and cities ordered by ID: sort them by name for display. Needs the server. */
 export function listCities(): Promise<Province[]> {
   return invoke<Province[]>("list_cities");

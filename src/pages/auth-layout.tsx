@@ -8,6 +8,7 @@ import { listMyClinics, type PendingSetup } from "@/auth/setup";
 import { getEndedMessage, getEndedNotice, setSession } from "@/auth/store";
 import type { RustMessage } from "@/i18n/message";
 import { AuthBackdrop } from "@/components/auth-backdrop";
+import { IntroDialog } from "@/components/intro-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -93,6 +94,7 @@ export function AuthLayout() {
       <PageArea>
         <AuthScreen />
       </PageArea>
+      <IntroDialog />
     </div>
   );
 }
