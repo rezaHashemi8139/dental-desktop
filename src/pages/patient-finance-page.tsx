@@ -21,6 +21,7 @@ import { deletePayment, listPayments, type Payment, type PaymentKind, type Payme
 import { listTreatmentFees, type TreatmentFee, type TreatmentFeeList } from "@/lib/treatment-fees";
 import { cn } from "@/lib/utils";
 import { DiscountedAmount } from "@/components/discounted-amount";
+import { MoneyTotals } from "@/components/expense-parts";
 import {
   canChangeFinancial,
   defaultPerformer,
@@ -33,6 +34,7 @@ import {
   userNameIn,
 } from "@/components/patient-parts";
 import { PaymentDialog } from "@/components/payment-dialog";
+import { ToothBadge } from "@/components/tooth-mark";
 import { TreatmentDialog } from "@/components/treatment-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -112,7 +114,7 @@ export function PatientFinancePage() {
 
       <DebtsCard
         list={fees}
-        received={payments.balance}
+        payments={payments}
         userName={userName}
         onEdit={
           can(session, "treatments.edit")
@@ -158,30 +160,29 @@ export function PatientFinancePage() {
   );
 }
 
-/** What the patient owes: each treatment's fee, and what is left after their net payments. */
+/** What the patient owes: each treatment's fee, and what is left after their net payments and the discounts given with them. */
 function DebtsCard({
   list,
-  received,
+  payments,
   userName,
   onEdit,
 }: {
   list: TreatmentFeeList;
-  /** Net received from the patient (payments less refunds). */
-  received: number;
+  payments: PaymentList;
   userName: (id: string | null) => string | null;
   /** Absent when the role may not edit treatments, which their fees are part of. */
   onEdit?: (fee: TreatmentFee) => void;
 }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
-  const formatMoney = useFormatMoney();
-  const remaining = list.total - received;
+  const { balance, discounted, debt } = payments;
   const totals = [
     { label: t("debts.totals.fees"), value: list.total, className: undefined },
-    { label: t("payments.totals.balance"), value: received, className: "text-emerald-700 dark:text-emerald-400" },
-    remaining < 0
-      ? { label: t("debts.totals.credit"), value: -remaining, className: "text-emerald-700 dark:text-emerald-400" }
-      : { label: t("debts.totals.remaining"), value: remaining, className: remaining > 0 ? "text-destructive" : undefined },
+    { label: t("payments.totals.balance"), value: balance, className: "text-emerald-700 dark:text-emerald-400" },
+    ...(discounted > 0 ? [{ label: t("payments.totals.discounted"), value: discounted }] : []),
+    debt < 0
+      ? { label: t("debts.totals.credit"), value: -debt, className: "text-emerald-700 dark:text-emerald-400" }
+      : { label: t("debts.totals.remaining"), value: debt, className: debt > 0 ? "text-destructive" : undefined },
   ];
 
   return (
@@ -194,16 +195,7 @@ function DebtsCard({
         <CardDescription>{t("debts.description")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <dl className="grid grid-cols-3 divide-x rounded-lg border bg-muted/30 rtl:divide-x-reverse">
-          {totals.map((total) => (
-            <div key={total.label} className="flex min-w-0 flex-col gap-1 p-3">
-              <dt className="text-xs text-muted-foreground">{total.label}</dt>
-              <dd className={cn("truncate text-sm font-semibold tabular-nums sm:text-base", total.className)}>
-                {formatMoney(total.value)}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <MoneyTotals totals={totals} />
         {list.fees.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t("debts.empty")}</p>
         ) : (
@@ -213,7 +205,7 @@ function DebtsCard({
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <TreatmentName treatment={fee} />
-                    {fee.tooth && <Badge variant="secondary">{t("treatments.toothLabel", { tooth: fee.tooth })}</Badge>}
+                    {fee.tooth && <ToothBadge code={fee.tooth} />}
                   </div>
                   <div className="text-xs text-muted-foreground">
                     {formatDate(fee.performedAt)} ·{" "}
@@ -340,6 +332,9 @@ function PaymentRow({
           </span>
           <Badge variant="secondary">{t(`payments.methods.${payment.method}`)}</Badge>
           {refund && <Badge variant="outline">{t("payments.kinds.refund")}</Badge>}
+          {payment.discount > 0 && (
+            <Badge variant="outline">{t("currency.discountOf", { amount: formatMoney(payment.discount) })}</Badge>
+          )}
         </div>
         <div className="text-xs text-muted-foreground">
           {formatDate(payment.paidAt, { dateStyle: "medium", timeStyle: "short" })}

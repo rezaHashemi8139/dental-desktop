@@ -36,6 +36,8 @@ export interface PaymentInput {
   kind: PaymentKind;
   /** Stored amount (src/i18n/currency.ts), always positive: `kind` says which way it went. */
   amount: number;
+  /** Taken off the patient's debt along with `amount`; 0 for none, and for a refund. The two together never pass the debt. */
+  discount: number;
   method: PaymentMethod;
   /** When the money moved, unix milliseconds. */
   paidAt: number;
@@ -59,6 +61,10 @@ export interface PaymentList {
   refunded: number;
   /** received - refunded. */
   balance: number;
+  /** The discounts given with the payments. */
+  discounted: number;
+  /** What the patient still owes, discounts taken off; below 0 for a credit. */
+  debt: number;
 }
 
 export function listPayments(patientId: string): Promise<PaymentList> {

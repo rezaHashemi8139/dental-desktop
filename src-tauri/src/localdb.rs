@@ -562,6 +562,8 @@ const MIGRATIONS: &[Migration] = &[
     ALTER TABLE invoices ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount, at most the items' total"),
     // 36: whether each user takes part in messaging on the local network while logged in here (lan_setting.rs).
     Migration::Sql("ALTER TABLE users ADD COLUMN lan_enabled INTEGER NOT NULL DEFAULT 1;"),
+    // 37: a discount given with a patient's payment, taken off what they owe (payments.rs).
+    Migration::Sql("ALTER TABLE patient_payments ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount; 0 for a refund"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but

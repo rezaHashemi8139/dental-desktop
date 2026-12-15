@@ -72,7 +72,8 @@ pub struct Report {
     pub procedures: Vec<ProcedureTotal>,
     /// Payments received in the period by method, the largest first.
     pub methods: Vec<MethodTotal>,
-    /// What patients owe the clinic now, over every period: each patient's fees less their net payments.
+    /// What patients owe the clinic now, over every period: each patient's fees less their net payments
+    /// and the discounts given with them.
     pub receivable: f64,
 }
 
@@ -232,7 +233,7 @@ pub fn report(db: &Connection, edges: &[i64], previous_from: i64) -> Result<Repo
                     SELECT t.patient_id, f.amount - f.discount AS amount FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
                     WHERE t.deleted_at IS NULL
                     UNION ALL
-                    SELECT patient_id, CASE kind WHEN ?1 THEN amount ELSE -amount END FROM patient_payments
+                    SELECT patient_id, CASE kind WHEN ?1 THEN amount ELSE -amount - discount END FROM patient_payments
                 ) GROUP BY patient_id
             )",
             [KIND_REFUND],
@@ -296,6 +297,7 @@ mod tests {
         payment(&db, 2, 2, KIND_PAYMENT, 100.0, "pos", DAY + 40);
         payment(&db, 3, 1, KIND_REFUND, 50.0, "cash", DAY + 50);
         payment(&db, 4, 1, KIND_PAYMENT, 400.0, "pos", -DAY);
+        db.execute("UPDATE patient_payments SET discount = 30.0 WHERE id = ?1", [[2u8; 16]]).unwrap();
         db.execute(
             "INSERT INTO expenses (id, title, amount, method, paid_at, recorded_by, created_at, updated_at)
              VALUES (?1, 'Rent', 700.0, 'cash', ?2, ?3, 1, 1)",
@@ -320,8 +322,8 @@ mod tests {
         assert_eq!(procedures, [("Filling", 2, 500.0), ("Scaling", 1, 300.0)]);
         let methods: Vec<_> = report.methods.iter().map(|m| (m.method.as_str(), m.total, m.count)).collect();
         assert_eq!(methods, [("cash", 1_200.0, 1), ("pos", 100.0, 1)], "refunds and earlier payments are left out");
-        // Patient 1 owes 1,500 - (1,200 + 400 - 50) = -50: nothing. Patient 2 owes 300 - 100.
-        assert_eq!(report.receivable, 200.0);
+        // Patient 1 owes 1,500 - (1,200 + 400 - 50) = -50: nothing. Patient 2 owes 300 - 100, less a discount of 30.
+        assert_eq!(report.receivable, 170.0);
     }
 
     #[test]

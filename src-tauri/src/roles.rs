@@ -53,6 +53,8 @@ pub const SUPPLIERS_VIEW: &str = "suppliers.view";
 pub const SUPPLIERS_MANAGE: &str = "suppliers.manage";
 /// The financial summary: income, expenses, what patients owe, and the clinic's activity (reports.rs).
 pub const REPORTS_VIEW: &str = "reports.view";
+/// Each treatment of a period with its patient, fee and what was received for it (treatments_report.rs).
+pub const REPORTS_TREATMENTS: &str = "reports.treatments";
 pub const WORK_HOURS_OWN: &str = "workHours.own";
 pub const WORK_HOURS_VIEW_ALL: &str = "workHours.viewAll";
 pub const WORK_HOURS_MANAGE_ALL: &str = "workHours.manageAll";
@@ -109,6 +111,7 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(SUPPLIERS_VIEW, &[]),
     permission(SUPPLIERS_MANAGE, &[SUPPLIERS_VIEW]),
     permission(REPORTS_VIEW, &[]),
+    permission(REPORTS_TREATMENTS, &[FINANCE_VIEW]),
     permission(WORK_HOURS_OWN, &[]),
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
@@ -225,6 +228,7 @@ pub const TEMPLATES: &[Template] = &[
             SUPPLIERS_VIEW,
             SUPPLIERS_MANAGE,
             REPORTS_VIEW,
+            REPORTS_TREATMENTS,
             WORK_HOURS_OWN,
             WORK_HOURS_VIEW_ALL,
             MESSAGES_USE,
@@ -610,10 +614,12 @@ mod tests {
     #[test]
     fn reports_need_their_permission() {
         let staff = session(2, ROLE_STAFF, test_permissions(ROLE_STAFF));
-        assert_eq!(require(&staff, REPORTS_VIEW).unwrap_err().key, "roles.errors.denied");
-        require(&manager(1), REPORTS_VIEW).unwrap();
         let accountant = TEMPLATES.iter().find(|t| t.key == "accountant").unwrap();
-        assert!(accountant.permissions.contains(&REPORTS_VIEW));
+        for permission in [REPORTS_VIEW, REPORTS_TREATMENTS] {
+            assert_eq!(require(&staff, permission).unwrap_err().key, "roles.errors.denied", "{permission}");
+            require(&manager(1), permission).unwrap();
+            assert!(accountant.permissions.contains(&permission));
+        }
     }
 
     #[test]

@@ -422,10 +422,22 @@ export const moneyMovementSchema = z.object(moneyMovementFields);
 export type MoneyMovementFormValues = z.input<typeof moneyMovementSchema>;
 export type MoneyMovementValues = z.infer<typeof moneyMovementSchema>;
 
-export const patientPaymentSchema = moneyMovementSchema.extend({ kind: z.enum(PAYMENT_KINDS) });
+/** `owed`: what the patient owes before this payment; Infinity until it is known (Rust checks it anyway). */
+export const patientPaymentSchema = (owed: number) =>
+  moneyMovementSchema
+    .extend({
+      kind: z.enum(PAYMENT_KINDS),
+      /** A stored amount from <MoneyInput>; null while empty. Unused for a refund. */
+      discount: z.number().nullable(),
+    })
+    .refine((v) => v.kind === "refund" || !v.discount || (v.discount > 0 && (v.amount ?? 0) + v.discount <= owed), {
+      path: ["discount"],
+      message: message("payments.errors.invalidDiscount"),
+    });
+type PatientPaymentSchema = ReturnType<typeof patientPaymentSchema>;
 /** As the form holds them (the date may be null while being typed). */
-export type PatientPaymentFormValues = z.input<typeof patientPaymentSchema>;
-export type PatientPaymentValues = z.infer<typeof patientPaymentSchema>;
+export type PatientPaymentFormValues = z.input<PatientPaymentSchema>;
+export type PatientPaymentValues = z.infer<PatientPaymentSchema>;
 
 /** A role's name and description; its permissions are picked beside the form (src/components/role-editor-dialog.tsx). */
 export const roleSchema = z.object({

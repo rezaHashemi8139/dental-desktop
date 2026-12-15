@@ -17,6 +17,7 @@ import { FormField } from "@/components/form-field";
 import { MoneyInput } from "@/components/money-input";
 import { SelectField } from "@/components/select-field";
 import { TextareaField } from "@/components/textarea-field";
+import { ToothChart } from "@/components/tooth-chart";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -209,34 +210,36 @@ function TreatmentForm({
         maxLength={200}
         {...register("procedure")}
       />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <FormField
-          id="treatment-tooth"
-          label={t("treatments.fields.tooth")}
-          hint={t("treatments.hints.tooth")}
-          error={fieldError(errors.tooth)}
-          maxLength={20}
-          latin
-          {...register("tooth")}
-        />
-        <Controller
-          control={control}
-          name="performedBy"
-          render={({ field, fieldState }) => (
-            <SelectField
-              id="treatment-performed-by"
-              label={t("treatments.fields.performedBy")}
-              placeholder={t("treatments.performedByNone")}
-              error={fieldError(fieldState.error)}
-              options={performers}
-              value={field.value}
-              onValueChange={field.onChange}
-              triggerRef={field.ref}
-            />
-          )}
-        />
-      </div>
+      <Controller
+        control={control}
+        name="performedBy"
+        render={({ field, fieldState }) => (
+          <SelectField
+            id="treatment-performed-by"
+            label={t("treatments.fields.performedBy")}
+            placeholder={t("treatments.performedByNone")}
+            error={fieldError(fieldState.error)}
+            options={performers}
+            value={field.value}
+            onValueChange={field.onChange}
+            triggerRef={field.ref}
+          />
+        )}
+      />
       {doctors.length === 0 && <p className="-mt-2 text-xs text-muted-foreground">{t("treatments.hints.noDoctors")}</p>}
+      <Controller
+        control={control}
+        name="tooth"
+        render={({ field }) => (
+          <ToothChart
+            id="treatment-tooth"
+            label={t("treatments.fields.tooth")}
+            hint={t("treatments.hints.tooth")}
+            value={field.value}
+            onChange={field.onChange}
+          />
+        )}
+      />
       {/* Without the permission to record fees, Rust keeps the fee as it is. */}
       {can(session, "finance.record") && (
         <div className="grid gap-4 sm:grid-cols-2">

@@ -30,6 +30,7 @@ import {
   useTreatmentName,
 } from "@/components/patient-parts";
 import { SyncBadge } from "@/components/sync-badge";
+import { ToothBadge } from "@/components/tooth-mark";
 import { TreatmentDialog } from "@/components/treatment-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -244,7 +245,7 @@ function ThisClinicRow({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <TreatmentName treatment={treatment} />
-          {treatment.tooth && <Badge variant="secondary">{t("treatments.toothLabel", { tooth: treatment.tooth })}</Badge>}
+          {treatment.tooth && <ToothBadge code={treatment.tooth} />}
           {/* Recorded before types existed and not on the server yet: it needs one to get there. */}
           {!treatment.treatmentTypeId && treatment.syncState !== "synced" && (
             <Badge variant="destructive">{t("treatments.needsType")}</Badge>
@@ -303,7 +304,7 @@ function OtherClinicRow({ entry }: { entry: HistoryEntry }) {
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{entry.treatmentTypeName || entry.procedure}</span>
         {entry.treatmentTypeName && entry.procedure && <span className="text-muted-foreground">{entry.procedure}</span>}
-        {entry.tooth && <Badge variant="secondary">{t("treatments.toothLabel", { tooth: entry.tooth })}</Badge>}
+        {entry.tooth && <ToothBadge code={entry.tooth} />}
       </div>
       <div className="text-xs text-muted-foreground">
         {formatDate(entry.performedAt)}

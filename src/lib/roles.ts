@@ -38,6 +38,7 @@ export type Permission =
   | "suppliers.view"
   | "suppliers.manage"
   | "reports.view"
+  | "reports.treatments"
   | "workHours.own"
   | "workHours.viewAll"
   | "workHours.manageAll"

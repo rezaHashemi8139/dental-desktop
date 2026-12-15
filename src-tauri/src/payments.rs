@@ -1,6 +1,7 @@
 //! Money received from patients, and refunds paid back to them: how much, when
 //! (date and time), how (cash, card reader, transfer...) and an optional
 //! tracking code. A patient's balance is what they paid less what was refunded.
+//! A payment may come with a discount, which lowers the patient's debt like money paid.
 //!
 //! Financial data: kept in the local database only (localdb::LOCAL_ONLY_TABLES),
 //! never sent to the server. Who may see and record them depends on their role
@@ -11,6 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::SessionInfo;
+use crate::invoices::round_money;
 use crate::message::Message;
 use crate::person::latin_digits;
 use crate::roles::{self, FINANCE_MANAGE_ALL};
@@ -57,6 +59,10 @@ pub struct PaymentInput {
     /// Stored amount (src/i18n/currency.ts), Rial for Toman and Rial. Always
     /// positive: `kind` says which way the money went.
     pub amount: f64,
+    /// Taken off the patient's debt along with `amount`; 0 for none, and for a refund.
+    /// The two together are never more than what the patient owes.
+    #[serde(default)]
+    pub discount: f64,
     /// One of METHODS.
     pub method: String,
     /// When it was received or refunded, unix milliseconds.
@@ -76,6 +82,7 @@ pub struct PaymentRecord {
     pub patient_id: String,
     pub kind: String,
     pub amount: f64,
+    pub discount: f64,
     pub method: String,
     pub paid_at: i64,
     pub reference: String,
@@ -98,9 +105,13 @@ pub struct PaymentList {
     pub refunded: f64,
     /// received - refunded.
     pub balance: f64,
+    /// The discounts given with the payments.
+    pub discounted: f64,
+    /// What the patient still owes (`debt`).
+    pub debt: f64,
 }
 
-const COLUMNS: &str = "id, patient_id, kind, amount, method, paid_at, reference, notes, recorded_by, created_at, updated_at";
+const COLUMNS: &str = "id, patient_id, kind, amount, method, paid_at, reference, notes, recorded_by, created_at, updated_at, discount";
 
 fn from_row(row: &Row) -> rusqlite::Result<PaymentRecord> {
     Ok(PaymentRecord {
@@ -115,6 +126,7 @@ fn from_row(row: &Row) -> rusqlite::Result<PaymentRecord> {
         recorded_by: hex::encode(row.get::<_, Vec<u8>>(8)?),
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
+        discount: row.get(11)?,
     })
 }
 
@@ -146,6 +158,21 @@ pub fn check_change(session: &SessionInfo, recorded_by: &str) -> Result<(), Mess
     Ok(())
 }
 
+/// What the patient owes: the fees of their treatments (treatment_fees.rs), less their net
+/// payments and the discounts given with them; below 0 for a credit. `except` leaves one payment out.
+fn debt(db: &Connection, patient: &[u8], except: Option<&[u8]>) -> Result<f64, Message> {
+    db.query_row(
+        "SELECT (SELECT coalesce(sum(f.amount - f.discount), 0) FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
+                 WHERE t.patient_id = ?1 AND t.deleted_at IS NULL)
+              - (SELECT coalesce(sum(CASE kind WHEN ?2 THEN -amount ELSE amount + discount END), 0) FROM patient_payments
+                 WHERE patient_id = ?1 AND id IS NOT ?3)",
+        params![patient, KIND_REFUND, except],
+        |row| row.get(0),
+    )
+    .map(round_money)
+    .map_err(internal)
+}
+
 /// Records a payment or refund (no `id`), or changes one.
 pub fn save(
     db: &Connection,
@@ -168,6 +195,16 @@ pub fn save(
     if !is_valid_amount(input.amount) {
         return Err(err("payments.errors.invalidAmount"));
     }
+    if !(input.discount.is_finite() && input.discount >= 0.0) || (kind == KIND_REFUND && input.discount > 0.0) {
+        return Err(err("payments.errors.invalidDiscount"));
+    }
+    if input.discount > 0.0 {
+        let replaced = id.map(|hex_id| parse_id(hex_id, "payments.errors.notFound")).transpose()?;
+        let owed = debt(db, &patient, replaced.as_ref().map(|id| id.as_slice()))?;
+        if round_money(input.amount + input.discount) > owed {
+            return Err(err("payments.errors.invalidDiscount"));
+        }
+    }
     let method = input.method.trim();
     if !METHODS.contains(&method) {
         return Err(err("payments.errors.invalidMethod"));
@@ -188,9 +225,11 @@ pub fn save(
             let recorded_by = parse_id(&session.user_id, "errors.unknown")?;
             tx.execute(
                 "INSERT INTO patient_payments (id, patient_id, kind, amount, method, paid_at, reference, notes,
-                    recorded_by, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-                params![target, patient, kind, input.amount, method, input.paid_at, reference, notes, recorded_by, now],
+                    recorded_by, created_at, updated_at, discount)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
+                params![
+                    target, patient, kind, input.amount, method, input.paid_at, reference, notes, recorded_by, now, input.discount
+                ],
             )
             .map_err(internal)?;
             target
@@ -205,9 +244,9 @@ pub fn save(
             }
             tx.execute(
                 "UPDATE patient_payments SET kind = ?2, amount = ?3, method = ?4, paid_at = ?5, reference = ?6,
-                    notes = ?7, updated_at = ?8
+                    notes = ?7, updated_at = ?8, discount = ?9
                  WHERE id = ?1",
-                params![target, kind, input.amount, method, input.paid_at, reference, notes, now],
+                params![target, kind, input.amount, method, input.paid_at, reference, notes, now, input.discount],
             )
             .map_err(internal)?;
             target
@@ -229,7 +268,9 @@ pub fn list(db: &Connection, patient_id: &str) -> Result<PaymentList, Message> {
         .map_err(internal)?;
     let sum = |kind: &str| payments.iter().filter(|p| p.kind == kind).map(|p| p.amount).sum::<f64>();
     let (received, refunded) = (sum(KIND_PAYMENT), sum(KIND_REFUND));
-    Ok(PaymentList { payments, received, refunded, balance: received - refunded })
+    let discounted = round_money(payments.iter().map(|p| p.discount).sum());
+    let debt = debt(db, &patient, None)?;
+    Ok(PaymentList { payments, received, refunded, balance: received - refunded, discounted, debt })
 }
 
 /// Deletes a payment for good (nothing to sync).
@@ -292,6 +333,7 @@ mod tests {
             patient_id: patient_id.into(),
             kind: KIND_PAYMENT.into(),
             amount: 1_250_000.0,
+            discount: 0.0,
             method: "pos".into(),
             paid_at: 100,
             reference: " ۱۲۳ ۴۵۶ ".into(),
@@ -367,6 +409,44 @@ mod tests {
         good.reference = "AB-12/34.5".into();
         assert_eq!(save(&db, &staff, None, &good, 1).unwrap().reference, "AB-12/34.5");
         assert_eq!(key(&input(&hex::encode([9u8; 16]))), "patients.errors.notFound");
+    }
+
+    #[test]
+    fn a_discount_lowers_the_debt_and_never_passes_it() {
+        let db = database("discount");
+        let staff = session(1, ROLE_STAFF);
+        let patient_id = patient(&db, "0012345679");
+        db.execute(
+            "INSERT INTO treatments (id, patient_id, performed_at, procedure, created_at, updated_at) VALUES (?1, ?2, 1, 'Filling', 1, 1)",
+            params![[1u8; 16], hex::decode(&patient_id).unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO treatment_fees (treatment_id, amount, recorded_by, created_at, updated_at) VALUES (?1, 1000.0, ?1, 1, 1)",
+            [[1u8; 16]],
+        )
+        .unwrap();
+        let paid = |amount: f64, discount: f64| PaymentInput { amount, discount, ..input(&patient_id) };
+        let refused = |id: Option<&str>, input: &PaymentInput| save(&db, &staff, id, input, 1).unwrap_err().key;
+
+        assert_eq!(refused(None, &paid(800.0, 200.01)), "payments.errors.invalidDiscount", "more than the debt together");
+        for discount in [-1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(refused(None, &paid(1.0, discount)), "payments.errors.invalidDiscount", "{discount}");
+        }
+        let refund = PaymentInput { kind: KIND_REFUND.into(), ..paid(1.0, 1.0) };
+        assert_eq!(refused(None, &refund), "payments.errors.invalidDiscount", "a refund has none");
+
+        let first = save(&db, &staff, None, &paid(500.0, 100.0), 1).unwrap();
+        let listed = list(&db, &patient_id).unwrap();
+        assert_eq!((listed.received, listed.balance, listed.discounted, listed.debt), (500.0, 500.0, 100.0, 400.0));
+        assert_eq!(refused(None, &paid(300.0, 101.0)), "payments.errors.invalidDiscount", "only 400 is left");
+
+        // Changing a payment does not count it twice.
+        save(&db, &staff, Some(&first.id), &paid(500.0, 500.0), 2).unwrap();
+        assert_eq!(list(&db, &patient_id).unwrap().debt, 0.0);
+        // Without a discount a patient may still pay in advance.
+        save(&db, &staff, None, &paid(50.0, 0.0), 3).unwrap();
+        assert_eq!(list(&db, &patient_id).unwrap().debt, -50.0);
     }
 
     #[test]

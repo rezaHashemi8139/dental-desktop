@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowDownLeftIcon, ArrowUpRightIcon, ClockIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { patientPaymentSchema, type PatientPaymentFormValues, type PatientPaymentValues } from "@/auth/schemas";
 import { atLocalTime, localIsoDate, localTimeOfDay } from "@/i18n/calendar";
+import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
-import { PAYMENT_METHODS, savePayment, type Payment, type PaymentKind } from "@/lib/payments";
+import { listPayments, PAYMENT_METHODS, savePayment, type Payment, type PaymentKind } from "@/lib/payments";
 import { DateField } from "@/components/date-field";
 import { FormField } from "@/components/form-field";
 import { MoneyInput } from "@/components/money-input";
@@ -22,7 +23,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 /**
  * Records money received from a patient or paid back to them (a refund), or
- * edits one (`payment`). The date and time start at now and can be changed.
+ * edits one (`payment`). A payment may come with a discount, up to what the patient
+ * still owes after it. The date and time start at now and can be changed.
  * Saved on this computer only. Opened from the patient page.
  */
 export function PaymentDialog({
@@ -62,6 +64,11 @@ export function PaymentDialog({
   );
 }
 
+/** How much `payment` lowers its patient's debt. */
+function settledBy(payment: Payment) {
+  return payment.kind === "refund" ? -payment.amount : payment.amount + payment.discount;
+}
+
 function PaymentForm({
   patientId,
   patientName,
@@ -78,8 +85,11 @@ function PaymentForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const formatMoney = useFormatMoney();
   const [error, setError] = useState<RustMessage | null>(null);
   const [now] = useState(() => Date.now());
+  // What the patient owes without this payment; null until read.
+  const [owed, setOwed] = useState<number | null>(null);
   const paidAt = payment?.paidAt ?? now;
   const {
     register,
@@ -88,19 +98,32 @@ function PaymentForm({
     setValue,
     formState: { errors, isSubmitting },
   } = useForm<PatientPaymentFormValues, unknown, PatientPaymentValues>({
-    resolver: zodResolver(patientPaymentSchema),
+    resolver: zodResolver(patientPaymentSchema(owed ?? Infinity)),
     defaultValues: {
       kind: payment?.kind ?? kind,
       paidOn: localIsoDate(paidAt),
       paidTime: localTimeOfDay(paidAt),
       amount: payment?.amount ?? null,
+      discount: payment?.discount || null,
       method: payment?.method ?? "cash",
       reference: payment?.reference ?? "",
       notes: payment?.notes ?? "",
     },
   });
-  const currentKind = useWatch({ control, name: "kind" });
+  const [currentKind, typedAmount, typedDiscount] = useWatch({ control, name: ["kind", "amount", "discount"] });
   const refund = currentKind === "refund";
+  const settled = (typedAmount ?? 0) + (typedDiscount ?? 0);
+
+  useEffect(() => {
+    let current = true;
+    listPayments(patientId).then(
+      (list) => current && setOwed(list.debt + (payment ? settledBy(payment) : 0)),
+      (e) => current && setError(toRustMessage(e)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [patientId, payment]);
 
   // `values` are already checked and trimmed by the schema.
   async function submit(values: PatientPaymentValues) {
@@ -112,6 +135,7 @@ function PaymentForm({
           patientId,
           kind: values.kind,
           amount: values.amount!,
+          discount: values.kind === "refund" ? 0 : (values.discount ?? 0),
           method: values.method,
           // An unchanged minute keeps the seconds it was saved with.
           paidAt: payment && Math.floor(payment.paidAt / 60_000) * 60_000 === at ? payment.paidAt : at,
@@ -187,6 +211,36 @@ function PaymentForm({
           </p>
         )}
       </div>
+
+      {!refund && (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="payment-discount" className="mb-1">
+            {t("payments.fields.discount")}
+          </Label>
+          <Controller
+            control={control}
+            name="discount"
+            render={({ field, fieldState }) => (
+              <MoneyInput
+                id="payment-discount"
+                ref={field.ref}
+                aria-invalid={!!fieldState.error}
+                aria-describedby="payment-discount-note"
+                value={field.value}
+                onChange={field.onChange}
+              />
+            )}
+          />
+          <p id="payment-discount-note" className={errors.discount ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {errors.discount
+              ? fieldError(errors.discount)
+              : owed !== null &&
+                (typedDiscount && settled <= owed
+                  ? t("payments.hints.remaining", { amount: formatMoney(owed - settled) })
+                  : t("payments.hints.discount", { debt: formatMoney(Math.max(owed, 0)) }))}
+          </p>
+        </div>
+      )}
 
       <Controller
         control={control}

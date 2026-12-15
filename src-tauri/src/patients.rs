@@ -26,7 +26,8 @@ const LIST_PAGE_SIZE: i64 = 20;
 const MAX_NAME_CHARS: usize = 100;
 const MAX_ADDRESS_CHARS: usize = 500;
 const MAX_NOTES_CHARS: usize = 5000;
-const MAX_TOOTH_CHARS: usize = 20;
+/// Room for the FDI codes of all 32 teeth, comma-separated (e.g. "11,12,21").
+const MAX_TOOTH_CHARS: usize = 95;
 const MAX_PROCEDURE_CHARS: usize = 200;
 
 fn err(key: &str) -> Message {
