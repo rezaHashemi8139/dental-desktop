@@ -11,21 +11,18 @@ const TOOTH_WIDTHS = [8.5, 6.5, 7.5, 7, 6.5, 10, 9.5, 8.5];
 const TOOTH_DEPTHS = [7, 6.5, 8, 9, 9, 11, 10.5, 10];
 const TOTAL_WIDTH = TOOTH_WIDTHS.reduce((sum, width) => sum + width, 0);
 
-/** Each arch is half an ellipse; the upper one opens downwards, the lower one, its mirror image, upwards. */
-const VIEW_WIDTH = 260;
-const VIEW_HEIGHT = 330;
+/** Each arch is a shallow arc of a large circle; the upper one opens downwards, the lower one, its mirror image, upwards. */
+const VIEW_WIDTH = 464;
+const VIEW_HEIGHT = 172;
 const CENTER_X = VIEW_WIDTH / 2;
-const RADIUS_X = 100;
-const RADIUS_Y = 118;
-const UPPER_BASE_Y = 152;
-const LOWER_BASE_Y = 178;
-const MIRROR_Y = UPPER_BASE_Y + LOWER_BASE_Y;
-/** Where the teeth of a quadrant start (at the midline) and end along the arch, in radians. */
-const ARCH_START = Math.PI / 2;
-const ARCH_END = (170 / 180) * Math.PI;
+const RADIUS = 900;
+/** The angle a quadrant covers, from the midline to its last tooth, in radians. */
+const ARCH_ANGLE = 0.232;
+const UPPER_FRONT_Y = 27;
+const LOWER_FRONT_Y = VIEW_HEIGHT - UPPER_FRONT_Y;
 /** Space left between neighbouring teeth, as a share of each tooth's room. */
 const TOOTH_FILL = 0.92;
-const GUM_WIDTH = 40;
+const GUM_WIDTH = 46;
 const SIDE_LABEL_INSET = 26;
 
 interface ToothShape {
@@ -41,18 +38,16 @@ interface ToothShape {
 const UPPER_RIGHT_SHAPES: ToothShape[] = (() => {
   let travelled = 0;
   return TOOTH_WIDTHS.map((relativeWidth, index) => {
-    const room = ((ARCH_END - ARCH_START) * relativeWidth) / TOTAL_WIDTH;
-    const angle = ARCH_START + ((ARCH_END - ARCH_START) * travelled) / TOTAL_WIDTH + room / 2;
+    const room = (ARCH_ANGLE * relativeWidth) / TOTAL_WIDTH;
+    const angle = (ARCH_ANGLE * travelled) / TOTAL_WIDTH + room / 2;
     travelled += relativeWidth;
-    const sin = Math.sin(angle);
-    const cos = Math.cos(angle);
-    const width = room * Math.hypot(RADIUS_X * sin, RADIUS_Y * cos) * TOOTH_FILL;
+    const width = room * RADIUS * TOOTH_FILL;
     return {
-      x: CENTER_X + RADIUS_X * cos,
-      y: UPPER_BASE_Y - RADIUS_Y * sin,
+      x: CENTER_X - RADIUS * Math.sin(angle),
+      y: UPPER_FRONT_Y + RADIUS * (1 - Math.cos(angle)),
       width,
       depth: (width * TOOTH_DEPTHS[index]) / relativeWidth,
-      rotation: (Math.atan2(-RADIUS_Y * cos, -RADIUS_X * sin) * 180) / Math.PI,
+      rotation: (-angle * 180) / Math.PI,
     };
   });
 })();
@@ -65,17 +60,17 @@ function toothShape({ quadrant, position }: Tooth): ToothShape {
   return {
     ...shape,
     x: flipX ? VIEW_WIDTH - shape.x : shape.x,
-    y: flipY ? MIRROR_Y - shape.y : shape.y,
+    y: flipY ? VIEW_HEIGHT - shape.y : shape.y,
     rotation: flipX !== flipY ? -shape.rotation : shape.rotation,
   };
 }
 
 /** The gum under an arch, from its back on the viewer's left, round the front, to its back on the right. */
 function gumPath(upper: boolean): string {
-  const backY = RADIUS_Y * Math.sin(ARCH_END);
-  const y = upper ? UPPER_BASE_Y - backY : LOWER_BASE_Y + backY;
-  const dx = RADIUS_X * Math.cos(ARCH_END);
-  return `M ${CENTER_X + dx} ${y} A ${RADIUS_X} ${RADIUS_Y} 0 0 ${upper ? 1 : 0} ${CENTER_X - dx} ${y}`;
+  const rise = RADIUS * (1 - Math.cos(ARCH_ANGLE));
+  const y = upper ? UPPER_FRONT_Y + rise : LOWER_FRONT_Y - rise;
+  const dx = RADIUS * Math.sin(ARCH_ANGLE);
+  return `M ${CENTER_X - dx} ${y} A ${RADIUS} ${RADIUS} 0 0 ${upper ? 1 : 0} ${CENTER_X + dx} ${y}`;
 }
 
 const ALL_TEETH: Tooth[] = QUADRANTS.flatMap((quadrant) =>
@@ -135,7 +130,7 @@ export function ToothChart({
         aria-labelledby={`${id}-label`}
         aria-describedby={`${id}-hint`}
         viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
-        className="mx-auto w-full max-w-64 select-none"
+        className="w-full select-none"
       >
         {[true, false].map((upper) => (
           <path
@@ -147,12 +142,12 @@ export function ToothChart({
           />
         ))}
         <line x1={CENTER_X} y1={0} x2={CENTER_X} y2={VIEW_HEIGHT} strokeDasharray="3 4" className="stroke-border" />
-        <text x={SIDE_LABEL_INSET} y={MIRROR_Y / 2} textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground text-[11px]">
+        <text x={SIDE_LABEL_INSET} y={VIEW_HEIGHT / 2} textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground text-[11px]">
           {t("treatments.teeth.right")}
         </text>
         <text
           x={VIEW_WIDTH - SIDE_LABEL_INSET}
-          y={MIRROR_Y / 2}
+          y={VIEW_HEIGHT / 2}
           textAnchor="middle"
           dominantBaseline="central"
           className="fill-muted-foreground text-[11px]"
@@ -191,7 +186,7 @@ export function ToothChart({
                 y={y}
                 textAnchor="middle"
                 dominantBaseline="central"
-                className={cn("pointer-events-none text-[10px] font-medium", isSelected ? "fill-primary-foreground" : "fill-foreground")}
+                className={cn("pointer-events-none text-[13px] font-medium", isSelected ? "fill-primary-foreground" : "fill-foreground")}
               >
                 {formatNumber(tooth.position)}
               </text>
