@@ -564,6 +564,20 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql("ALTER TABLE users ADD COLUMN lan_enabled INTEGER NOT NULL DEFAULT 1;"),
     // 37: a discount given with a patient's payment, taken off what they owe (payments.rs).
     Migration::Sql("ALTER TABLE patient_payments ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount; 0 for a refund"),
+    // 38: indexes for reports by date (reports.rs, treatments_report.rs, expense_summary.rs), a patient's
+    // appointments (patients::list_patients), the current version of an alert (medical_alerts.rs), and the
+    // records waiting to be sent (sync.rs). The `_waiting` conditions must stay the same text as sync::WAITING,
+    // or SQLite will not use them.
+    Migration::Sql("CREATE INDEX treatments_performed ON treatments (performed_at);
+    CREATE INDEX patient_payments_paid ON patient_payments (paid_at);
+    CREATE INDEX invoice_payments_paid ON invoice_payments (paid_at);
+    CREATE INDEX appointments_patient ON appointments (patient_id, scheduled_at);
+    CREATE INDEX medical_alerts_replaces ON medical_alerts (replaces_id);
+    CREATE INDEX patients_waiting ON patients (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX treatments_waiting ON treatments (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX appointments_waiting ON appointments (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX suppliers_waiting ON suppliers (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX medical_alerts_waiting ON medical_alerts (recorded_at, id) WHERE sync_state IN ('new', 'changed');"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
