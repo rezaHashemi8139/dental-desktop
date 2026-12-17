@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PersonIdentityInput } from "@/auth/setup";
+import { atLocalTime, localIsoDate } from "@/i18n/calendar";
+import { nextIsoDay } from "@/lib/reminders";
 import type { FeeInput } from "@/lib/treatment-fees";
 
 /**
@@ -149,19 +151,32 @@ export interface PatientHistory {
   }[];
 }
 
+/** A patient in the list. */
+export interface ListedPatient extends Patient {
+  /** Their earliest appointment today (unix milliseconds); null for none, or if the role may not see appointments. */
+  appointmentAt: number | null;
+}
+
 /** One page of the patient list. */
 export interface PatientPage {
-  patients: Patient[];
+  patients: ListedPatient[];
   /** Matching patients on every page. */
   total: number;
 }
 
 /**
  * Page `page` (from 1) of the patients whose name, identification code, phone or
- * landline contains `query` (all if empty), by name; PATIENT_PAGE_SIZE per page.
+ * landline contains `query` (all if empty); PATIENT_PAGE_SIZE per page. Those with an
+ * appointment today come first, by its time, if the role may see appointments; the others by name.
  */
 export function listPatients(query = "", page = 1): Promise<PatientPage> {
-  return invoke<PatientPage>("list_patients", { query, page });
+  const today = localIsoDate(Date.now());
+  return invoke<PatientPage>("list_patients", {
+    query,
+    page,
+    dayStart: atLocalTime(today, "00:00"),
+    dayEnd: atLocalTime(nextIsoDay(today), "00:00"),
+  });
 }
 
 export function getPatient(id: string): Promise<Patient | null> {

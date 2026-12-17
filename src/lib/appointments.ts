@@ -44,6 +44,11 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+/** A number that changes with every appointment booked, changed or cancelled here, to read again what depends on them. */
+export function useAppointmentsRevision(): number {
+  return useSyncExternalStore(subscribe, () => revision);
+}
+
 /** The clinic's appointments in [from, to) (unix milliseconds), of one patient or of all, earliest first. */
 export function listAppointments(from: number, to: number, patientId?: string): Promise<Appointment[]> {
   return invoke<Appointment[]>("list_appointments", { from, to, patientId: patientId ?? null });
@@ -76,7 +81,7 @@ export interface AppointmentRange {
  */
 export function useAppointments(range: AppointmentRange | null): Appointment[] | undefined {
   const session = useSession();
-  const current = useSyncExternalStore(subscribe, () => revision);
+  const current = useAppointmentsRevision();
   const { lastSyncedAt } = useSyncStatus();
   const usable = !!session && !session.locked && !session.billing;
   const key = usable && range ? `${session.userId}/${range.from}/${range.to}/${range.patientId ?? ""}` : "";

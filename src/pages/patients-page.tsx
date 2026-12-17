@@ -14,6 +14,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import { useFormatDate } from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
 import {
   BLOOD_TYPE_SYMBOLS,
@@ -24,6 +25,7 @@ import {
   type Patient,
   type PatientPage,
 } from "@/lib/patients";
+import { useAppointmentsRevision } from "@/lib/appointments";
 import { useSyncStatus } from "@/lib/sync";
 import { AppointmentDialog } from "@/components/appointment-dialog";
 import { ListPagination } from "@/components/list-pagination";
@@ -32,6 +34,7 @@ import { defaultDoctor } from "@/components/patient-parts";
 import { PaymentDialog } from "@/components/payment-dialog";
 import { SyncBadge } from "@/components/sync-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -56,7 +59,8 @@ const COMPACT_TEXT = "text-xs @max-md:text-[0.6875rem]";
 type Shortcut = { kind: "appointment" | "payment"; patient: Patient };
 
 /**
- * /patients: the clinic's patients on this computer, by name and a page at a time,
+ * /patients: the clinic's patients on this computer, those with an appointment today
+ * first, by its time, then the others by name; a page at a time,
  * as a table of file number, name, identification code and mobile number; searched
  * by any of them. A row opens the patient; its shortcuts open their records, or book an
  * appointment or record a payment right here. Works offline; new ones are
@@ -65,6 +69,7 @@ type Shortcut = { kind: "appointment" | "payment"; patient: Patient };
 export function PatientsPage() {
   const { t } = useTranslation();
   const { language } = useLanguage();
+  const formatDate = useFormatDate();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -78,6 +83,8 @@ export function PatientsPage() {
   const users = useLocalUsers(can(session, "appointments.create") ? session?.userId : undefined);
   // Read again after each sync: other computers may have added or changed patients.
   const { lastSyncedAt } = useSyncStatus();
+  // And after booking an appointment from a row: today's come first.
+  const appointmentsRevision = useAppointmentsRevision();
   // The query last searched: only typing waits before searching, turning a page does not.
   const searched = useRef(query);
 
@@ -107,7 +114,7 @@ export function PatientsPage() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, page, lastSyncedAt]);
+  }, [query, page, lastSyncedAt, appointmentsRevision]);
 
   return (
     <Card className="w-full max-w-5xl">
@@ -179,13 +186,21 @@ export function PatientsPage() {
                     >
                       <td className={`py-2.5 ps-3 pe-2 tabular-nums ${COMPACT_TEXT}`}>{formatFileNumber(patient.fileNumber, language.code)}</td>
                       <td className="px-3 py-2.5">
-                        <Link
-                          to="/patients/$patientId"
-                          params={{ patientId: patient.id }}
-                          className="block rounded-sm text-base font-medium whitespace-nowrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                        >
-                          {patient.firstName} {patient.lastName}
-                        </Link>
+                        {/* In a narrow table the appointment goes under the name, leaving the other columns their room. */}
+                        <span className="flex flex-col items-start gap-x-2 gap-y-0.5 @3xl:flex-row @3xl:items-center">
+                          <Link
+                            to="/patients/$patientId"
+                            params={{ patientId: patient.id }}
+                            className="block rounded-sm text-base font-medium whitespace-nowrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                          >
+                            {patient.firstName} {patient.lastName}
+                          </Link>
+                          {patient.appointmentAt !== null && (
+                            <Badge variant="secondary">
+                              {t("appointments.todayAt", { time: formatDate(patient.appointmentAt, { timeStyle: "short" }) })}
+                            </Badge>
+                          )}
+                        </span>
                       </td>
                       <td className={`truncate py-2.5 tabular-nums ${COMPACT_PADDING} ${COMPACT_TEXT}`}>
                         <bdi dir="ltr">{patient.identity}</bdi>

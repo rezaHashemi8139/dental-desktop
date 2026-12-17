@@ -10,6 +10,8 @@
 //! (`patient_id`): every installation gives the same person the same id, even
 //! offline, so their records meet on the server.
 
+use std::ops::Range;
+
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
@@ -454,11 +456,21 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
     Ok(saved)
 }
 
+/// A patient in the list.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedPatient {
+    #[serde(flatten)]
+    pub patient: PatientRecord,
+    /// Their earliest appointment on the day asked for (unix milliseconds), if any.
+    pub appointment_at: Option<i64>,
+}
+
 /// One page of the patient list.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatientPage {
-    pub patients: Vec<PatientRecord>,
+    pub patients: Vec<ListedPatient>,
     /// Matching patients on every page.
     pub total: i64,
 }
@@ -470,10 +482,11 @@ pub fn contains_pattern(text: &str) -> String {
 
 /// Page `page` (from 1; 0 means 1) of the patients whose name ("first last"),
 /// identification code, phone or landline contains `query`, or whose file number
-/// is `query` (all if empty), by name.
+/// is `query` (all if empty): first those with an appointment during `day` (unix
+/// milliseconds), by its time, then the others, by name.
 /// Codes and phones are stored without spaces or dashes, so they are compared to
 /// the query without those too: "0912 123" finds 09121234567.
-pub fn list_patients(db: &Connection, query: &str, page: u32) -> Result<PatientPage, Message> {
+pub fn list_patients(db: &Connection, query: &str, page: u32, day: Option<Range<i64>>) -> Result<PatientPage, Message> {
     let query = latin_digits(query.trim());
     let compact: String = query.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
     let (pattern, compact_pattern) = (contains_pattern(&query), contains_pattern(&compact));
@@ -491,14 +504,22 @@ pub fn list_patients(db: &Connection, query: &str, page: u32) -> Result<PatientP
         )
         .map_err(internal)?;
     let offset = (i64::from(page.max(1)) - 1) * LIST_PAGE_SIZE;
+    // Without a day these are NULL, which no appointment matches.
+    let (day_start, day_end) = day.map(|day| (day.start, day.end)).unzip();
     let mut statement = db
         .prepare(&format!(
-            "SELECT {PATIENT_COLUMNS} FROM patients {filter}
-             ORDER BY last_name, first_name, id LIMIT ?4 OFFSET ?5"
+            "SELECT {PATIENT_COLUMNS},
+                (SELECT min(scheduled_at) FROM appointments
+                 WHERE patient_id = patients.id AND deleted_at IS NULL
+                    AND scheduled_at >= ?6 AND scheduled_at < ?7) AS appointment_at
+             FROM patients {filter}
+             ORDER BY appointment_at NULLS LAST, last_name, first_name, id LIMIT ?4 OFFSET ?5"
         ))
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![pattern, compact_pattern, query, LIST_PAGE_SIZE, offset], patient_from_row)
+        .query_map(params![pattern, compact_pattern, query, LIST_PAGE_SIZE, offset, day_start, day_end], |row| {
+            Ok(ListedPatient { patient: patient_from_row(row)?, appointment_at: row.get("appointment_at")? })
+        })
         .map_err(internal)?;
     let patients = rows.collect::<rusqlite::Result<_>>().map_err(internal)?;
     Ok(PatientPage { patients, total })
@@ -815,6 +836,7 @@ pub fn history_from_proto(db: &Connection, response: crate::proto::GetPatientHis
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appointments::{self, AppointmentInput};
     use crate::localdb::{self, SYNC_CHANGED};
 
     fn database(name: &str) -> Connection {
@@ -883,7 +905,7 @@ mod tests {
         assert_eq!(updated.id, saved.id);
         assert_eq!(updated.first_name, "Sarah");
         assert_eq!(updated.updated_at, 1001, "a change in the same millisecond still moves forward");
-        assert_eq!(list_patients(&db, "", 1).unwrap().total, 1);
+        assert_eq!(list_patients(&db, "", 1, None).unwrap().total, 1);
 
         // Once the server has it, a change waits to be sent.
         db.execute("UPDATE patients SET sync_state = 'synced'", []).unwrap();
@@ -937,18 +959,18 @@ mod tests {
             }
             save_patient(&db, None, &patient, 1).unwrap();
         }
-        let names = |page: &PatientPage| page.patients.iter().map(|p| p.last_name.clone()).collect::<Vec<_>>();
+        let names = |page: &PatientPage| page.patients.iter().map(|p| p.patient.last_name.clone()).collect::<Vec<_>>();
 
         // By name, a page at a time, with the total on every page.
-        let first = list_patients(&db, "", 0).unwrap();
+        let first = list_patients(&db, "", 0, None).unwrap();
         assert_eq!((first.total, first.patients.len()), (25, 20));
-        assert_eq!(first.patients[0].last_name, "01");
-        let second = list_patients(&db, "", 2).unwrap();
+        assert_eq!(first.patients[0].patient.last_name, "01");
+        let second = list_patients(&db, "", 2, None).unwrap();
         assert_eq!(second.total, 25);
         assert_eq!(names(&second), ["21", "22", "23", "24", "25"]);
-        assert!(list_patients(&db, "", 3).unwrap().patients.is_empty());
+        assert!(list_patients(&db, "", 3, None).unwrap().patients.is_empty());
 
-        let count = |query: &str| list_patients(&db, query, 1).unwrap().total;
+        let count = |query: &str| list_patients(&db, query, 1, None).unwrap().total;
         assert_eq!(count("  patient 07 "), 1, "full name, any case");
         assert_eq!(count("code0012"), 1, "identification code");
         assert_eq!(count("CODE-001"), 10, "code as typed, with a dash");
@@ -957,6 +979,43 @@ mod tests {
         assert_eq!(count("0912"), 24);
         assert_eq!(count("%"), 0);
         assert_eq!(count(" - "), 0, "only spaces and dashes match no code or phone");
+    }
+
+    #[test]
+    fn lists_patients_with_an_appointment_that_day_first() {
+        let db = database("list-day");
+        let ids: Vec<String> = (1..=5)
+            .map(|n| {
+                let mut patient = input(&format!("CODE{n:04}"));
+                patient.last_name = format!("{n:02}");
+                save_patient(&db, None, &patient, 1).unwrap().id
+            })
+            .collect();
+        let book = |n: usize, at: i64| {
+            let appointment = AppointmentInput { patient_id: ids[n - 1].clone(), doctor_id: None, scheduled_at: at };
+            appointments::save(&db, None, &appointment, &"07".repeat(16), 1).unwrap().id
+        };
+        let names = |query: &str, day: Option<Range<i64>>| {
+            let page = list_patients(&db, query, 1, day).unwrap();
+            assert_eq!(page.total as usize, page.patients.len(), "nobody twice");
+            page.patients.into_iter().map(|p| p.patient.last_name).collect::<Vec<_>>()
+        };
+
+        // The day is [1000, 2000): patient 4 comes first, though also booked later that day.
+        book(4, 1900);
+        book(4, 1000);
+        book(3, 1500);
+        // The next day, and a cancelled one: no appointment that day.
+        book(5, 2000);
+        appointments::delete(&db, &book(2, 1200), 2).unwrap();
+
+        assert_eq!(names("", Some(1000..2000)), ["04", "03", "01", "02", "05"]);
+        assert_eq!(names("code", Some(1000..2000)), ["04", "03", "01", "02", "05"], "searching too");
+        assert_eq!(names("", None), ["01", "02", "03", "04", "05"], "by name without a day");
+
+        let times: Vec<_> =
+            list_patients(&db, "", 1, Some(1000..2000)).unwrap().patients.iter().map(|p| p.appointment_at).collect();
+        assert_eq!(times, [Some(1000), Some(1500), None, None, None], "the earliest that day");
     }
 
     #[test]
@@ -969,8 +1028,8 @@ mod tests {
         // A change, even of the identity, keeps the number.
         let fixed = save_patient(&db, Some(&first.id), &input("AB12345"), 3).unwrap();
         assert_eq!(fixed.file_number, 1001);
-        assert_eq!(list_patients(&db, " ۱۰۰۲ ", 1).unwrap().patients[0].id, second.id, "found by file number");
-        assert_eq!(list_patients(&db, "100", 1).unwrap().total, 0, "only by the whole number");
+        assert_eq!(list_patients(&db, " ۱۰۰۲ ", 1, None).unwrap().patients[0].patient.id, second.id, "found by file number");
+        assert_eq!(list_patients(&db, "100", 1, None).unwrap().total, 0, "only by the whole number");
 
         // A merged patient whose number is already taken here gets the next one.
         db.execute("UPDATE patients SET file_number = 1001 WHERE id = ?1", [parse_id(&second.id, "x").unwrap()]).unwrap();

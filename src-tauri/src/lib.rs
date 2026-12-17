@@ -207,9 +207,20 @@ fn sync_now(app: AppHandle) {
     request_sync(&app);
 }
 
+/// A page of the patients (see patients::list_patients), those with an appointment in
+/// [day_start, day_end) (unix milliseconds) first if the role may see appointments.
 #[tauri::command]
-fn list_patients(state: State<'_, AuthState>, query: String, page: u32) -> Result<patients::PatientPage, Message> {
-    with_permission(&state, roles::PATIENTS_VIEW, |session| patients::list_patients(&session.db, &query, page))
+fn list_patients(
+    state: State<'_, AuthState>,
+    query: String,
+    page: u32,
+    day_start: i64,
+    day_end: i64,
+) -> Result<patients::PatientPage, Message> {
+    with_permission(&state, roles::PATIENTS_VIEW, |session| {
+        let day = roles::can(&session.info, roles::APPOINTMENTS_VIEW).then_some(day_start..day_end);
+        patients::list_patients(&session.db, &query, page, day)
+    })
 }
 
 #[tauri::command]
