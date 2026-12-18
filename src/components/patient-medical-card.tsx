@@ -16,7 +16,7 @@ import { useTranslation } from "react-i18next";
 import { useFormatDate } from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
 import type { AlertSeverity, MedicalAlert } from "@/lib/medical-alerts";
-import { fitChips, mayShortenTitle, type ChipFit } from "@/lib/patient-page";
+import { chipsFitBesideTitle, fitChips, mayShortenTitle, type ChipFit } from "@/lib/patient-page";
 import { cn } from "@/lib/utils";
 import { CollapsibleBody, DisclosureChevron } from "@/components/patient-parts";
 import { SyncBadge } from "@/components/sync-badge";
@@ -63,6 +63,26 @@ const SEVERITY_STYLES: Record<AlertSeverity, { icon: LucideIcon; badgeClass: str
 
 /** A chip whose title is never shortened wraps inside itself instead; the others end in "…" at their cap. */
 const FULL_TITLE_CHIP = "h-auto min-h-5 items-start whitespace-normal [&>svg]:mt-0.5";
+/**
+ * Where the header's parts sit: one row (title, chips, blood type, "new alert") when the page is two columns wide and
+ * the room between the title and the buttons keeps the chips a thin row; otherwise the chips get the card's full
+ * width on a row of their own under the title, as at 800 px (BUG-002, D-031).
+ */
+const HEADER_LAYOUT = {
+  row: {
+    grid: "grid-cols-[auto_minmax(0,1fr)_auto]",
+    chips: "col-start-2 row-start-1 mt-0.5",
+    empty: "col-start-2 row-start-1 mt-2",
+    actions: "col-start-3",
+  },
+  stacked: {
+    grid: "grid-cols-[minmax(0,1fr)_auto]",
+    chips: "col-span-2 col-start-1 row-start-2 -mx-2",
+    empty: "col-span-2 col-start-1 row-start-2",
+    actions: "col-start-2",
+  },
+};
+
 const SHORTENED_CHIP_CAP: Record<AlertSeverity, string> = {
   critical: "",
   warning: "max-w-[min(20rem,100%)]",
@@ -85,7 +105,7 @@ export function PatientMedicalCard({
   notes: string;
   /** The blood type's symbol, or null when not recorded. */
   bloodType: string | null;
-  /** The page is two columns wide: open alerts flow in columns, the card's explanation goes on top. */
+  /** The page is two columns wide: the header is one row, open alerts flow in columns, the explanation goes on top. */
   wide: boolean;
   open: boolean;
   /** Whether the role may add, edit and remove alerts. */
@@ -100,12 +120,18 @@ export function PatientMedicalCard({
   const critical = alerts.some((alert) => alert.severity === "critical");
   const hasToggle = alerts.length > 0 || notes !== "";
   const description = <p className="text-xs/5 text-muted-foreground">{t("patients.alerts.description")}</p>;
+  const chipsBeside = useChipsBesideTitle();
+  const layout = wide && chipsBeside.fits ? HEADER_LAYOUT.row : HEADER_LAYOUT.stacked;
 
   return (
-    <Card className={cn("@container [--card-spacing:--spacing(2)]", critical && "ring-2 ring-destructive/55")}>
+    <Card className={cn("[--card-spacing:--spacing(2)]", critical && "ring-2 ring-destructive/55")}>
       <CardContent className="flex flex-col">
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 @max-[40rem]:grid-cols-[minmax(0,1fr)_auto]">
-          <h3 className="col-start-1 row-start-1 flex min-h-9 items-center gap-2 text-base font-medium whitespace-nowrap">
+        <div ref={chipsBeside.headerRef} className={cn("grid items-start gap-x-3 gap-y-2", layout.grid)}>
+          {/* Title and buttons keep their own width in both layouts, so measuring them never flips the layout back. */}
+          <h3
+            ref={chipsBeside.titleRef}
+            className="col-start-1 row-start-1 flex min-h-9 items-center gap-2 justify-self-start text-base font-medium whitespace-nowrap"
+          >
             <ShieldAlertIcon className={cn("size-5", critical ? "text-destructive" : "text-muted-foreground")} />
             {t("patients.alerts.title")}
           </h3>
@@ -115,7 +141,10 @@ export function PatientMedicalCard({
               aria-expanded={open}
               aria-controls={bodyId}
               onClick={onToggle}
-              className="relative col-start-2 row-start-1 mt-0.5 flex min-h-8 min-w-0 items-start gap-2 rounded-lg border border-transparent px-2 py-[5px] text-start text-sm outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 @max-[40rem]:col-span-2 @max-[40rem]:col-start-1 @max-[40rem]:row-start-2 @max-[40rem]:-mx-2 @max-[40rem]:mt-0"
+              className={cn(
+                "relative flex min-h-8 min-w-0 items-start gap-2 rounded-lg border border-transparent px-2 py-[5px] text-start text-sm outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                layout.chips,
+              )}
             >
               {open ? (
                 <span className="text-sm/5 font-medium text-muted-foreground">{t("patients.alerts.collapse")}</span>
@@ -125,11 +154,14 @@ export function PatientMedicalCard({
               <DisclosureChevron open={open} className="ms-auto mt-0.5" />
             </button>
           ) : (
-            <p className="col-start-2 row-start-1 mt-2 text-sm/5 text-muted-foreground @max-[40rem]:col-span-2 @max-[40rem]:col-start-1 @max-[40rem]:row-start-2 @max-[40rem]:mt-0">
+            <p className={cn("text-sm/5 text-muted-foreground", layout.empty)}>
               {t("patients.alerts.empty")}
             </p>
           )}
-          <div className="col-start-3 row-start-1 flex flex-wrap items-center justify-end gap-2 @max-[40rem]:col-start-2">
+          <div
+            ref={chipsBeside.actionsRef}
+            className={cn("row-start-1 flex flex-wrap items-center justify-end gap-2", layout.actions)}
+          >
             {/* Its own labelled box, never a chip (AC-109). */}
             <dl className="inline-flex h-9 items-center gap-2 rounded-lg border px-3">
               <dt className="text-xs text-muted-foreground">{t("patients.fields.bloodType")}</dt>
@@ -188,6 +220,40 @@ export function PatientMedicalCard({
       </CardContent>
     </Card>
   );
+}
+
+/** Whether the closed alerts fit beside the medical card's title and buttons, measured on the refs it returns. */
+function useChipsBesideTitle() {
+  const headerRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const [fits, setFits] = useState(true);
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const title = titleRef.current;
+    const actions = actionsRef.current;
+    if (!header || !title || !actions) return;
+    const measure = () =>
+      setFits(
+        chipsFitBesideTitle(
+          {
+            header: header.clientWidth,
+            title: title.getBoundingClientRect().width,
+            actions: actions.getBoundingClientRect().width,
+            gap: parseFloat(getComputedStyle(header).columnGap) || 0,
+          },
+          parseFloat(getComputedStyle(document.documentElement).fontSize),
+        ),
+      );
+    measure();
+    // The card's width changes with the window; the title's and buttons' with the language and the font.
+    const observer = new ResizeObserver(measure);
+    for (const element of [header, title, actions]) observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  return { headerRef, titleRef, actionsRef, fits };
 }
 
 /**

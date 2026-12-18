@@ -57,6 +57,26 @@ export function isWideLayout(width: number, rootFontSize: number): boolean {
   return width >= TWO_COLUMNS_FROM_REM * rootFontSize;
 }
 
+/** Room the closed alerts row needs beside the medical card's title and buttons; with less it takes a row of its own. */
+export const CHIPS_BESIDE_TITLE_MIN_REM = 28;
+
+/** Widths (px) of the medical card's header, its title, its buttons (blood type, "new alert") and the gap between them. */
+export interface MedicalHeaderWidths {
+  header: number;
+  title: number;
+  actions: number;
+  gap: number;
+}
+
+/**
+ * Whether the closed alerts row may sit between the medical card's title and buttons (D-031, BUG-002): only when the
+ * room left there is wide enough to keep it a thin row, whatever the language's title and button lengths.
+ */
+export function chipsFitBesideTitle(widths: MedicalHeaderWidths, rootFontSize: number): boolean {
+  const room = widths.header - widths.title - widths.actions - 2 * widths.gap;
+  return room >= CHIPS_BESIDE_TITLE_MIN_REM * rootFontSize;
+}
+
 /** Whether a closed alert chip may end its title in "…": never critical, warnings only past 40 characters (D-034, D-035). */
 export function mayShortenTitle(severity: AlertSeverity, title: string): boolean {
   if (severity === "critical") return false;

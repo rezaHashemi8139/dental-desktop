@@ -7,6 +7,7 @@ import {
   countLines,
   financeEntries,
   fitChips,
+  chipsFitBesideTitle,
   isWideLayout,
   mayShortenTitle,
   pageRows,
@@ -53,6 +54,23 @@ describe("workColumns", () => {
 test("isWideLayout switches at 55rem", () => {
   assert.equal(isWideLayout(879, 16), false);
   assert.equal(isWideLayout(880, 16), true);
+});
+
+describe("chipsFitBesideTitle", () => {
+  test("keeps the chips beside the title from 28rem of room (fa, 1280: 536 px left)", () => {
+    assert.equal(chipsFitBesideTitle({ header: 966, title: 140, actions: 266, gap: 12 }, 16), true);
+    assert.equal(chipsFitBesideTitle({ header: 878, title: 140, actions: 266, gap: 12 }, 16), true); // 448 px
+  });
+
+  test("moves them to a row of their own when the room is narrower (BUG-002)", () => {
+    assert.equal(chipsFitBesideTitle({ header: 877, title: 140, actions: 266, gap: 12 }, 16), false); // 447 px
+    // de, 1280: a longer title and buttons leave 372 px.
+    assert.equal(chipsFitBesideTitle({ header: 966, title: 230, actions: 340, gap: 12 }, 16), false);
+  });
+
+  test("scales with the root font size", () => {
+    assert.equal(chipsFitBesideTitle({ header: 966, title: 140, actions: 266, gap: 12 }, 20), false); // 536 < 560
+  });
 });
 
 describe("mayShortenTitle", () => {
