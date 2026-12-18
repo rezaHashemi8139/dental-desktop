@@ -1,46 +1,51 @@
-import { useCallback, useState, type ReactNode } from "react";
-import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
+import { Fragment, useCallback, useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import {
-  CalendarClockIcon,
-  FileTextIcon,
+  CalendarIcon,
   LoaderCircleIcon,
+  MailIcon,
+  MapPinIcon,
   PencilIcon,
-  PlusIcon,
-  ShieldAlertIcon,
-  StethoscopeIcon,
   Trash2Icon,
-  Undo2Icon,
-  WalletIcon,
+  TriangleAlertIcon,
+  UserIcon,
+  VenusAndMarsIcon,
+  type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
-import { useAppointments } from "@/lib/appointments";
-import { BLOOD_TYPE_SYMBOLS, formatFileNumber, getPatient, listLocalUsers, type LocalUser, type Patient } from "@/lib/patients";
-import { listMedicalAlerts, removeMedicalAlert, type AlertSeverity, type MedicalAlert } from "@/lib/medical-alerts";
+import { BLOOD_TYPE_SYMBOLS, formatFileNumber, getPatient, listLocalUsers, type Patient } from "@/lib/patients";
+import { listMedicalAlerts, removeMedicalAlert, type MedicalAlert } from "@/lib/medical-alerts";
+import { isWideLayout, workColumns, type WorkSection } from "@/lib/patient-page";
 import type { PaymentKind } from "@/lib/payments";
 import { cn } from "@/lib/utils";
 import { AppointmentDialog } from "@/components/appointment-dialog";
-import { AppointmentList } from "@/components/appointment-list";
 import { MedicalAlertDialog } from "@/components/medical-alert-dialog";
 import { PatientDialog } from "@/components/patient-dialog";
+import { PatientMedicalCard } from "@/components/patient-medical-card";
 import {
+  CollapsibleBody,
   defaultDoctor,
   defaultPerformer,
-  PATIENT_PAGE_CLASS,
+  DisclosureChevron,
   PatientBackLink,
   PatientPageStatus,
   usePatientData,
 } from "@/components/patient-parts";
+import {
+  AppointmentsSection,
+  FinanceSection,
+  TreatmentsSection,
+} from "@/components/patient-work-sections";
 import { PaymentDialog } from "@/components/payment-dialog";
 import { SyncBadge } from "@/components/sync-badge";
 import { TreatmentDialog } from "@/components/treatment-dialog";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const patientRoute = getRouteApi("/app/patients/$patientId");
@@ -54,18 +59,66 @@ type Open =
   | { kind: "alert"; alert?: MedicalAlert }
   | { kind: "removeAlert"; alert: MedicalAlert };
 
+/** What the user opened and paged on a patient's page. */
+interface PatientView {
+  detailsOpen: boolean;
+  alertsOpen: boolean;
+  treatmentsPage: number;
+  financePage: number;
+}
+
+/** Every patient page opens with both disclosures closed, on the first page of each list (D-025, D-027). */
+const INITIAL_VIEW: PatientView = { detailsOpen: false, alertsOpen: false, treatmentsPage: 1, financePage: 1 };
+
 /**
- * /patients/$patientId: one patient's details and medical alerts (shared with
- * every clinic, the most serious first), where treatments, payments, refunds and appointments
- * are recorded, with the way to their treatment record (every clinic) and their
- * financial record (this computer only).
+ * The view of the patient shown (`patientId`, undefined while none is): kept while their page stays open
+ * (syncs, saves, dialogs), back to INITIAL_VIEW whenever another patient is shown, and never stored anywhere
+ * (D-025, AC-83, AC-115). The route keeps this component when only the patient changes, so the view remembers
+ * whose it is; `keepFor` carries it to the patient's new id after an identity code correction (AC-22).
+ */
+function usePatientView(patientId: string | undefined) {
+  const [state, setState] = useState({ patientIds: patientId ? [patientId] : [], view: INITIAL_VIEW });
+  if (patientId && !state.patientIds.includes(patientId)) setState({ patientIds: [patientId], view: INITIAL_VIEW });
+  const view = patientId && state.patientIds.includes(patientId) ? state.view : INITIAL_VIEW;
+  const update = (change: Partial<PatientView>) =>
+    setState((previous) => ({ ...previous, view: { ...previous.view, ...change } }));
+  const keepFor = (newId: string) =>
+    setState((previous) => ({ ...previous, patientIds: [...previous.patientIds, newId] }));
+  return { view, update, keepFor };
+}
+
+/**
+ * Whether the page is wide enough for two columns (D-022), from its own width: a callback ref for the
+ * page's element and the answer. Measured before the first paint, so the layout never flips on screen.
+ */
+function useWideLayout() {
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    if (!element) return;
+    const update = () =>
+      setWide(isWideLayout(element.clientWidth, parseFloat(getComputedStyle(document.documentElement).fontSize)));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return [setElement, wide] as const;
+}
+
+/**
+ * /patients/$patientId: one patient: who they are, their medical alerts (shared with every clinic, the most
+ * serious first), and the work on them in this clinic: appointments, latest treatments and their account on
+ * this computer, each with what can be recorded there, laid out in the role's order (D-022, AC-73).
  */
 export function PatientPage() {
-  const { t } = useTranslation();
   const session = useSession();
   const navigate = useNavigate();
   const { patientId } = patientRoute.useParams();
   const [open, setOpen] = useState<Open | null>(null);
+  // Bumped after a treatment or payment is saved here, so the treatments and finance sections read again.
+  const [recordsRevision, setRecordsRevision] = useState(0);
+  const [pageRef, wide] = useWideLayout();
   const { data, error, reload } = usePatientData(
     useCallback(async () => {
       const [patient, alerts, users] = await Promise.all([
@@ -76,6 +129,7 @@ export function PatientPage() {
       return { patient, alerts, users };
     }, [patientId]),
   );
+  const { view, update, keepFor } = usePatientView(data?.patient?.id);
 
   if (!session) return null;
   if (error || !data?.patient) return <PatientPageStatus error={error} loading={!data} />;
@@ -87,76 +141,97 @@ export function PatientPage() {
     close();
     void reload();
   };
+  const recordSaved = () => {
+    close();
+    setRecordsRevision((revision) => revision + 1);
+    update({ treatmentsPage: 1, financePage: 1 });
+  };
+  const access = {
+    appointments: can(session, "appointments.view"),
+    treatments: can(session, "treatments.view"),
+    finance: can(session, "finance.view"),
+    financeRecord: can(session, "finance.record"),
+    treatmentsCreate: can(session, "treatments.create"),
+  };
+  // One main action per page: "new treatment" when the role has it, otherwise "record payment".
+  const treatmentIsPrimary = access.treatments && access.treatmentsCreate;
+  const sections: Record<WorkSection, ReactNode> = {
+    appointments: (
+      <AppointmentsSection
+        patientId={patient.id}
+        users={users}
+        onAdd={can(session, "appointments.create") ? () => setOpen({ kind: "appointment" }) : undefined}
+      />
+    ),
+    treatments: (
+      <TreatmentsSection
+        patientId={patient.id}
+        users={users}
+        revision={recordsRevision}
+        page={view.treatmentsPage}
+        onPageChange={(page) => update({ treatmentsPage: page })}
+        onAdd={access.treatmentsCreate ? () => setOpen({ kind: "treatment" }) : undefined}
+        isPrimary={treatmentIsPrimary}
+      />
+    ),
+    finance: (
+      <FinanceSection
+        patientId={patient.id}
+        revision={recordsRevision}
+        page={view.financePage}
+        onPageChange={(page) => update({ financePage: page })}
+        onPayment={access.financeRecord ? () => setOpen({ kind: "payment", paymentKind: "payment" }) : undefined}
+        onRefund={access.financeRecord ? () => setOpen({ kind: "payment", paymentKind: "refund" }) : undefined}
+        isPrimary={!treatmentIsPrimary}
+      />
+    ),
+  };
+  // The sections are rendered in the order they are seen, so Tab and screen readers follow the screen (AC-34).
+  const columns = workColumns(access, wide);
 
   return (
-    <div className={PATIENT_PAGE_CLASS}>
+    // Keyed by patient: another patient's page starts fresh, with no motion from the previous one (AC-106).
+    <div key={patient.id} ref={pageRef} data-page-align="top" className="flex w-full max-w-7xl flex-col gap-3">
       <PatientBackLink />
-      <PatientDetails patient={patient} onEdit={can(session, "patients.edit") ? () => setOpen({ kind: "edit" }) : undefined} />
+      <PatientDetails
+        patient={patient}
+        detailsOpen={view.detailsOpen}
+        onDetailsToggle={() => update({ detailsOpen: !view.detailsOpen })}
+        onEdit={can(session, "patients.edit") ? () => setOpen({ kind: "edit" }) : undefined}
+      />
 
-      <MedicalAlertsCard
+      <PatientMedicalCard
         alerts={alerts}
+        notes={patient.medicalNotes}
+        bloodType={patient.bloodType ? BLOOD_TYPE_SYMBOLS[patient.bloodType] : null}
+        wide={wide}
+        open={view.alertsOpen}
         canChange={can(session, "patients.alerts")}
+        onToggle={() => update({ alertsOpen: !view.alertsOpen })}
         onAdd={() => setOpen({ kind: "alert" })}
         onEdit={(alert) => setOpen({ kind: "alert", alert })}
         onRemove={(alert) => setOpen({ kind: "removeAlert", alert })}
       />
 
-      {can(session, "appointments.view") && (
-        <AppointmentsCard
-          patientId={patient.id}
-          users={users}
-          onAdd={can(session, "appointments.create") ? () => setOpen({ kind: "appointment" }) : undefined}
-        />
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        {can(session, "treatments.view") && (
-          <RecordCard
-            icon={<StethoscopeIcon className="size-4 text-muted-foreground" />}
-            title={t("patients.records.treatments.title")}
-            description={t("patients.records.treatments.summary")}
-            link={
-              <Link to="/patients/$patientId/treatments" params={{ patientId }}>
-                <FileTextIcon data-icon="inline-start" />
-                {t("patients.records.treatments.open")}
-              </Link>
-            }
-          >
-            {can(session, "treatments.create") && (
-              <Button onClick={() => setOpen({ kind: "treatment" })}>
-                <PlusIcon data-icon="inline-start" />
-                {t("treatments.add")}
-              </Button>
-            )}
-          </RecordCard>
-        )}
-        {can(session, "finance.view") && (
-          <RecordCard
-            icon={<WalletIcon className="size-4 text-muted-foreground" />}
-            title={t("patients.records.finance.title")}
-            description={t("patients.records.finance.summary")}
-            link={
-              <Link to="/patients/$patientId/finance" params={{ patientId }}>
-                <FileTextIcon data-icon="inline-start" />
-                {t("patients.records.finance.open")}
-              </Link>
-            }
-          >
-            {can(session, "finance.record") && (
-              <>
-                <Button onClick={() => setOpen({ kind: "payment", paymentKind: "payment" })}>
-                  <PlusIcon data-icon="inline-start" />
-                  {t("payments.add")}
-                </Button>
-                <Button variant="outline" onClick={() => setOpen({ kind: "payment", paymentKind: "refund" })}>
-                  <Undo2Icon data-icon="inline-start" />
-                  {t("payments.addRefund")}
-                </Button>
-              </>
-            )}
-          </RecordCard>
-        )}
-      </div>
+      {columns.length > 0 &&
+        (wide ? (
+          // Two equal columns, aligned at the top, never stretched to each other (AC-80).
+          <div className="grid grid-cols-2 items-start gap-3">
+            {columns.map((column) => (
+              <div key={column.join()} className={cn("flex min-w-0 flex-col gap-3", columns.length === 1 && "col-span-2")}>
+                {column.map((section) => (
+                  <Fragment key={section}>{sections[section]}</Fragment>
+                ))}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {columns[0].map((section) => (
+              <Fragment key={section}>{sections[section]}</Fragment>
+            ))}
+          </div>
+        ))}
 
       <PatientDialog
         open={open?.kind === "edit"}
@@ -164,9 +239,11 @@ export function PatientPage() {
         patient={patient}
         onSaved={(changed) => {
           close();
-          // A corrected code gives the patient a new id.
-          if (changed.id !== patient.id) navigate({ to: "/patients/$patientId", params: { patientId: changed.id }, replace: true });
-          else void reload();
+          // A corrected code gives the patient a new id; the page keeps what the user opened (AC-22).
+          if (changed.id !== patient.id) {
+            keepFor(changed.id);
+            navigate({ to: "/patients/$patientId", params: { patientId: changed.id }, replace: true });
+          } else void reload();
         }}
       />
       <TreatmentDialog
@@ -177,7 +254,7 @@ export function PatientPage() {
         canChangeFee
         users={users}
         defaultPerformer={defaultPerformer(session, users)}
-        onSaved={close}
+        onSaved={recordSaved}
       />
       <AppointmentDialog
         open={open?.kind === "appointment"}
@@ -194,7 +271,7 @@ export function PatientPage() {
         patientId={patient.id}
         patientName={name}
         kind={open?.kind === "payment" ? open.paymentKind : "payment"}
-        onSaved={close}
+        onSaved={recordSaved}
       />
       <MedicalAlertDialog
         open={open?.kind === "alert"}
@@ -209,113 +286,55 @@ export function PatientPage() {
   );
 }
 
-/** One of the patient's records: what can be recorded in it here, and the way to the whole record. */
-function RecordCard({
-  icon,
-  title,
-  description,
-  link,
-  children,
+/**
+ * Who the patient is (D-016, D-035): name, identifiers and phones, the way to edit them (`onEdit`, if the role
+ * allows) and, folded away, their other details. No medical alert is shown here.
+ */
+function PatientDetails({
+  patient,
+  detailsOpen,
+  onDetailsToggle,
+  onEdit,
 }: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  /** A <Link> to the record's page. */
-  link: ReactNode;
-  /** Buttons that record something in it, if the role allows any. */
-  children?: ReactNode;
+  patient: Patient;
+  detailsOpen: boolean;
+  onDetailsToggle: () => void;
+  onEdit?: () => void;
 }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          {icon}
-          {title}
-        </CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardContent className="mt-auto flex flex-wrap gap-2">
-        {children}
-        <Button asChild variant="outline">
-          {link}
-        </Button>
-      </CardContent>
-    </Card>
-  );
-}
-
-/** The patient's appointments with this clinic from today on, and the way to book one (`onAdd`, if the role allows). */
-function AppointmentsCard({ patientId, users, onAdd }: { patientId: string; users: LocalUser[]; onAdd?: () => void }) {
-  const { t } = useTranslation();
-  const [from] = useState(() => new Date().setHours(0, 0, 0, 0));
-  const appointments = useAppointments({ from, to: Number.MAX_SAFE_INTEGER, patientId });
-  return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <CardTitle className="flex items-center gap-2">
-              <CalendarClockIcon className="size-5 text-muted-foreground" />
-              {t("appointments.title")}
-            </CardTitle>
-            <CardDescription>{t("appointments.patientDescription")}</CardDescription>
-          </div>
-          {onAdd && (
-            <Button variant="outline" onClick={onAdd}>
-              <PlusIcon data-icon="inline-start" />
-              {t("appointments.add")}
-            </Button>
-          )}
-        </div>
-      </CardHeader>
-      <CardContent>
-        {appointments?.length ? (
-          <AppointmentList appointments={appointments} users={users} view="patient" />
-        ) : (
-          <p className="text-sm text-muted-foreground">{t("appointments.empty")}</p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-/** The patient's details, and the way to edit them (`onEdit`, if the role allows). */
-function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit?: () => void }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
-  const formatDate = useFormatDate();
-  const genderLabel = patient.gender ? t(`patients.gender.${patient.gender}`) : null;
-  const bloodTypeLabel = patient.bloodType ? BLOOD_TYPE_SYMBOLS[patient.bloodType] : null;
-  // A plain date: shown as that day wherever the computer is.
-  const birthDate = patient.birthDate ? formatDate(new Date(patient.birthDate), { dateStyle: "long", timeZone: "UTC" }) : null;
-  const rows: { label: string; value: string | null; latin?: boolean }[] = [
-    { label: t("patients.fields.fatherName"), value: patient.fatherName || null },
-    { label: t("patients.fields.birthDate"), value: birthDate },
-    { label: t("patients.fields.gender"), value: genderLabel },
-    { label: t("patients.fields.bloodType"), value: bloodTypeLabel, latin: true },
+  const identifiers: { label: string; value: string | null; latin?: boolean }[] = [
+    { label: t("patients.fields.fileNumber"), value: formatFileNumber(patient.fileNumber, language.code) },
+    { label: t("patients.fields.identityCode"), value: patient.identity, latin: true },
     { label: t("patients.fields.phone"), value: patient.phone || null, latin: true },
     { label: t("patients.fields.landline"), value: patient.landline || null, latin: true },
-    { label: t("patients.fields.email"), value: patient.email || null, latin: true },
-    { label: t("patients.fields.address"), value: patient.address || null },
   ];
 
   return (
-    <Card>
+    <Card size="sm">
       <CardHeader>
         <div className="flex flex-wrap items-start gap-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <CardTitle className="flex flex-wrap items-center gap-2">
-              {patient.firstName} {patient.lastName}
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h2 className="flex flex-wrap items-center gap-2 text-xl/7 font-semibold">
+              <span dir="auto" className="[overflow-wrap:anywhere]">
+                {patient.firstName} {patient.lastName}
+              </span>
               <SyncBadge state={patient.syncState} />
-            </CardTitle>
-            <CardDescription className="flex flex-wrap gap-x-4 gap-y-1">
-              <span>
-                {t("patients.fields.fileNumber")}: {formatFileNumber(patient.fileNumber, language.code)}
-              </span>
-              <span>
-                {t("patients.fields.identityCode")}: <span dir="ltr">{patient.identity}</span>
-              </span>
-            </CardDescription>
+            </h2>
+            <dl className="flex flex-wrap gap-x-5 gap-y-0.5 text-sm">
+              {identifiers.map((row) => (
+                <div key={row.label} className="flex gap-1">
+                  <dt className="text-muted-foreground">{row.label}:</dt>
+                  {row.value ? (
+                    <dd dir={row.latin ? "ltr" : undefined} className="font-medium">
+                      {row.value}
+                    </dd>
+                  ) : (
+                    <dd className="text-muted-foreground">{t("patients.notGiven")}</dd>
+                  )}
+                </div>
+              ))}
+            </dl>
           </div>
           {onEdit && (
             <Button variant="outline" onClick={onEdit}>
@@ -325,159 +344,89 @@ function PatientDetails({ patient, onEdit }: { patient: Patient; onEdit?: () => 
           )}
         </div>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
+      <CardContent className="flex flex-col gap-3">
         {patient.syncState === "rejected" && (
           <Alert variant="destructive">
+            <TriangleAlertIcon />
             <AlertDescription>{t("patients.sync.rejectedHint")}</AlertDescription>
           </Alert>
         )}
-        <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-          {rows.map((row) => (
-            <div key={row.label} className="flex flex-col gap-0.5">
-              <dt className="text-xs text-muted-foreground">{row.label}</dt>
-              {/* Latin text keeps its own direction but lines up with the rest. */}
-              <dd
-                dir={row.latin && row.value ? "ltr" : undefined}
-                className={row.latin && row.value ? "break-all rtl:text-end" : "whitespace-pre-wrap"}
-              >
-                {row.value ?? <span className="text-muted-foreground">{t("patients.notGiven")}</span>}
-              </dd>
+        <OtherDetails patient={patient} open={detailsOpen} onToggle={onDetailsToggle} />
+      </CardContent>
+    </Card>
+  );
+}
+
+/** The patient's other details as a disclosure (D-021), closed on every page opening. */
+function OtherDetails({ patient, open, onToggle }: { patient: Patient; open: boolean; onToggle: () => void }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const bodyId = useId();
+  // A plain date: shown as that day wherever the computer is.
+  const birthDate = patient.birthDate ? formatDate(new Date(patient.birthDate), { dateStyle: "long", timeZone: "UTC" }) : null;
+  const fields: { key: string; icon: LucideIcon; label: string; value: string | null; className?: string; latin?: boolean }[] = [
+    { key: "father", icon: UserIcon, label: t("patients.fields.fatherName"), value: patient.fatherName || null },
+    { key: "birth", icon: CalendarIcon, label: t("patients.fields.birthDate"), value: birthDate },
+    {
+      key: "gender",
+      icon: VenusAndMarsIcon,
+      label: t("patients.fields.gender"),
+      value: patient.gender ? t(`patients.gender.${patient.gender}`) : null,
+    },
+    { key: "email", icon: MailIcon, label: t("patients.fields.email"), value: patient.email || null, className: "basis-full", latin: true },
+    {
+      key: "address",
+      icon: MapPinIcon,
+      label: t("patients.fields.address"),
+      value: patient.address || null,
+      className: "basis-full @min-[47.5rem]:col-start-3 @min-[47.5rem]:row-span-2 @min-[47.5rem]:row-start-1",
+    },
+  ];
+  // Nothing to open for: the closed line says so (AC-86).
+  const allEmpty = fields.every((field) => !field.value);
+  const emptyHint = allEmpty && !open;
+
+  return (
+    <div className="@container border-t pt-2">
+      <h3>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className="-ms-2 inline-flex h-7 max-w-full items-center gap-1.5 rounded-lg border border-transparent px-2 text-sm font-medium outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <span>
+            {t("patients.otherDetailsTitle")}
+            {emptyHint && ":"}
+          </span>
+          {emptyHint && <span className="font-normal text-muted-foreground">{t("patients.notGiven")}</span>}
+          <DisclosureChevron open={open} />
+        </button>
+      </h3>
+      <CollapsibleBody id={bodyId} open={open}>
+        <dl className="flex flex-wrap gap-x-6 gap-y-0.5 pt-1 text-sm @min-[47.5rem]:grid @min-[47.5rem]:grid-flow-col @min-[47.5rem]:grid-cols-[minmax(0,max-content)_minmax(0,max-content)_minmax(14rem,1fr)] @min-[47.5rem]:grid-rows-2 @min-[47.5rem]:gap-x-8">
+          {fields.map((field) => (
+            <div key={field.key} className={cn("flex min-w-0 gap-1.5", field.className)}>
+              <dt className="flex shrink-0 items-start gap-1.5 text-muted-foreground">
+                <field.icon className="mt-1 size-3.5" />
+                {field.label}:
+              </dt>
+              {field.value ? (
+                <dd
+                  dir={field.latin ? "ltr" : "auto"}
+                  className="min-w-0 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
+                >
+                  {field.value}
+                </dd>
+              ) : (
+                <dd className="text-muted-foreground">{t("patients.notGiven")}</dd>
+              )}
             </div>
           ))}
         </dl>
-        {patient.medicalNotes && (
-          <Alert>
-            <StethoscopeIcon />
-            <AlertTitle>{t("patients.fields.medicalNotes")}</AlertTitle>
-            <AlertDescription className="whitespace-pre-wrap">{patient.medicalNotes}</AlertDescription>
-          </Alert>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-/** How each severity looks: the badge, and the edge of the alert's row. */
-const SEVERITY_STYLES: Record<AlertSeverity, { badge: "destructive" | "secondary"; badgeClass?: string; edge: string }> = {
-  critical: { badge: "destructive", edge: "border-s-destructive" },
-  warning: {
-    badge: "secondary",
-    badgeClass: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
-    edge: "border-s-amber-500",
-  },
-  // The blue of the "info" Alert (src/components/ui/alert.tsx).
-  info: {
-    badge: "secondary",
-    badgeClass: "bg-sky-100 text-sky-900 dark:bg-sky-950/60 dark:text-sky-200",
-    edge: "border-s-sky-500",
-  },
-};
-
-/** What a doctor must know before treating the patient: their current alerts, changed only if the role allows (`canChange`). */
-function MedicalAlertsCard({
-  alerts,
-  canChange,
-  onAdd,
-  onEdit,
-  onRemove,
-}: {
-  alerts: MedicalAlert[];
-  canChange: boolean;
-  onAdd: () => void;
-  onEdit: (alert: MedicalAlert) => void;
-  onRemove: (alert: MedicalAlert) => void;
-}) {
-  const { t } = useTranslation();
-  const critical = alerts.some((alert) => alert.severity === "critical");
-  return (
-    <Card className={cn(critical && "ring-destructive/50")}>
-      <CardHeader>
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <CardTitle className="flex items-center gap-2">
-              <ShieldAlertIcon className={cn("size-5", critical ? "text-destructive" : "text-muted-foreground")} />
-              {t("patients.alerts.title")}
-            </CardTitle>
-            <CardDescription>{t("patients.alerts.description")}</CardDescription>
-          </div>
-          {canChange && (
-            <Button variant="outline" onClick={onAdd}>
-              <PlusIcon data-icon="inline-start" />
-              {t("patients.alerts.add")}
-            </Button>
-          )}
-        </div>
-      </CardHeader>
-      <CardContent>
-        {alerts.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("patients.alerts.empty")}</p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {alerts.map((alert) => (
-              <MedicalAlertRow
-                key={alert.entryId}
-                alert={alert}
-                canChange={canChange}
-                onEdit={() => onEdit(alert)}
-                onRemove={() => onRemove(alert)}
-              />
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function MedicalAlertRow({
-  alert,
-  canChange,
-  onEdit,
-  onRemove,
-}: {
-  alert: MedicalAlert;
-  canChange: boolean;
-  onEdit: () => void;
-  onRemove: () => void;
-}) {
-  const { t } = useTranslation();
-  const formatDate = useFormatDate();
-  const style = SEVERITY_STYLES[alert.severity];
-  return (
-    <li className={cn("flex items-start gap-3 rounded-lg border border-s-4 p-3 text-sm", style.edge)}>
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={style.badge} className={style.badgeClass}>
-            {t(`patients.alerts.severities.${alert.severity}`)}
-          </Badge>
-          <Badge variant="outline">{t(`patients.alerts.categories.${alert.category}`)}</Badge>
-          <span className="font-medium">{alert.title}</span>
-          <SyncBadge state={alert.syncState} />
-        </div>
-        {alert.details && <p className="text-xs whitespace-pre-wrap text-muted-foreground">{alert.details}</p>}
-        {/* When only: who and where it was recorded is for the admin panel. */}
-        <div className="text-xs text-muted-foreground">
-          {t("patients.alerts.recordedOn", { date: formatDate(alert.recordedAt, { dateStyle: "medium" }) })}
-        </div>
-      </div>
-      {canChange && (
-        <>
-          <Button variant="ghost" size="icon-sm" aria-label={t("patients.alerts.edit")} title={t("patients.alerts.edit")} onClick={onEdit}>
-            <PencilIcon />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-destructive"
-            aria-label={t("patients.alerts.remove")}
-            title={t("patients.alerts.remove")}
-            onClick={onRemove}
-          >
-            <Trash2Icon />
-          </Button>
-        </>
-      )}
-    </li>
+      </CollapsibleBody>
+    </div>
   );
 }
 

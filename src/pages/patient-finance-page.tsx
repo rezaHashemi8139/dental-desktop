@@ -30,6 +30,7 @@ import {
   PatientPageStatus,
   PatientRecordHeader,
   TreatmentName,
+  useDebtTotals,
   usePatientData,
   userNameIn,
 } from "@/components/patient-parts";
@@ -175,15 +176,7 @@ function DebtsCard({
 }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
-  const { balance, discounted, debt } = payments;
-  const totals = [
-    { label: t("debts.totals.fees"), value: list.total, className: undefined },
-    { label: t("payments.totals.balance"), value: balance, className: "text-emerald-700 dark:text-emerald-400" },
-    ...(discounted > 0 ? [{ label: t("payments.totals.discounted"), value: discounted }] : []),
-    debt < 0
-      ? { label: t("debts.totals.credit"), value: -debt, className: "text-emerald-700 dark:text-emerald-400" }
-      : { label: t("debts.totals.remaining"), value: debt, className: debt > 0 ? "text-destructive" : undefined },
-  ];
+  const { parts, result } = useDebtTotals()(list, payments);
 
   return (
     <Card>
@@ -195,7 +188,7 @@ function DebtsCard({
         <CardDescription>{t("debts.description")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <MoneyTotals totals={totals} />
+        <MoneyTotals totals={[...parts, result]} />
         {list.fees.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t("debts.empty")}</p>
         ) : (
