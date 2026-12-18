@@ -137,14 +137,22 @@ export type FinanceEntry =
   | { kind: "charge"; at: number; fee: TreatmentFee }
   | { kind: "payment" | "refund"; at: number; payment: Payment };
 
+/** The local calendar day of a moment, as the time of its midnight. */
+function localDay(at: number): number {
+  return new Date(at).setHours(0, 0, 0, 0);
+}
+
 /**
- * Fees and payments as one list, newest first: a charge by its treatment date, a payment or refund
- * by when it was paid; on a tie payments and refunds come first, each in its own list's order (AC-62).
+ * Fees and payments as one list, newest date first, by the date each row shows: a charge by its treatment date,
+ * a payment or refund by when it was paid, both as local calendar days. On the same date every payment and refund
+ * comes before every charge, whatever time of day the treatment has stored (it is not shown); within each kind the
+ * lists keep the finance page's order (AC-62, PRODUCT-011).
  */
 export function financeEntries(fees: TreatmentFee[], payments: Payment[]): FinanceEntry[] {
   const moves: FinanceEntry[] = payments.map((payment) => ({ kind: payment.kind, at: payment.paidAt, payment }));
   const charges: FinanceEntry[] = fees.map((fee) => ({ kind: "charge", at: fee.performedAt, fee }));
-  return [...moves, ...charges].sort((a, b) => b.at - a.at);
+  // A stable sort by day alone keeps moves before charges and each list's own order within a day.
+  return [...moves, ...charges].sort((a, b) => localDay(b.at) - localDay(a.at));
 }
 
 /** The page of a paged list to show: `page` clamped to the pages there are (counted from 1). */

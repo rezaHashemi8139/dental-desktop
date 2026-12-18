@@ -136,19 +136,33 @@ describe("financeEntries", () => {
   const payment = (id: string, kind: "payment" | "refund", paidAt: number) => ({ id, kind, paidAt }) as Payment;
   const fee = (treatmentId: string, performedAt: number) => ({ treatmentId, performedAt }) as TreatmentFee;
 
-  test("lists newest first, payments before charges on a tie, each list's order kept", () => {
+  // Local times, so the tests hold in any time zone.
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime();
+  const ids = (entries: ReturnType<typeof financeEntries>) =>
+    entries.map((entry) => (entry.kind === "charge" ? entry.fee.treatmentId : entry.payment.id));
+
+  test("lists newest date first, payments and refunds before charges on a date, each list's order kept", () => {
     const entries = financeEntries(
-      [fee("t1", 300), fee("t2", 100)],
-      [payment("p1", "payment", 300), payment("p2", "refund", 300), payment("p3", "payment", 200)],
+      [fee("t1", at(18, 10)), fee("t2", at(16, 9))],
+      [payment("p1", "payment", at(18, 10)), payment("p2", "refund", at(18, 9)), payment("p3", "payment", at(17, 12))],
     );
-    assert.deepEqual(
-      entries.map((entry) => (entry.kind === "charge" ? entry.fee.treatmentId : entry.payment.id)),
-      ["p1", "p2", "t1", "p3", "t2"],
-    );
+    assert.deepEqual(ids(entries), ["p1", "p2", "t1", "p3", "t2"]);
     assert.deepEqual(
       entries.map((entry) => entry.kind),
       ["payment", "refund", "charge", "payment", "charge"],
     );
+  });
+
+  test("a payment is above a charge of the same date whatever the treatment's hidden time (PRODUCT-011)", () => {
+    for (const chargeHour of [0, 10, 14, 23]) {
+      const entries = financeEntries([fee("t1", at(18, chargeHour))], [payment("p1", "payment", at(18, 9))]);
+      assert.deepEqual(ids(entries), ["p1", "t1"], `charge at ${chargeHour}:00`);
+    }
+  });
+
+  test("a charge of a later date is above an earlier payment, however late that payment was", () => {
+    const entries = financeEntries([fee("t1", at(18, 0))], [payment("p1", "payment", at(17, 23))]);
+    assert.deepEqual(ids(entries), ["t1", "p1"]);
   });
 });
 
