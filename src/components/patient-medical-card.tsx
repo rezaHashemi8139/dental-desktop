@@ -171,7 +171,8 @@ export function PatientMedicalCard({
                   </ul>
                 )}
                 {notes && (
-                  <Alert>
+                  // Read when reached, not announced on opening: the component's default role is "alert" (SEC N-2).
+                  <Alert role="note">
                     <StethoscopeIcon />
                     <AlertTitle>{t("patients.fields.medicalNotes")}</AlertTitle>
                     <AlertDescription dir="auto" className="whitespace-pre-wrap text-foreground">
@@ -313,7 +314,8 @@ function AlertChip({ alert, fitPart }: { alert: MedicalAlert; fitPart?: "kept" |
       data-fit={fitPart}
       title={tooltip}
       className={cn(
-        "max-w-full min-w-0",
+        // Icons keep their size when a long title wraps.
+        "max-w-full min-w-0 [&>svg]:shrink-0",
         style.chip,
         shortened ? SHORTENED_CHIP_CAP[alert.severity] : FULL_TITLE_CHIP,
         alert.syncState === "rejected" && "border-destructive",
@@ -391,14 +393,20 @@ function MedicalAlertRow({
       </div>
       {canChange && (
         <>
-          <Button variant="ghost" size="icon-sm" aria-label={t("patients.alerts.edit")} title={t("patients.alerts.edit")} onClick={onEdit}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("patients.alerts.editNamed", { title: alert.title })}
+            title={t("patients.alerts.edit")}
+            onClick={onEdit}
+          >
             <PencilIcon />
           </Button>
           <Button
             variant="ghost"
             size="icon-sm"
             className="text-destructive"
-            aria-label={t("patients.alerts.remove")}
+            aria-label={t("patients.alerts.removeNamed", { title: alert.title })}
             title={t("patients.alerts.remove")}
             onClick={onRemove}
           >
