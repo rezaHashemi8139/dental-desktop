@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowRightIcon, LoaderCircleIcon } from "lucide-react";
+import { ArrowRightIcon, ChevronDownIcon, LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Session } from "@/auth/session";
 import { can } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import type { LocalUser, Patient, Treatment } from "@/lib/patients";
+import type { PaymentList } from "@/lib/payments";
 import { useSyncStatus } from "@/lib/sync";
+import type { TreatmentFeeList } from "@/lib/treatment-fees";
+import { cn } from "@/lib/utils";
+import { OWED_CLASS, PAID_CLASS, type MoneyTotal } from "@/components/expense-parts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -153,6 +157,70 @@ export function PatientRecordHeader({
   );
 }
 
+/** What the patient owes, as the finance page's debts card shows it: the parts, then what is left or the patient's credit. */
+export function useDebtTotals() {
+  const { t } = useTranslation();
+  return (fees: TreatmentFeeList, payments: PaymentList): { parts: MoneyTotal[]; result: MoneyTotal } => {
+    const { balance, discounted, debt } = payments;
+    return {
+      parts: [
+        { label: t("debts.totals.fees"), value: fees.total },
+        { label: t("payments.totals.balance"), value: balance, className: PAID_CLASS },
+        ...(discounted > 0 ? [{ label: t("payments.totals.discounted"), value: discounted }] : []),
+      ],
+      result:
+        debt < 0
+          ? { label: t("debts.totals.credit"), value: -debt, className: PAID_CLASS }
+          : { label: t("debts.totals.remaining"), value: debt, className: debt > 0 ? OWED_CLASS : undefined },
+    };
+  };
+}
+
+/** The chevron of a disclosure's toggle: down when closed, up when open, turning unless motion is reduced. */
+export function DisclosureChevron({ open, className }: { open: boolean; className?: string }) {
+  return (
+    <ChevronDownIcon
+      aria-hidden
+      className={cn(
+        "size-4 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
+        open && "rotate-180",
+        className,
+      )}
+    />
+  );
+}
+
+/**
+ * The body of a disclosure: it grows and fades in when `open` and shrinks away when closed, at once when the
+ * system reduces motion (D-033). Closed, its content is neither shown, reachable with Tab nor read aloud.
+ * A transition reverses from where it is, so a second click mid-way never jumps.
+ */
+export function CollapsibleBody({ id, open, children }: { id: string; open: boolean; children: ReactNode }) {
+  return (
+    <div
+      id={id}
+      inert={!open}
+      className={cn(
+        "grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out motion-reduce:transition-none",
+        open ? "visible grid-rows-[1fr] opacity-100" : "invisible grid-rows-[0fr] opacity-0",
+      )}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
+/** The line shown where data is still being read. */
+export function LoadingLine() {
+  const { t } = useTranslation();
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted-foreground">
+      <LoaderCircleIcon className="size-4 animate-spin" />
+      {t("patients.loading")}
+    </p>
+  );
+}
+
 /** What a patient page shows instead of the patient: an error, loading, or that there is no such patient. */
 export function PatientPageStatus({
   backTo,
@@ -165,14 +233,7 @@ export function PatientPageStatus({
   loading: boolean;
 }) {
   const { t } = useTranslation();
-  if (!error && loading) {
-    return (
-      <p className="flex items-center gap-2 text-sm text-muted-foreground">
-        <LoaderCircleIcon className="size-4 animate-spin" />
-        {t("patients.loading")}
-      </p>
-    );
-  }
+  if (!error && loading) return <LoadingLine />;
   return (
     <div className={PATIENT_PAGE_CLASS}>
       <PatientBackLink patientId={backTo} />

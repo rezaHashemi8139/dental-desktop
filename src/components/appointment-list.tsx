@@ -56,7 +56,7 @@ export function AppointmentList({
           return (
             <li
               key={appointment.id}
-              className={cn("flex gap-3 text-sm", compact ? "items-center px-3 py-0.5" : "items-start p-3")}
+              className={cn("flex gap-3 text-sm", compact ? "items-center px-3 py-0.5" : "items-start px-3 py-2")}
             >
               {compact ? (
                 <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -73,12 +73,12 @@ export function AppointmentList({
                   <SyncBadge state={appointment.syncState} />
                 </div>
               ) : (
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium tabular-nums">{when(appointment)}</span>
+                    <span className="text-[13px]/5.5 font-medium tabular-nums">{when(appointment)}</span>
                     <SyncBadge state={appointment.syncState} />
                   </div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="text-xs/5 text-muted-foreground">
                     {t("appointments.doctor", {
                       name: appointment.doctorId ? (doctor ?? t("treatments.performedByUnknown")) : t("appointments.noDoctor"),
                     })}
