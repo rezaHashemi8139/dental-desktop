@@ -59,11 +59,14 @@ export function UserMenu({ session }: { session: Session }) {
             aria-label={t("account.menu.label")}
           >
             <UserAvatar session={session} birthday={birthday} />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-medium">{session.fullName || session.username}</span>
-              {/* Left-to-right on the span itself, so a long name is cut at its end ("userna…"),
-                  not its start; rtl:text-end still lines it up under the full name. */}
-              <span dir="ltr" className="truncate text-xs font-normal text-muted-foreground rtl:text-end">
+            {/* items-start lines both up on the UI's side, whatever each line's own direction. */}
+            <span className="flex min-w-0 flex-1 flex-col items-start">
+              {/* Its own direction, so a name in the other script is cut at its end, not its start. */}
+              <span dir="auto" className="max-w-full truncate font-medium">
+                {session.fullName || session.username}
+              </span>
+              {/* Left-to-right on the span itself, so a long name is cut at its end ("userna…"), not its start. */}
+              <span dir="ltr" className="max-w-full truncate text-xs font-normal text-muted-foreground">
                 {session.username}
               </span>
             </span>
