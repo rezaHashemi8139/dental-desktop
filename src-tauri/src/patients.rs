@@ -635,6 +635,20 @@ pub fn save_treatment(
     recorder: &Recorder,
     now: i64,
 ) -> Result<TreatmentRecord, Message> {
+    let tx = db.unchecked_transaction().map_err(internal)?;
+    let saved = write_treatment(&tx, id, input, recorder, now)?;
+    tx.commit().map_err(internal)?;
+    Ok(saved)
+}
+
+/// `save_treatment` inside the caller's transaction (closeout.rs): checks and writes, without committing.
+pub(crate) fn write_treatment(
+    db: &Connection,
+    id: Option<&str>,
+    input: &TreatmentInput,
+    recorder: &Recorder,
+    now: i64,
+) -> Result<TreatmentRecord, Message> {
     let patient = parse_id(&input.patient_id, "patients.errors.notFound")?;
     if get_patient(db, &patient)?.is_none() {
         return Err(err("patients.errors.notFound"));
@@ -650,7 +664,6 @@ pub fn save_treatment(
         return Err(err("treatments.errors.invalidDate"));
     }
 
-    let tx = db.unchecked_transaction().map_err(internal)?;
     let target = match id {
         None => *secure::random_bytes::<16>(),
         Some(hex_id) => parse_id(hex_id, "treatments.errors.notFound")?,
@@ -658,7 +671,7 @@ pub fn save_treatment(
     // Its last change and its type.
     let previous: Option<(i64, Option<Vec<u8>>)> = if id.is_some() {
         Some(
-            tx.query_row(
+            db.query_row(
                 "SELECT updated_at, treatment_type_id FROM treatments WHERE id = ?1 AND deleted_at IS NULL",
                 [target],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -671,11 +684,11 @@ pub fn save_treatment(
         None
     };
     let kept_type = previous.as_ref().and_then(|(_, kept)| kept.as_deref());
-    let treatment_type = treatment_types::check(&tx, input.treatment_type_id.as_deref(), kept_type)?;
+    let treatment_type = treatment_types::check(db, input.treatment_type_id.as_deref(), kept_type)?;
     let updated_at = next_update(previous.as_ref().map(|(at, _)| *at), now);
     let values = params![target, patient, performed_by, input.performed_at, tooth, procedure, notes, updated_at, treatment_type];
     if previous.is_some() {
-        tx.execute(
+        db.execute(
             &format!(
                 "UPDATE treatments SET patient_id = ?2, performed_by = ?3, performed_at = ?4, tooth = ?5,
                     procedure = ?6, notes = ?7, updated_at = ?8, treatment_type_id = ?9, sync_state = {CHANGED_STATE}
@@ -685,7 +698,7 @@ pub fn save_treatment(
         )
     } else {
         let recorded_by = parse_id(recorder.user_id, "errors.unknown")?;
-        tx.execute(
+        db.execute(
             "INSERT INTO treatments (id, patient_id, performed_by, performed_at, tooth, procedure, notes,
                 updated_at, created_at, sync_state, recorded_by, recorded_installation_name, treatment_type_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 'new', ?9, ?10, ?11)",
@@ -706,8 +719,7 @@ pub fn save_treatment(
     }
     .map_err(internal)?;
 
-    let saved = get_treatment(&tx, &target)?.ok_or_else(|| internal("saved treatment not found"))?;
-    tx.commit().map_err(internal)?;
+    let saved = get_treatment(db, &target)?.ok_or_else(|| internal("saved treatment not found"))?;
     Ok(saved)
 }
 

@@ -126,6 +126,8 @@ pub struct Session {
     /// Who the user is on the local network (lan.rs); none until the server certified
     /// their key pair here (a vault entry from before LAN messaging). Boxed: rarely read.
     peer: Option<Box<PeerIdentity>>,
+    /// Tokens of the close-visit pages opened in this session (closeout.rs); cleared on lock.
+    pub closeouts: crate::closeout::Tokens,
 }
 
 /// A restricted login: the clinic's owner, while the clinic cannot be used (no
@@ -254,6 +256,7 @@ impl Session {
     pub fn lock(&mut self) {
         self.info.locked = true;
         self.password = None;
+        self.closeouts.clear();
     }
 
     /// Opens the lock screen with `password`, already proven the user's own
@@ -900,6 +903,7 @@ async fn login_online(
         data_epoch: next_data_epoch(),
         clock: login.clock,
         peer: login.peer.clone().map(Box::new),
+        closeouts: Default::default(),
     })
 }
 
@@ -1080,6 +1084,7 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
         data_epoch: next_data_epoch(),
         clock: session_clock,
         peer: peer.map(Box::new),
+        closeouts: Default::default(),
     })
 }
 
@@ -1545,6 +1550,7 @@ mod e2e {
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(0),
             peer: None,
+            closeouts: Default::default(),
         };
         assert_eq!(MAX_WRONG_PASSWORDS, 3);
         assert_eq!(session.wrong_password(), 2);
@@ -1582,6 +1588,7 @@ mod e2e {
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(0),
             peer: None,
+            closeouts: Default::default(),
         };
         assert!(session.reconnect_request().is_some());
         session.wait_before_reconnecting();
@@ -1617,6 +1624,7 @@ mod e2e {
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(clock::now_unix()),
             peer: None,
+            closeouts: Default::default(),
         };
         assert!(session.access_left() > Duration::from_secs(3500));
         // The server's time at login was later than the system clock (turned back).
@@ -1678,6 +1686,7 @@ mod e2e {
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(now),
             peer: None,
+            closeouts: Default::default(),
         };
         assert!(session.renew_request().is_none(), "more than an hour left");
 
@@ -1724,6 +1733,7 @@ mod e2e {
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(now),
             peer: None,
+            closeouts: Default::default(),
         };
         assert!(!session.go_offline(), "no password to log in again with");
         assert!(session.token().is_some());

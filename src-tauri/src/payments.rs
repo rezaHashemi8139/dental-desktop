@@ -160,7 +160,7 @@ pub fn check_change(session: &SessionInfo, recorded_by: &str) -> Result<(), Mess
 
 /// What the patient owes: the fees of their treatments (treatment_fees.rs), less their net
 /// payments and the discounts given with them; below 0 for a credit. `except` leaves one payment out.
-fn debt(db: &Connection, patient: &[u8], except: Option<&[u8]>) -> Result<f64, Message> {
+pub(crate) fn debt(db: &Connection, patient: &[u8], except: Option<&[u8]>) -> Result<f64, Message> {
     db.query_row(
         "SELECT (SELECT coalesce(sum(f.amount - f.discount), 0) FROM treatment_fees f JOIN treatments t ON t.id = f.treatment_id
                  WHERE t.patient_id = ?1 AND t.deleted_at IS NULL)
@@ -175,6 +175,20 @@ fn debt(db: &Connection, patient: &[u8], except: Option<&[u8]>) -> Result<f64, M
 
 /// Records a payment or refund (no `id`), or changes one.
 pub fn save(
+    db: &Connection,
+    session: &SessionInfo,
+    id: Option<&str>,
+    input: &PaymentInput,
+    now: i64,
+) -> Result<PaymentRecord, Message> {
+    let tx = db.unchecked_transaction().map_err(internal)?;
+    let saved = write(&tx, session, id, input, now)?;
+    tx.commit().map_err(internal)?;
+    Ok(saved)
+}
+
+/// `save` inside the caller's transaction (closeout.rs): checks and writes, without committing.
+pub(crate) fn write(
     db: &Connection,
     session: &SessionInfo,
     id: Option<&str>,
@@ -218,12 +232,11 @@ pub fn save(
         return Err(err("patients.errors.tooLong").with("max", MAX_NOTES_CHARS));
     }
 
-    let tx = db.unchecked_transaction().map_err(internal)?;
     let target = match id {
         None => {
             let target = *secure::random_bytes::<16>();
             let recorded_by = parse_id(&session.user_id, "errors.unknown")?;
-            tx.execute(
+            db.execute(
                 "INSERT INTO patient_payments (id, patient_id, kind, amount, method, paid_at, reference, notes,
                     recorded_by, created_at, updated_at, discount)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
@@ -236,13 +249,13 @@ pub fn save(
         }
         Some(hex_id) => {
             let target = parse_id(hex_id, "payments.errors.notFound")?;
-            let existing = get(&tx, &target)?.ok_or_else(|| err("payments.errors.notFound"))?;
+            let existing = get(db, &target)?.ok_or_else(|| err("payments.errors.notFound"))?;
             check_change(session, &existing.recorded_by)?;
             // A payment stays with its patient and with whoever recorded it.
             if existing.patient_id != hex::encode(patient) {
                 return Err(err("payments.errors.notFound"));
             }
-            tx.execute(
+            db.execute(
                 "UPDATE patient_payments SET kind = ?2, amount = ?3, method = ?4, paid_at = ?5, reference = ?6,
                     notes = ?7, updated_at = ?8, discount = ?9
                  WHERE id = ?1",
@@ -252,8 +265,7 @@ pub fn save(
             target
         }
     };
-    let saved = get(&tx, &target)?.ok_or_else(|| internal("saved payment not found"))?;
-    tx.commit().map_err(internal)?;
+    let saved = get(db, &target)?.ok_or_else(|| internal("saved payment not found"))?;
     Ok(saved)
 }
 
