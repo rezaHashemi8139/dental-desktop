@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { getRouteApi, Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import { ArrowRightIcon, ClipboardCheckIcon, LoaderCircleIcon, PlusIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -6,6 +6,7 @@ import type { Session } from "@/auth/session";
 import { can, useSession } from "@/auth/store";
 import { atLocalTime, fromGregorian, localIsoDate, localTimeOfDay, toGregorian, useCalendar, useFormatDate, type Calendar } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
+import { useLanguage } from "@/i18n/use-language";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { listAppointments, useAppointments, type Appointment } from "@/lib/appointments";
 import { useSolarMonthEvents, type SolarMonth } from "@/lib/calendar-events";
@@ -27,6 +28,7 @@ import {
   errorCount,
   hasContent,
   MAX_CLOSEOUT_TREATMENTS,
+  nextAppointmentAt,
   NO_DOCTOR,
   normalizeTooth,
   overpayment,
@@ -77,6 +79,23 @@ const FRIDAY = 5;
 const WEEK = 7;
 const TWO_WEEKS = 14;
 const SECTION = { treatments: "treatments", payment: "payment", next: "nextAppointment" } as const;
+/** Room kept between a focused field and the sticky band or bar (AC-67). */
+const FOCUS_MARGIN = 8;
+
+/** Numbers and codes in the language's digits (AC-65): counts, row numbers, tooth codes. */
+function useDigits() {
+  const { language } = useLanguage();
+  return (value: number | string) => String(value).replace(/\d/g, (digit) => Number(digit).toLocaleString(language.code));
+}
+
+/** The nearest ancestor that scrolls vertically (the app's page area). */
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === "auto" || overflowY === "scroll") return node;
+  }
+  return null;
+}
 
 /** What the page reads once when it opens, with the one-time token of its save (RC-4). */
 interface Loaded {
@@ -154,8 +173,12 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
   const navigate = useNavigate();
   const formatMoney = useFormatMoney();
   const formatDate = useFormatDate();
+  const digits = useDigits();
   const { patient, users, visit, visitDay } = loaded;
   const name = `${patient.firstName} ${patient.lastName}`;
+  const userName = userNameIn(users);
+  const doctorLabel = (id: string | null | undefined) =>
+    !id || id === NO_DOCTOR ? t("appointments.noDoctor") : (userName(id) ?? t("treatments.performedByUnknown"));
   const separator = t("roles.editor.listSeparator");
 
   const access: CloseoutAccess = {
@@ -193,6 +216,9 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
   const [focusRequest, setFocusRequest] = useState(0);
   const saved = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const bandRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
   const bill = billOf(loaded.payments?.debt ?? 0, typed.rows);
   // A choice no longer offered (the fees changed) counts as none.
@@ -202,6 +228,31 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
   const shownErrors: CloseoutErrors = attempted ? errors : { rows: {}, payment: {}, next: {} };
   const content = hasContent(state, access, bill);
   const lost = enteredParts(state, access);
+
+  // Focus starts in the first treatment's type, or the first field of the page (design, TC-16).
+  useEffect(() => {
+    const first =
+      document.getElementById(`close-visit-row-${typed.rows[0]?.key}-type`) ??
+      scrollRef.current?.querySelector<HTMLElement>('input:not([disabled]), [role="combobox"], [role="radio"], textarea');
+    first?.focus({ preventScroll: true });
+  }, []);
+
+  /** Keeps a focused field clear of the sticky band and bar (AC-67, QA BUG-04). */
+  function keepFocusedInView(event: FocusEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || bandRef.current?.contains(target) || barRef.current?.contains(target)) return;
+    requestAnimationFrame(() => {
+      const scroller = scrollParent(target);
+      const band = bandRef.current?.getBoundingClientRect();
+      const bar = barRef.current?.getBoundingClientRect();
+      if (!scroller || !band || !bar) return;
+      const rect = target.getBoundingClientRect();
+      const top = band.bottom + FOCUS_MARGIN;
+      const bottom = bar.top - FOCUS_MARGIN;
+      if (rect.top < top) scroller.scrollBy({ top: rect.top - top });
+      else if (rect.bottom > bottom) scroller.scrollBy({ top: Math.min(rect.bottom - bottom, rect.top - top) });
+    });
+  }
 
   useEffect(() => {
     if (focusRequest === 0) return;
@@ -276,8 +327,8 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
           ? { text: t("visitCloseout.sum.noTreatments"), saved: false }
           : {
               text: access.finance
-                ? t("visitCloseout.sum.treatmentsAmount", { count: rows.length, amount: formatMoney(total) })
-                : t("visitCloseout.sum.treatments", { count: rows.length }),
+                ? t("visitCloseout.sum.treatmentsAmount", { count: digits(rows.length), amount: formatMoney(total) })
+                : t("visitCloseout.sum.treatments", { count: digits(rows.length) }),
               saved: true,
             },
       );
@@ -302,10 +353,15 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
     }
     if (access.appointments) {
       const { scheduledOn, scheduledTime } = state.next;
-      if (scheduledOn && scheduledTime) {
-        const at = atLocalTime(scheduledOn, scheduledTime);
+      // Only a whole time is formatted: a time still being typed is "incomplete" (QA BUG-01).
+      const at = nextAppointmentAt(state.next, atLocalTime);
+      if (at !== null) {
         lines.push({
-          text: t("visitCloseout.sum.next", { date: formatDate(at, { dateStyle: "full" }), time: formatDate(at, { timeStyle: "short" }) }),
+          text: t("visitCloseout.sum.next", {
+            date: formatDate(at, { dateStyle: "full" }),
+            time: formatDate(at, { timeStyle: "short" }),
+            doctor: doctorLabel(state.next.doctorId),
+          }),
           saved: true,
         });
       } else if (scheduledOn || scheduledTime || scheduledOn === null) {
@@ -315,7 +371,7 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
       }
     }
     if (access.markDone && state.markDone && visit) {
-      lines.push({ text: t("visitCloseout.sum.done", { time: formatDate(visit.scheduledAt, { timeStyle: "short" }) }), saved: true });
+      lines.push({ text: t("visitCloseout.sum.done", { time: formatDate(visit.scheduledAt, { timeStyle: "short" }), doctor: doctorLabel(visit.doctorId) }), saved: true });
     }
     return lines;
   }
@@ -332,14 +388,17 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
   const count = errorCount(shownErrors);
   const onlyDone = content && access.markDone && state.markDone && summary.filter((line) => line.saved).length === 1;
   const visitTime = visit ? formatDate(visit.scheduledAt, { timeStyle: "short" }) : "";
+  const visitDoctor = visit ? doctorLabel(visit.doctorId) : "";
+  const pending = summary.filter((line) => line.pending).length;
 
   return (
     <div
       data-page-align="top"
       onKeyDown={onKeyDown}
+      onFocus={keepFocusedInView}
       className="@container flex w-full max-w-7xl flex-col"
     >
-      <Band loaded={loaded} search={search} onBack={goBack} />
+      <Band ref={bandRef} loaded={loaded} search={search} onBack={goBack} />
 
       <div ref={scrollRef} className="flex flex-col gap-3 py-3">
         {hidden.length > 0 && <p className="text-sm text-muted-foreground">{t("visitCloseout.hiddenParts", { parts: hidden.join(separator) })}</p>}
@@ -387,11 +446,11 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
       </div>
 
       {/* The confirm bar: never scrolls away (FR-23). */}
-      <div className="sticky -bottom-6 z-10 -mx-6 -mb-6 flex flex-col gap-2 border-t bg-background/95 px-6 py-3 backdrop-blur">
+      <div ref={barRef} className="sticky -bottom-6 z-10 -mx-6 -mb-6 flex flex-col gap-2 border-t bg-background/95 px-6 py-3 backdrop-blur">
         {(count > 0 || failure) && (
           <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
             <TriangleAlertIcon className="size-4 shrink-0" />
-            <span>{count > 0 ? t("visitCloseout.errorsBar", { count }) : `${t("visitCloseout.saveFailed")} ${failureText}`}</span>
+            <span>{count > 0 ? t("visitCloseout.errorsBar", { count: digits(count) }) : `${t("visitCloseout.saveFailed")} ${failureText}`}</span>
             {count > 0 && (
               <Button variant="link" size="xs" onClick={() => setFocusRequest((request) => request + 1)}>
                 {t("visitCloseout.firstError")}
@@ -400,7 +459,26 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
           </div>
         )}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <ul className="flex min-w-0 flex-1 flex-wrap gap-x-4 gap-y-0.5 text-sm">
+          {/* Below 40rem the summary folds behind a toggle, with the count of incomplete parts (design, F3). */}
+          <Button
+            variant="link"
+            size="xs"
+            className="px-0 @min-[40rem]:hidden"
+            aria-expanded={summaryOpen}
+            aria-controls="close-visit-summary"
+            onClick={() => setSummaryOpen((open) => !open)}
+          >
+            {t("visitCloseout.sum.toggle")}
+            {pending > 0 && <span className="text-amber-800 dark:text-amber-300">({t("visitCloseout.sum.pending", { count: digits(pending) })})</span>}
+            <DisclosureChevron open={summaryOpen} />
+          </Button>
+          <ul
+            id="close-visit-summary"
+            className={cn(
+              "min-w-0 flex-wrap gap-x-4 gap-y-0.5 text-sm @min-[40rem]:flex @min-[40rem]:min-w-[16rem] @min-[40rem]:flex-1",
+              summaryOpen ? "flex basis-full" : "hidden",
+            )}
+          >
             {summary.map((line) => (
               <li
                 key={line.text}
@@ -420,15 +498,16 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
                 onCheckedChange={(checked) => update((current) => ({ ...current, markDone: checked === true }))}
               />
               <Label htmlFor="close-visit-done" className="font-normal">
-                <span className="@max-[40rem]:hidden">{t("visitCloseout.markDone", { time: visitTime })}</span>
-                <span className="@min-[40rem]:hidden">{t("visitCloseout.markDoneShort", { time: visitTime })}</span>
+                <span className="@max-[40rem]:hidden">{t("visitCloseout.markDone", { time: visitTime, doctor: visitDoctor })}</span>
+                <span className="@min-[40rem]:hidden">{t("visitCloseout.markDoneShort", { time: visitTime, doctor: visitDoctor })}</span>
               </Label>
             </div>
           )}
           {visit?.status === "done" && (
             <span className="flex items-center gap-2 text-sm text-muted-foreground">
               <DoneBadge />
-              {t("visitCloseout.alreadyDone", { time: visitTime })}
+              <span className="@max-[40rem]:hidden">{t("visitCloseout.alreadyDone", { time: visitTime })}</span>
+              <span className="tabular-nums @min-[40rem]:hidden">{visitTime}</span>
             </span>
           )}
           <div className="flex gap-2">
@@ -482,14 +561,24 @@ function translateFailure(failure: RustMessage): string {
 }
 
 /** Who the visit is for (AC-7..AC-9): never scrolls away; at narrow widths one wrapping line (F3). */
-function Band({ loaded, search, onBack }: { loaded: Loaded; search: CloseVisitSearch; onBack: () => void }) {
+function Band({
+  ref,
+  loaded,
+  search,
+  onBack,
+}: {
+  ref: Ref<HTMLDivElement>;
+  loaded: Loaded;
+  search: CloseVisitSearch;
+  onBack: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const formatDate = useFormatDate();
   const { patient, alerts, visit, users } = loaded;
   const doctor = visit?.doctorId ? userNameIn(users)(visit.doctorId) : null;
   const ordered = [...alerts].sort((a, b) => severityOrder(a) - severityOrder(b));
   return (
-    <div className="sticky -top-6 z-10 -mx-6 -mt-6 flex flex-col gap-1.5 border-b bg-background/95 px-6 pt-6 pb-3 backdrop-blur">
+    <div ref={ref} className="sticky -top-6 z-10 -mx-6 -mt-6 flex flex-col gap-1.5 border-b bg-background/95 px-6 pt-6 pb-3 backdrop-blur">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button variant="ghost" size="sm" onClick={onBack}>
           <ArrowRightIcon data-icon="inline-start" className="ltr:rotate-180" />
@@ -553,7 +642,9 @@ function AlreadyToday({ loaded }: { loaded: Loaded }) {
   const { t } = useTranslation();
   const formatMoney = useFormatMoney();
   const formatDate = useFormatDate();
-  const { treatments, fees, payments, appointments, visit, visitDay } = loaded;
+  const digits = useDigits();
+  const { treatments, fees, payments, appointments, visit, visitDay, users } = loaded;
+  const userName = userNameIn(users);
   const todays = treatments.filter((treatment) => localIsoDate(treatment.performedAt) === visitDay);
   const paid = (payments?.payments ?? []).filter((payment) => payment.kind === "payment" && localIsoDate(payment.paidAt) === visitDay);
   const now = Date.now();
@@ -569,7 +660,8 @@ function AlreadyToday({ loaded }: { loaded: Loaded }) {
           return (
             <li key={treatment.id} className="flex flex-wrap gap-x-2">
               <span className="font-medium">{treatment.treatmentTypeName ?? treatment.procedure}</span>
-              {treatment.tooth && <span dir="ltr">{treatment.tooth}</span>}
+              {treatment.tooth && <span dir="ltr">{digits(treatment.tooth)}</span>}
+              <span>{treatment.performedBy ? (userName(treatment.performedBy) ?? t("treatments.performedByUnknown")) : t("treatments.performedByNone")}</span>
               {fees && (
                 <span className="text-muted-foreground">{fee ? formatMoney(fee.total) : t("visitCloseout.today.noFeeHere")}</span>
               )}
@@ -613,6 +705,7 @@ function TreatmentsSection({
   onRemove: (key: number) => void;
 }) {
   const { t } = useTranslation();
+  const digits = useDigits();
   const full = rows.length >= MAX_CLOSEOUT_TREATMENTS;
   return (
     <Section title={t("visitCloseout.treatments")}>
@@ -636,7 +729,7 @@ function TreatmentsSection({
           <PlusIcon data-icon="inline-start" />
           {t("visitCloseout.addRow")}
         </Button>
-        {full && <span className="text-xs text-muted-foreground">{t("visitCloseout.maxRows", { max: MAX_CLOSEOUT_TREATMENTS })}</span>}
+        {full && <span className="text-xs text-muted-foreground">{t("visitCloseout.maxRows", { max: digits(MAX_CLOSEOUT_TREATMENTS) })}</span>}
       </div>
     </Section>
   );
@@ -665,6 +758,7 @@ function TreatmentRowFields({
 }) {
   const { t } = useTranslation();
   const formatMoney = useFormatMoney();
+  const digits = useDigits();
   const performers = useDoctorOptions(users);
   const { options: types, noActiveTypes } = useTreatmentTypeOptions();
   const [chartOpen, setChartOpen] = useState(false);
@@ -689,9 +783,9 @@ function TreatmentRowFields({
   return (
     <fieldset className="flex flex-col gap-3 rounded-lg border p-3">
       <legend className="flex w-full items-center justify-between gap-2 px-1 text-sm font-medium">
-        {t("visitCloseout.row", { n: index + 1 })}
+        {t("visitCloseout.row", { n: digits(index + 1) })}
         {onRemove && (
-          <Button variant="ghost" size="icon-xs" className="text-destructive" aria-label={t("visitCloseout.removeRow", { n: index + 1 })} onClick={onRemove}>
+          <Button variant="ghost" size="icon-xs" className="text-destructive" aria-label={t("visitCloseout.removeRow", { n: digits(index + 1) })} onClick={onRemove}>
             <Trash2Icon />
           </Button>
         )}
@@ -794,7 +888,7 @@ function TreatmentRowFields({
           {duplicate && (
             <p className="flex items-start gap-1.5 text-sm text-amber-800 dark:text-amber-300">
               <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
-              {t("visitCloseout.duplicate", { type: duplicate.treatmentTypeName ?? "", tooth: duplicate.tooth || "-" })}
+              {t("visitCloseout.duplicate", { type: duplicate.treatmentTypeName ?? "", tooth: duplicate.tooth ? digits(duplicate.tooth) : "-" })}
             </p>
           )}
           <div className="flex flex-wrap gap-x-4">
@@ -902,11 +996,14 @@ function PaymentSection({
       note={t("payments.localOnly")}
       aside={
         <dl className="flex flex-col gap-1 rounded-lg border p-3 text-sm">
-          <BillLine label={t("visitCloseout.bill.debtBefore")} value={formatMoney(bill.debtBefore)} />
+          <BillLine
+            label={bill.debtBefore < 0 ? t("visitCloseout.bill.creditBefore") : t("visitCloseout.bill.debtBefore")}
+            value={formatMoney(Math.abs(bill.debtBefore))}
+          />
           <BillLine label={t("visitCloseout.bill.visitFees")} value={formatMoney(bill.visitFees)} />
           <BillLine label={t("visitCloseout.bill.paidNow")} value={payment.choice === null ? t("visitCloseout.bill.notChosen") : formatMoney(amount ?? 0)} />
           <div className="mt-1 border-t pt-2">
-            {payment.choice === null ? (
+            {payment.choice === null && bill.due > 0 ? (
               <BillLine label={t("visitCloseout.bill.due")} value={formatMoney(bill.due)} strong />
             ) : after > 0 ? (
               <BillLine label={t("visitCloseout.bill.remaining")} value={formatMoney(after)} strong />
@@ -920,6 +1017,11 @@ function PaymentSection({
       }
     >
       {failure && <SectionFailure text={failure} />}
+      {bill.due <= 0 && (
+        <p className="text-sm font-medium text-emerald-800 dark:text-emerald-300">
+          {bill.due < 0 ? t("visitCloseout.pay.nothingOwedCredit", { amount: formatMoney(-bill.due) }) : t("visitCloseout.pay.nothingOwed")}
+        </p>
+      )}
       <div className="flex flex-col gap-2">
         <p id="close-visit-pay-question" className="text-sm font-medium">
           {t("visitCloseout.pay.question")}

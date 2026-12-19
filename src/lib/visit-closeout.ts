@@ -268,6 +268,16 @@ export function validate(
   return errors;
 }
 
+/**
+ * When the next appointment is, only once its day is picked and its time is a whole "HH:MM": a time still being
+ * typed ("1") gives null, never an invalid date (QA BUG-01).
+ */
+export function nextAppointmentAt(next: NextAppointmentState, toMillis: (iso: string, hhmm: string) => number): number | null {
+  if (!next.scheduledOn || !TIME.test(next.scheduledTime)) return null;
+  const at = toMillis(next.scheduledOn, next.scheduledTime);
+  return Number.isFinite(at) ? at : null;
+}
+
 /** Whether there is anything to save: an entered row, a payment, a next appointment or the done mark (AC-49, AC-76). */
 export function hasContent(state: CloseoutState, access: CloseoutAccess, bill: Bill): boolean {
   return (
@@ -323,15 +333,14 @@ export function buildCloseoutInput(
           advance: state.payment.advance && overpayment(amount, bill) > 0,
         }
       : null;
-  const { scheduledOn, scheduledTime, doctorId } = state.next;
+  const { doctorId } = state.next;
+  const scheduledAt = access.appointments ? nextAppointmentAt(state.next, toMillis) : null;
   return {
     token,
     treatments,
     payment,
     nextAppointment:
-      access.appointments && scheduledOn
-        ? { doctorId: doctorId === NO_DOCTOR ? null : doctorId, scheduledAt: toMillis(scheduledOn, scheduledTime) }
-        : null,
+      scheduledAt !== null ? { doctorId: doctorId === NO_DOCTOR ? null : doctorId, scheduledAt } : null,
     markAppointmentDone: access.markDone && state.markDone,
   };
 }

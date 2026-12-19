@@ -9,6 +9,7 @@ import {
   enteredParts,
   errorCount,
   hasContent,
+  nextAppointmentAt,
   NO_DOCTOR,
   normalizeTooth,
   overpayment,
@@ -167,6 +168,24 @@ describe("helpers", () => {
     const visit = state();
     visit.next = { ...visit.next, scheduledOn: "2027-01-02", scheduledTime: "25:00" };
     assert.equal(validate(visit, ALL, billOf(0, []), NOW, toMillis).next.scheduledTime, "visitCloseout.timeInvalid");
+  });
+
+  test("a time still being typed after the date never becomes a time (QA BUG-01)", () => {
+    // Like atLocalTime: a partial "HH:MM" would give an invalid date, which crashed the page when formatted.
+    const strict = (iso: string, hhmm: string) => {
+      if (!/^\d{2}:\d{2}$/.test(hhmm)) throw new RangeError("Invalid time value");
+      return toMillis(iso, hhmm);
+    };
+    const next = { scheduledOn: "2027-01-02", scheduledTime: "", doctorId: NO_DOCTOR };
+    for (const typed of ["", "1", "17", "17:", "17:3", "1730", "25:00"]) {
+      assert.equal(nextAppointmentAt({ ...next, scheduledTime: typed }, strict), null, typed);
+    }
+    assert.equal(nextAppointmentAt({ ...next, scheduledOn: "", scheduledTime: "17:30" }, strict), null);
+    assert.equal(nextAppointmentAt({ ...next, scheduledTime: "17:30" }, strict), toMillis("2027-01-02", "17:30"));
+    const visit = state();
+    visit.next = { ...next, scheduledTime: "1" };
+    assert.equal(validate(visit, ALL, billOf(0, []), NOW, strict).next.scheduledTime, "visitCloseout.timeInvalid");
+    assert.equal(buildCloseoutInput("t", visit, ALL, billOf(0, []), performedAt, strict).nextAppointment, null);
   });
 
   test("quick dates count whole days", () => {
