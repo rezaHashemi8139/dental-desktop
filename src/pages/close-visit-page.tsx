@@ -580,9 +580,14 @@ function Band({
   return (
     <div ref={ref} className="sticky -top-6 z-10 -mx-6 -mt-6 flex flex-col gap-1.5 border-b bg-background/95 px-6 pt-6 pb-3 backdrop-blur">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <Button variant="ghost" size="sm" onClick={onBack}>
+        <Button variant="ghost" size="sm" className="max-w-full" onClick={onBack}>
           <ArrowRightIcon data-icon="inline-start" className="ltr:rotate-180" />
-          {search.from === "home" ? t("visitCloseout.back.home") : t("visitCloseout.back.patient")}
+          {/* Names the patient (AC-7); a long name may be cut here, it is whole in the heading beside it. */}
+          <span className="truncate">
+            {t(search.from === "home" ? "visitCloseout.back.home" : "visitCloseout.back.patient", {
+              name: `${patient.firstName} ${patient.lastName}`,
+            })}
+          </span>
         </Button>
         <span className="text-sm text-muted-foreground @max-[40rem]:hidden">{t("visitCloseout.title")}</span>
         <h1 dir="auto" className="text-base font-semibold [overflow-wrap:anywhere] @min-[40rem]:text-lg">
@@ -844,7 +849,8 @@ function TreatmentRowFields({
               {chart("chart-narrow")}
             </CollapsibleBody>
           </div>
-          <div className="grid gap-3 @min-[40rem]:grid-cols-2">
+          {/* Beside the inline chart (55rem to 72rem) the date gets the whole width, or its day is cut (QA BUG-09). */}
+          <div className="grid gap-3 @min-[40rem]:grid-cols-2 @min-[55rem]:grid-cols-1 @min-[72rem]:grid-cols-2">
             {finance ? (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={`${id}-fee`} className="mb-1">
@@ -1120,7 +1126,7 @@ function PaymentSection({
             <DisclosureChevron open={moreOpen} />
           </Button>
           {(moreOpen || errors.paidOn || errors.paidTime) && (
-            <div className="grid gap-3 @min-[40rem]:grid-cols-2">
+            <div className="grid gap-3 @min-[40rem]:grid-cols-2 @min-[55rem]:grid-cols-1 @min-[72rem]:grid-cols-2">
               <DateField
                 id="close-visit-pay-date"
                 label={t("payments.fields.paidOn")}
