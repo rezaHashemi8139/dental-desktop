@@ -28,13 +28,19 @@ export interface Appointment {
   /** User id of who booked it; null if unknown. */
   recordedBy: string | null;
   syncState: SyncState;
+  /** "done" once the patient's visit was closed from it (src/pages/close-visit-page.tsx). */
+  status: AppointmentStatus;
 }
+
+/** appointments::STATUSES in src-tauri/src/appointments.rs. */
+export type AppointmentStatus = "scheduled" | "done";
 
 /** Bumped after every change, so every view of the appointments reads them again. */
 let revision = 0;
 const listeners = new Set<() => void>();
 
-function changed() {
+/** Makes every view of the appointments read them again, after a change made here. */
+export function appointmentsChanged() {
   revision += 1;
   listeners.forEach((listener) => listener());
 }
@@ -54,16 +60,16 @@ export function listAppointments(from: number, to: number, patientId?: string): 
   return invoke<Appointment[]>("list_appointments", { from, to, patientId: patientId ?? null });
 }
 
-/** Books an appointment, or changes one (`id`). */
-export async function saveAppointment(appointment: AppointmentInput, id?: string): Promise<Appointment> {
-  const saved = await invoke<Appointment>("save_appointment", { id: id ?? null, appointment });
-  changed();
+/** Books an appointment, or changes one (`id`); `setNotDone` also sets a done one back to not done. */
+export async function saveAppointment(appointment: AppointmentInput, id?: string, setNotDone = false): Promise<Appointment> {
+  const saved = await invoke<Appointment>("save_appointment", { id: id ?? null, appointment, setNotDone });
+  appointmentsChanged();
   return saved;
 }
 
 export async function deleteAppointment(id: string): Promise<void> {
   await invoke<void>("delete_appointment", { id });
-  changed();
+  appointmentsChanged();
 }
 
 export interface AppointmentRange {

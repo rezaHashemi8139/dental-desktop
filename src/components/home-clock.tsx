@@ -18,15 +18,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
  * The home page's calendar state, shared by its two cards: the month shown and the
  * day picked (ClockCard), and that month's holidays, occasions (Solar Hijri only),
  * the birthdays of the clinic's staff and the user's reminders (HomeMonthEvents),
- * and the clinic's appointments, marked on the calendar.
+ * and the clinic's appointments, marked on the calendar. `initialDay` is the day picked at first (back from
+ * closing a visit of that day); today if not given.
  */
-export function useHomeCalendar() {
+export function useHomeCalendar(initialDay?: string) {
   const { t } = useTranslation();
   const { calendar } = useCalendar();
   const clock = useClock();
   const today = localIsoDate(clock.now);
   // Days can be picked to look at them; "Today" (or a new day) brings the calendar back to today.
-  const [picked, setPicked] = useState<{ day: string | null; resets: number }>({ day: null, resets: 0 });
+  const [picked, setPicked] = useState<{ day: string | null; resets: number }>(() => ({
+    day: initialDay && initialDay !== today ? initialDay : null,
+    resets: 0,
+  }));
 
   // The month on the calendar, and in which calendar (just after a switch it is still the old one's).
   const [shown, setShown] = useState<(SolarMonth & { calendar: Calendar }) | null>(null);

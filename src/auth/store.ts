@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { RustMessage } from "@/i18n/message";
 import type { Permission } from "@/lib/roles";
 import { switchUser } from "@/lib/user-preferences";
+import { clearVisitSaved, keepsVisitSaved } from "@/lib/visit-saved";
 import { currentSession, type Session } from "./session";
 
 /**
@@ -42,6 +43,8 @@ export function canAny(session: Session | null, permissions: Permission[]): bool
 }
 
 export function setSession(next: Session | null) {
+  // A saved visit's patient and amounts are never shown after a lock, a logout or to another user (SEC-F-021).
+  if (!keepsVisitSaved(session, next)) clearVisitSaved();
   session = next;
   // Each user's own language, calendar and theme.
   switchUser(next?.userId ?? null);

@@ -11,12 +11,12 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import { fieldError } from "@/lib/form";
 import { saveTreatment, type LocalUser, type Treatment } from "@/lib/patients";
 import type { TreatmentFee } from "@/lib/treatment-fees";
-import { useTreatmentTypes } from "@/lib/treatment-types";
 import { DateField } from "@/components/date-field";
 import { FormField } from "@/components/form-field";
 import { MoneyInput } from "@/components/money-input";
 import { SelectField } from "@/components/select-field";
 import { TextareaField } from "@/components/textarea-field";
+import { performedAt, useDoctorOptions, useTreatmentTypeOptions } from "@/components/treatment-fields";
 import { ToothChart } from "@/components/tooth-chart";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -101,7 +101,6 @@ function TreatmentForm({
   const { t } = useTranslation();
   const formatMoney = useFormatMoney();
   const session = useSession();
-  const types = useTreatmentTypes();
   const [error, setError] = useState<RustMessage | null>(null);
   const {
     register,
@@ -147,23 +146,9 @@ function TreatmentForm({
     }
   }
 
-  // The doctors, plus whoever the treatment already names (no longer a doctor, or not known here).
-  const doctors = users.filter((user) => user.isDoctor);
-  const performers = doctors.map((user) => ({ value: user.id, label: user.fullName || user.username }));
-  const named = treatment?.performedBy;
-  if (named && !doctors.some((user) => user.id === named)) {
-    const user = users.find((candidate) => candidate.id === named);
-    performers.push({ value: named, label: user ? user.fullName || user.username : t("treatments.performedByUnknown") });
-  }
-
-  // The active types, plus the one the treatment already has (no longer active, or not pulled yet).
-  const typeOptions = (types ?? []).filter((type) => type.active).map((type) => ({ value: type.id, label: type.name }));
-  const kept = treatment?.treatmentTypeId;
-  if (kept && !typeOptions.some((option) => option.value === kept)) {
-    const type = types?.find((candidate) => candidate.id === kept);
-    typeOptions.push({ value: kept, label: type ? t("treatments.typeInactive", { name: type.name }) : t("treatments.typeMissing") });
-  }
-  const noActiveTypes = types !== null && !types.some((type) => type.active);
+  const performers = useDoctorOptions(users, treatment?.performedBy);
+  const hasDoctors = users.some((user) => user.isDoctor);
+  const { options: typeOptions, noActiveTypes } = useTreatmentTypeOptions(treatment?.treatmentTypeId);
 
   return (
     <form className="flex flex-col gap-4" onSubmit={handleSubmit(submit)} noValidate>
@@ -226,7 +211,7 @@ function TreatmentForm({
           />
         )}
       />
-      {doctors.length === 0 && <p className="-mt-2 text-xs text-muted-foreground">{t("treatments.hints.noDoctors")}</p>}
+      {!hasDoctors && <p className="-mt-2 text-xs text-muted-foreground">{t("treatments.hints.noDoctors")}</p>}
       <Controller
         control={control}
         name="tooth"
@@ -325,15 +310,4 @@ function TreatmentForm({
       </DialogFooter>
     </form>
   );
-}
-
-/**
- * When a treatment picked for day `iso` took place: its earlier time if that day
- * did not change, now if it is today, otherwise noon of that day (local time).
- */
-function performedAt(iso: string, previous?: number): number {
-  if (previous !== undefined && localIsoDate(previous) === iso) return previous;
-  if (localIsoDate(Date.now()) === iso) return Date.now();
-  const [year, month, day] = iso.split("-").map(Number);
-  return new Date(year, month - 1, day, 12).getTime();
 }

@@ -1,7 +1,7 @@
-import type { KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
-import { formatTeeth, isPatientRight, isUpper, parseTeeth, QUADRANTS, toothCode, type Tooth } from "@/lib/teeth";
+import { formatTeeth, isPatientRight, isUpper, parseTeeth, QUADRANTS, toothCode, type Quadrant, type Tooth } from "@/lib/teeth";
 import { ToothMarks, useFormatToothNumber, useToothName } from "@/components/tooth-mark";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -77,10 +77,43 @@ const ALL_TEETH: Tooth[] = QUADRANTS.flatMap((quadrant) =>
   UPPER_RIGHT_SHAPES.map((_, index) => ({ quadrant, position: index + 1 })),
 );
 
+/** The teeth as seen, left to right: the upper arch (18 … 11, 21 … 28), then the lower one (48 … 41, 31 … 38). */
+const ARCH_QUADRANTS: [right: Quadrant, left: Quadrant][] = [
+  [1, 2],
+  [4, 3],
+];
+const ARCHES: Tooth[][] = ARCH_QUADRANTS.map(([right, left]) => [
+  ...UPPER_RIGHT_SHAPES.map((_, index) => ({ quadrant: right, position: UPPER_RIGHT_SHAPES.length - index })),
+  ...UPPER_RIGHT_SHAPES.map((_, index) => ({ quadrant: left, position: index + 1 })),
+]);
+
+/** The tooth an arrow key, Home or End moves to from `tooth`, along the arches as seen; null for other keys. */
+function moveFrom(tooth: Tooth, key: string): Tooth | null {
+  const arch = ARCHES.findIndex((teeth) => teeth.some((other) => toothCode(other) === toothCode(tooth)));
+  const index = ARCHES[arch].findIndex((other) => toothCode(other) === toothCode(tooth));
+  const last = ARCHES[arch].length - 1;
+  switch (key) {
+    case "ArrowLeft":
+      return ARCHES[arch][Math.max(index - 1, 0)];
+    case "ArrowRight":
+      return ARCHES[arch][Math.min(index + 1, last)];
+    case "ArrowUp":
+    case "ArrowDown":
+      return ARCHES[1 - arch][index];
+    case "Home":
+      return ARCHES[arch][0];
+    case "End":
+      return ARCHES[arch][last];
+    default:
+      return null;
+  }
+}
+
 /**
  * Picks teeth (FDI codes such as "36" or "11,12,21", or "" for none) on a picture
  * of the mouth as the doctor sees it: the patient's right on the left. Picking a
  * chosen tooth again takes it off; a value that is not FDI codes is replaced by the first pick.
+ * One Tab stop: the arrow keys move along the arches as seen, Enter or Space picks (DESIGN-032).
  */
 export function ToothChart({
   id,
@@ -100,6 +133,9 @@ export function ToothChart({
   const toothName = useToothName();
   const selected = parseTeeth(value) ?? [];
   const selectedCodes = new Set(selected.map(toothCode));
+  // The tooth that takes the Tab stop: the first picked one, else the upper right central incisor.
+  const [active, setActive] = useState(() => (selected[0] ? toothCode(selected[0]) : "11"));
+  const teethRefs = useRef(new Map<string, SVGGElement>());
 
   function toggle(tooth: Tooth) {
     const code = toothCode(tooth);
@@ -107,9 +143,16 @@ export function ToothChart({
   }
 
   function onKeyDown(event: KeyboardEvent, tooth: Tooth) {
-    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      toggle(tooth);
+      return;
+    }
+    const next = moveFrom(tooth, event.key);
+    if (!next) return;
     event.preventDefault();
-    toggle(tooth);
+    setActive(toothCode(next));
+    teethRefs.current.get(toothCode(next))?.focus();
   }
 
   return (
@@ -160,11 +203,18 @@ export function ToothChart({
           return (
             <g
               key={toothCode(tooth)}
+              ref={(element) => {
+                if (element) teethRefs.current.set(toothCode(tooth), element);
+                else teethRefs.current.delete(toothCode(tooth));
+              }}
               role="button"
-              tabIndex={0}
+              tabIndex={toothCode(tooth) === active ? 0 : -1}
               aria-label={toothName(tooth)}
               aria-pressed={isSelected}
-              onClick={() => toggle(tooth)}
+              onClick={() => {
+                setActive(toothCode(tooth));
+                toggle(tooth);
+              }}
               onKeyDown={(event) => onKeyDown(event, tooth)}
               className="group cursor-pointer outline-none"
             >
