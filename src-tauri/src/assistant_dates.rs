@@ -10,7 +10,10 @@
 //! relative and weekday dates, and a named calendar for a full date.
 
 use rusqlite::Connection;
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
+
+use crate::person::latin_digits;
 
 /// How far ahead the assistant may book (FR-26.4).
 pub const BOOKING_HORIZON_DAYS: i64 = 90;
@@ -289,15 +292,47 @@ pub enum DateParts {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct RawDateParts {
+    #[serde(default, deserialize_with = "any_digits")]
     relative_days: Option<u32>,
+    #[serde(default, deserialize_with = "any_digits")]
     relative_weeks: Option<u32>,
+    #[serde(default, deserialize_with = "any_digits")]
     relative_months: Option<u32>,
     weekday: Option<Weekday>,
     which: Option<Which>,
     calendar: Option<Calendar>,
+    #[serde(default, deserialize_with = "any_digits")]
     year: Option<i32>,
+    #[serde(default, deserialize_with = "any_digits")]
     month: Option<u32>,
+    #[serde(default, deserialize_with = "any_digits")]
     day: Option<u32>,
+}
+
+/// A number as a JSON number, or as a string of Latin, Persian or Arabic-Indic digits (FR-35).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WrittenNumber {
+    Number(u64),
+    Digits(String),
+}
+
+fn any_digits<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: TryFrom<u64>,
+{
+    let value = match WrittenNumber::deserialize(deserializer)? {
+        WrittenNumber::Number(value) => value,
+        WrittenNumber::Digits(text) => {
+            let digits = latin_digits(&text);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(D::Error::custom("not a number"));
+            }
+            digits.parse().map_err(D::Error::custom)?
+        }
+    };
+    T::try_from(value).map(Some).map_err(|_| D::Error::custom("number out of range"))
 }
 
 impl TryFrom<RawDateParts> for DateParts {
@@ -444,8 +479,9 @@ pub fn resolve_date(parts: &DateParts, today: Date, calendar: Calendar) -> Resul
     }
 }
 
-/// A time of day as the model sends it: 24-hour "HH:MM".
+/// A time of day as the model sends it: 24-hour "HH:MM", in any digit script (FR-35).
 pub fn parse_time(text: &str) -> Option<(u32, u32)> {
+    let text = latin_digits(text);
     let (hour, minute) = text.split_once(':')?;
     if hour.len() != 2 || minute.len() != 2 || !hour.bytes().chain(minute.bytes()).all(|b| b.is_ascii_digit()) {
         return None;
@@ -626,6 +662,18 @@ mod tests {
         assert_eq!(resolve_date(&parts, january, Calendar::Islamic), Err(DateProblem::CalendarUnsupported));
     }
 
+    /// FR-35, O-1: numbers written in Persian or Arabic-Indic digits mean the same date.
+    #[test]
+    fn dates_take_every_digit_script() {
+        let written = on_saturday(r#"{"calendar":"persian","year":"۱۴۰۵","month":"١٠","day":"5"}"#);
+        assert_eq!(written, on_saturday(r#"{"calendar":"persian","year":1405,"month":10,"day":5}"#));
+        assert!(written.is_ok());
+        assert_eq!(on_saturday(r#"{"relativeDays":"۲"}"#), on_saturday(r#"{"relativeDays":2}"#));
+        for bad in [r#"{"relativeDays":"-1"}"#, r#"{"relativeDays":"two"}"#, r#"{"relativeDays":""}"#, r#"{"calendar":"persian","year":1405,"month":10,"day":"۵ "}"#] {
+            assert!(serde_json::from_str::<DateParts>(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn unknown_or_mixed_shapes_are_refused() {
         for json in [
@@ -649,7 +697,10 @@ mod tests {
         assert_eq!(resolve_time("05:00", true), Err(TimeProblem::Ambiguous(["05:00".into(), "17:00".into()])), "AC-54");
         assert_eq!(resolve_time("12:00", true), Err(TimeProblem::Ambiguous(["00:00".into(), "12:00".into()])));
         assert_eq!(resolve_time("16:30", true), Ok((16, 30)), "taken as written");
-        for bad in ["24:00", "10:60", "10", "1:00", "۱۰:۰۰", "10:00:00", "ten"] {
+        assert_eq!(resolve_time("۱۰:۳۰", false), Ok((10, 30)), "Persian digits (FR-35)");
+        assert_eq!(resolve_time("١٦:٤٥", false), Ok((16, 45)), "Arabic-Indic digits");
+        assert_eq!(resolve_time("۰۵:۰۰", true), Err(TimeProblem::Ambiguous(["05:00".into(), "17:00".into()])));
+        for bad in ["24:00", "10:60", "10", "1:00", "۱:۰۰", "۲۴:۰۰", "10:00:00", "ten"] {
             assert_eq!(resolve_time(bad, false), Err(TimeProblem::Invalid), "{bad}");
         }
     }

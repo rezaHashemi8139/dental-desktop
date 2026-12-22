@@ -44,6 +44,8 @@ pub const MAX_TEXT_CHARS: usize = 2_000;
 const MAX_ZONE_CHARS: usize = 64;
 
 const SKIPPED: &str = "skipped";
+/// A second write in one turn (AC-21).
+const ONE_CHANGE: &str = "one_change_per_message";
 const CONVERSATION_EXPIRED: &str = "ai_conversation_expired";
 const TURN_EXPIRED: &str = "ai_turn_expired";
 /// Server reasons with their own text (FR-47); any other shows `REASON_UNKNOWN`.
@@ -454,7 +456,6 @@ impl Conversation {
                     turn.searches += 1;
                     turn.searches > MAX_SEARCHES
                 }
-                Some(Kind::Write) => turn.wrote,
                 _ => false,
             };
             if turn.calls > MAX_CALLS || repeated || over {
@@ -466,6 +467,19 @@ impl Conversation {
                 turn.stopped = true;
                 continue;
             };
+            if spec.kind == Kind::Write && turn.wrote {
+                // AC-21: one change per message; the rest of the step is skipped.
+                turn.queue.pop_front();
+                turn.results.push(ToolResult {
+                    call_id: call.call_id.clone(),
+                    status: ResultStatus::Denied,
+                    result_json: String::new(),
+                    error_code: ONE_CHANGE.to_owned(),
+                });
+                turn.stopped = true;
+                self.show(env, &call.call_id, spec.name, Card::Failed { key: "assistant.errors.oneChangePerMessage".into() })?;
+                continue;
+            }
             let parsed = match tools::parse(spec.tool, &call.arguments_json, &self.handles) {
                 Ok(parsed) => parsed,
                 Err(error) => {
@@ -475,7 +489,9 @@ impl Conversation {
                     continue;
                 }
             };
-            if run::needs_sync(&parsed) && freshness.is_none() {
+            // TC-61: a refused permission is refused before any sync (run() denies it).
+            let permitted = tools::missing_permission(&tools::fresh_permissions(env.db, env.user_id)?, spec).is_none();
+            if run::needs_sync(&parsed) && freshness.is_none() && permitted {
                 // Undo the counting: the call runs again after the sync.
                 turn.calls -= 1;
                 turn.seen.remove(&(call.name.clone(), call.arguments_json.clone()));
@@ -755,7 +771,7 @@ mod tests {
     use crate::assistant_server::{AssistantServer, ScriptedReply, ScriptedServer, ScriptedTurn};
     use crate::localdb;
     use crate::patients::{self, PatientInput};
-    use crate::medical_alerts;
+    use crate::{appointments, medical_alerts};
     use crate::roles::{self, RoleInput};
 
     const TEHRAN: FixedZone = FixedZone(210);
@@ -1418,6 +1434,255 @@ mod tests {
         assert_eq!(zone_name("Etc/GMT+3"), "Etc/GMT+3");
         assert_eq!(zone_name("Asia/Tehran\n<x>"), "");
         assert_eq!(zone_name(&"A".repeat(MAX_ZONE_CHARS + 1)), "");
+    }
+
+    /// The role of FRONT, stored as `permissions` (requirements are added when it is read).
+    fn store_role(db: &Connection, permissions: &[String]) {
+        let stored = json!(permissions).to_string();
+        db.execute("UPDATE roles SET permissions = ?1 WHERE id = (SELECT role FROM users WHERE id = ?2)", params![stored, FRONT]).unwrap();
+    }
+
+    /// Tomorrow 10:00 Tehran, the time `book_tomorrow` asks for.
+    fn tomorrow_at_ten() -> i64 {
+        now() + 26 * 60 * 60_000
+    }
+
+    /// An appointment saved as another computer's, pulled in by a sync.
+    fn booked_elsewhere(db: &Connection, patient: [u8; 16], at: i64) {
+        let input = appointments::AppointmentInput { patient_id: hex::encode(patient), doctor_id: None, scheduled_at: at };
+        appointments::save(db, None, &input, &hex::encode(BOSS), now()).unwrap();
+    }
+
+    fn card_reasons(conversation: &mut Conversation) -> Option<(Vec<&'static str>, bool)> {
+        conversation.drain_events().into_iter().find_map(|e| match e {
+            Event::Card { card: Card::Confirm { reasons, clash, .. }, .. } => Some((reasons, clash.is_some())),
+            _ => None,
+        })
+    }
+
+    /// TC-17, FR-41: a tool the role did not have when the turn started is refused, even
+    /// once the key is granted during the turn.
+    #[test]
+    fn a_tool_not_offered_at_the_start_is_refused() {
+        let db = database("not-offered");
+        let user = colleague_with(&db, roles::all().into_iter().filter(|p| p != roles::AI_APPOINTMENTS_EDIT).collect());
+        let env = env(&db, &user, now());
+        let update = call("c1", "update_appointment", json!({ "appointment": "a_x7q2mk9a4b", "time": "11:00" }));
+        let server = ScriptedServer::new(vec![ScriptedTurn { replies: vec![calls(1, vec![update]), says("نشد")] }]);
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "نوبت را ساعت ۱۱ کن", true, "front", "fa", "").unwrap();
+        let Step::Send(Request::StartTurn(start)) = &step else { panic!("a new turn") };
+        assert!(!start.allowed_tools.iter().any(|t| t == "update_appointment"));
+        store_role(&db, &roles::all());
+        assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
+        let result = submitted(&server).into_iter().find(|r| r.call_id == "c1").unwrap();
+        assert_eq!((result.status, result.error_code.as_str()), (ResultStatus::Failed, "not_offered"));
+    }
+
+    /// TC-49, FR-28: an undo is refused after 5 minutes, after the appointment changed, and is
+    /// out of reach for another colleague; nothing is cancelled.
+    #[test]
+    fn an_undo_is_refused_late_changed_or_for_another_colleague() {
+        let undo_token = |conversation: &mut Conversation| {
+            conversation.drain_events().into_iter().find_map(|e| match e {
+                Event::Card { card: Card::Done { undo_token: Some(token), .. }, .. } => Some(token),
+                _ => None,
+            })
+        };
+        let db = database("undo-refused");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = hex::encode(BOSS);
+        let start = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&start).unwrap();
+        let step = conversation.send(&start, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+        drive(&mut conversation, &start, &server, step);
+        let token = undo_token(&mut conversation).expect("an undo");
+        let late = env(&db, &user, now() + CONFIRMATION_TTL_MS + 1);
+        assert_eq!(conversation.undo(&late, &token).unwrap_err().key, "assistant.errors.cardExpired");
+        assert_eq!(appointments(&db), 1, "late: kept");
+
+        let db = database("undo-changed");
+        let sara = patient(&db, "0012345679", "سارا", "نمونه");
+        let start = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&start).unwrap();
+        let step = conversation.send(&start, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+        drive(&mut conversation, &start, &server, step);
+        let token = undo_token(&mut conversation).expect("an undo");
+        let id: String = db.query_row("SELECT hex(id) FROM appointments", [], |row| row.get(0)).unwrap();
+        let moved = appointments::AppointmentInput { patient_id: hex::encode(sara), doctor_id: None, scheduled_at: tomorrow_at_ten() + 60 * 60_000 };
+        appointments::save(&db, Some(&id.to_lowercase()), &moved, &user, now()).unwrap();
+        assert_ne!(conversation.undo(&start, &token).unwrap(), Card::Cancelled { action: Action::Undo });
+        assert_eq!(appointments(&db), 1, "changed: kept");
+
+        let mut live = Live::default();
+        let stored = conversation.stored_id;
+        live.of(&user, 1).insert(stored, conversation);
+        assert!(live.of(&hex::encode(FRONT), 1).get_mut(&stored).is_none(), "another colleague never reaches it");
+    }
+
+    /// TC-56, AC-17: a row the pre-booking sync brings in gives the clash card; one that arrives
+    /// between the card and the click saves nothing and shows the new clash.
+    #[test]
+    fn rows_from_another_computer_are_clashes() {
+        let db = database("synced-before");
+        let sara = patient(&db, "0012345679", "سارا", "نمونه");
+        booked_elsewhere(&db, sara, tomorrow_at_ten());
+        let user = hex::encode(BOSS);
+        let env1 = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env1).unwrap();
+        let step = conversation.send(&env1, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+        assert_eq!(drive(&mut conversation, &env1, &server, step), Step::Hold, "no automatic booking");
+        assert_eq!(card_reasons(&mut conversation).map(|(_, clash)| clash), Some(true));
+        assert_eq!(appointments(&db), 1);
+
+        let db = database("synced-between");
+        let sara = patient(&db, "0012345679", "سارا", "نمونه");
+        let user = front_desk(&db);
+        let env2 = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env2).unwrap();
+        let step = conversation.send(&env2, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+        drive(&mut conversation, &env2, &server, step);
+        let token = confirm_token(&mut conversation);
+        booked_elsewhere(&db, sara, tomorrow_at_ten());
+        assert_eq!(conversation.decide(&env2, &token, true, Some(Freshness::Fresh)).unwrap(), Step::Hold);
+        assert_eq!(card_reasons(&mut conversation).map(|(_, clash)| clash), Some(true), "the new clash");
+        assert_eq!(appointments(&db), 1, "nothing saved");
+    }
+
+    /// TC-61, AC-97: the permission is checked before the sync; a refused one makes no sync,
+    /// on a card click and on an automatic booking.
+    #[test]
+    fn a_refused_permission_makes_no_sync() {
+        let db = database("order-card");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = front_desk(&db);
+        let env1 = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env1).unwrap();
+        let step = conversation.send(&env1, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+        drive(&mut conversation, &env1, &server, step);
+        let token = confirm_token(&mut conversation);
+        store_role(&db, &[]);
+        let step = conversation.decide(&env1, &token, true, None).unwrap();
+        assert_ne!(step, Step::NeedsSync);
+        drive(&mut conversation, &env1, &server, step);
+        assert_eq!(submitted(&server).pop().unwrap().status, ResultStatus::Denied);
+
+        let db = database("order-auto");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = colleague_with(&db, roles::all());
+        let env2 = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env2).unwrap();
+        let Step::Send(Request::StartTurn(start)) = conversation.send(&env2, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap() else {
+            panic!("a new turn")
+        };
+        let Step::Send(Request::SubmitToolResults(searched)) = conversation.on_reply(&env2, ready(server.start_turn(&start))).unwrap() else {
+            panic!("the search's results")
+        };
+        store_role(&db, &[]);
+        let step = conversation.on_reply(&env2, ready(server.submit_tool_results(&searched))).unwrap();
+        assert!(matches!(step, Step::Send(Request::SubmitToolResults(_))), "no sync: {step:?}");
+        drive(&mut conversation, &env2, &server, step);
+        assert_eq!(appointments(&db), 0);
+        assert_eq!(submitted(&server).into_iter().find(|r| r.call_id == "c2").unwrap().status, ResultStatus::Denied);
+    }
+
+    /// TC-115, FR-13: after a turn the history tables hold no handle, token, raw payload or
+    /// patient detail beyond the colleague's own words and the assistant's text.
+    #[test]
+    fn history_tables_hold_no_handles_tokens_or_payloads() {
+        let db = database("history-scan");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = front_desk(&db);
+        let env = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+        drive(&mut conversation, &env, &server, step);
+        let token = confirm_token(&mut conversation);
+        let step = conversation.decide(&env, &token, true, Some(Freshness::Fresh)).unwrap();
+        drive(&mut conversation, &env, &server, step);
+        assert_eq!(appointments(&db), 1);
+
+        let sent = serde_json::to_string(&submitted(&server)).unwrap();
+        let handles: Vec<&str> = sent.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| tools::looks_like_handle(w)).collect();
+        assert!(!handles.is_empty());
+        let mut forbidden: Vec<String> = handles.iter().map(|h| h.to_string()).collect();
+        forbidden.extend([token, "0012345679".into(), "09120001234".into()]);
+        for table in ["ai_conversations", "ai_messages", "ai_actions"] {
+            let mut statement = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let columns = statement.column_count();
+            let mut rows = statement.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for column in 0..columns {
+                    let text = match row.get_ref(column).unwrap() {
+                        rusqlite::types::ValueRef::Text(bytes) => {
+                            let text = String::from_utf8_lossy(bytes).into_owned();
+                            assert!(!text.contains('{'), "{table}: a raw payload");
+                            text
+                        }
+                        // Ids: random bytes, read as text only to look for the strings above.
+                        rusqlite::types::ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                        _ => continue,
+                    };
+                    for secret in &forbidden {
+                        assert!(!text.contains(secret.as_str()), "{table}: {secret}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// AC-21, O-2: a second write in the same request is denied with its own message; the
+    /// first stays and the turn goes on.
+    #[test]
+    fn a_second_write_in_one_message_is_denied() {
+        let db = database("second-write");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let later = call("c3", "create_appointment", json!({ "patient": "{{h0}}", "date": { "relativeDays": 1 }, "time": "11:00" }));
+        let server = ScriptedServer::new(vec![ScriptedTurn {
+            replies: vec![
+                calls(1, vec![call("c1", "search_patients", json!({ "name": "سارا نمونه" }))]),
+                calls(2, vec![book_tomorrow(), later]),
+                says("یکی ثبت شد"),
+            ],
+        }]);
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ و ۱۱", true, "manager", "fa", "").unwrap();
+        assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
+        assert_eq!(appointments(&db), 1);
+        let second = submitted(&server).into_iter().find(|r| r.call_id == "c3").unwrap();
+        assert_eq!((second.status, second.error_code.as_str()), (ResultStatus::Denied, ONE_CHANGE));
+        let events = conversation.drain_events();
+        assert!(events.iter().any(|e| matches!(e, Event::Card { card: Card::Failed { key }, .. } if key == "assistant.errors.oneChangePerMessage")));
+        assert!(events.iter().any(|e| matches!(e, Event::Text { text } if text == "یکی ثبت شد")), "the turn goes on");
+    }
+
+    /// FR-36, G-1: a public holiday the app already knows needs a card; unknown holidays claim nothing.
+    #[test]
+    fn a_known_holiday_needs_a_card() {
+        let db = database("holiday");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        // 1405/10/08, a Tuesday, ten days after the test's Saturday.
+        crate::calendar_events::remember(1405, 10, &[crate::calendar_events::CalendarDay { day: 8, holiday: true, events: Vec::new() }]);
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let holiday = call("c2", "create_appointment", json!({ "patient": "{{h0}}", "date": { "relativeDays": 10 }, "time": "10:00" }));
+        let server = ScriptedServer::new(vec![ScriptedTurn {
+            replies: vec![calls(1, vec![call("c1", "search_patients", json!({ "name": "سارا نمونه" }))]), calls(2, vec![holiday]), says("x")],
+        }]);
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه ۸ دی ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+        assert_eq!(drive(&mut conversation, &env, &server, step), Step::Hold);
+        assert_eq!(card_reasons(&mut conversation).map(|(reasons, _)| reasons.contains(&"closedDay")), Some(true));
+        assert_eq!(appointments(&db), 0);
     }
 
     /// AC-1, AC-2: a role without the assistant permissions cannot start a turn; nothing is sent.

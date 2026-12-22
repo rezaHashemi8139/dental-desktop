@@ -96,7 +96,7 @@ impl Checks {
 }
 
 /// The checks for `patient` with `doctor` at `at`, leaving out `moving` (the appointment being
-/// moved). `day` is that local day [start, end); `friday` whether it is a Friday (Q8, Q9).
+/// moved). `day` is that local day [start, end); `closed` whether it is a Friday or a known holiday (Q8, Q9).
 pub fn check(
     db: &Connection,
     patient: &[u8; 16],
@@ -104,7 +104,7 @@ pub fn check(
     at: i64,
     moving: Option<&[u8; 16]>,
     day: (i64, i64),
-    friday: bool,
+    closed: bool,
 ) -> Result<Checks, Message> {
     let minute = at - at.rem_euclid(MINUTE_MS);
     let clash = |column: &str, value: &[u8; 16]| -> Result<Option<Stored>, Message> {
@@ -134,7 +134,7 @@ pub fn check(
         doctor_clash: doctor.map(|doctor| clash("doctor_id", doctor)).transpose()?.flatten(),
         patient_clash: clash("patient_id", patient)?,
         same_day,
-        closed_day: friday,
+        closed_day: closed,
     })
 }
 

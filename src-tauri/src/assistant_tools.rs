@@ -752,4 +752,19 @@ mod tests {
         let choose = format!(r#"{{"candidates":["{patient}","{patient}"]}}"#);
         assert_eq!(parse_json(Tool::ChoosePatient, &choose, &handles), invalid);
     }
+
+    /// TC-79: a patient's list covers 1 to 60 days.
+    #[test]
+    fn a_patient_list_covers_at_most_60_days() {
+        let mut handles = Handles::default();
+        let patient = handles.handle(Target::Patient([1; 16])).unwrap();
+        let list = |days: u32| format!(r#"{{"patient":"{patient}","days":{days}}}"#);
+        assert!(matches!(
+            parse_json(Tool::ListPatientAppointments, &list(MAX_PATIENT_LIST_DAYS), &handles),
+            Ok(Call::ListPatientAppointments { days: 60, .. })
+        ));
+        for days in [0, MAX_PATIENT_LIST_DAYS + 1] {
+            assert_eq!(parse_json(Tool::ListPatientAppointments, &list(days), &handles), Err(CallError::InvalidArguments), "{days}");
+        }
+    }
 }

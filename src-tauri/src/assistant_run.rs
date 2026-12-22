@@ -13,6 +13,7 @@ use crate::assistant_dates::{self as dates, Calendar, DateParts, DateProblem, Lo
 use crate::assistant_history::{self as history, ActionRow};
 use crate::assistant_server::{ResultStatus, ToolResult};
 use crate::assistant_tools::{self as tools, Call, DoctorChoice, Handles, Honorific, Kind, Target, Tool, ToolSpec, When};
+use crate::calendar_events;
 use crate::medical_alerts::{self, AlertRecord};
 use crate::message::Message;
 use crate::person::{compact, search_key};
@@ -387,15 +388,23 @@ fn resolve_when(env: &Env, call_id: &str, when: &When) -> Result<dates::Resolved
     dates::resolve(&when.date, hour, minute, env.calendar, env.now, env.zone).map_err(|problem| date_problem(call_id, problem))
 }
 
+/// The local day of `at` [start, end), and whether it is closed: a Friday, or a public holiday
+/// the app already knows (FR-36; unknown holidays are not claimed either way).
 fn local_day(env: &Env, at: i64) -> Result<((i64, i64), bool), Message> {
     let date = env.zone.to_local(at).date;
     let range = dates::day_range(date, env.zone).ok_or_else(|| internal("day without a midnight"))?;
-    Ok((range, dates::weekday_from_saturday(dates::days_from_date(date)) == FRIDAY_FROM_SATURDAY))
+    let friday = dates::weekday_from_saturday(dates::days_from_date(date)) == FRIDAY_FROM_SATURDAY;
+    let (year, month, day) = dates::to_persian(date);
+    let holiday = match (u16::try_from(year), u8::try_from(month), u8::try_from(day)) {
+        (Ok(year), Ok(month), Ok(day)) => calendar_events::known_holiday(year, month, day) == Some(true),
+        _ => false,
+    };
+    Ok((range, friday || holiday))
 }
 
 fn checks_at(env: &Env, db: &Connection, patient: &[u8; 16], doctor: Option<&[u8; 16]>, at: i64, moving: Option<&[u8; 16]>) -> Result<Checks, Message> {
-    let (day, friday) = local_day(env, at)?;
-    booking::check(db, patient, doctor, at, moving, day, friday)
+    let (day, closed) = local_day(env, at)?;
+    booking::check(db, patient, doctor, at, moving, day, closed)
 }
 
 /// The doctor of a booking (FR-25): named, none, the only doctor, or the colleague if a doctor.

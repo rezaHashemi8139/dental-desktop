@@ -179,6 +179,7 @@ pub fn server() -> Arc<dyn AssistantServer> {
 #[cfg(any(test, debug_assertions))]
 mod scripted {
     use super::*;
+    use std::time::Duration;
 
     /// One scripted turn: its replies in order (the first answers StartTurn). Arguments may
     /// name `{{h0}}`, `{{h1}}`, ...: the handles in the order they first appeared in this
@@ -196,6 +197,9 @@ mod scripted {
         Refuse(String),
         /// No answer (as a network failure).
         Unreachable,
+        /// `{"delayMs": N}`: the next reply comes N milliseconds late, for Stop, a lost
+        /// connection or the time limit (QA O-3).
+        DelayMs(u64),
     }
 
     /// A fake server that answers from a script and records every request. Repeating a
@@ -240,12 +244,13 @@ mod scripted {
             state.requests.push(request);
         }
 
-        fn answer(&self, request: Request, first: bool) -> Result<TurnReply, ServerError> {
+        /// The reply to `request`, and how long the script holds it back.
+        fn answer(&self, request: Request, first: bool) -> (Duration, Result<TurnReply, ServerError>) {
             let mut state = self.state.lock().unwrap();
             let key = serde_json::to_string(&request).unwrap_or_default();
             self.record(&mut state, request.clone());
             if let Some(earlier) = state.answered.get(&key) {
-                return earlier.clone();
+                return (Duration::ZERO, earlier.clone());
             }
             if let Request::SubmitToolResults(results) = &request {
                 for result in &results.results {
@@ -254,6 +259,11 @@ mod scripted {
             }
             if first {
                 state.current = state.turns.pop_front().unwrap_or_default().replies.into();
+            }
+            let mut delay = Duration::ZERO;
+            while let Some(ScriptedReply::DelayMs(ms)) = state.current.front() {
+                delay += Duration::from_millis(*ms);
+                state.current.pop_front();
             }
             let reply = match state.current.pop_front() {
                 Some(ScriptedReply::Reply(mut reply)) => {
@@ -265,11 +275,18 @@ mod scripted {
                     Ok(reply)
                 }
                 Some(ScriptedReply::Refuse(reason)) => Err(ServerError::Refused(reason)),
-                Some(ScriptedReply::Unreachable) => return Err(ServerError::Unreachable),
+                Some(ScriptedReply::Unreachable) => return (delay, Err(ServerError::Unreachable)),
+                Some(ScriptedReply::DelayMs(_)) => unreachable!("delays were taken above"),
                 None => Err(ServerError::Refused("ai_unavailable".into())),
             };
             state.answered.insert(key, reply.clone());
-            reply
+            (delay, reply)
+        }
+    }
+
+    async fn wait(delay: Duration) {
+        if !delay.is_zero() {
+            let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(delay)).await;
         }
     }
 
@@ -283,13 +300,19 @@ mod scripted {
 
     impl AssistantServer for ScriptedServer {
         fn start_turn<'a>(&'a self, request: &'a StartTurn) -> Reply<'a> {
-            let reply = self.answer(Request::StartTurn(request.clone()), true);
-            Box::pin(async move { reply })
+            let (delay, reply) = self.answer(Request::StartTurn(request.clone()), true);
+            Box::pin(async move {
+                wait(delay).await;
+                reply
+            })
         }
 
         fn submit_tool_results<'a>(&'a self, request: &'a ToolResults) -> Reply<'a> {
-            let reply = self.answer(Request::SubmitToolResults(request.clone()), false);
-            Box::pin(async move { reply })
+            let (delay, reply) = self.answer(Request::SubmitToolResults(request.clone()), false);
+            Box::pin(async move {
+                wait(delay).await;
+                reply
+            })
         }
 
         fn cancel_turn<'a>(&'a self, turn_id: [u8; 16]) -> Reply<'a> {
@@ -306,6 +329,21 @@ mod scripted {
                 expires_at: 0,
             };
             Box::pin(async move { Ok(reply) })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// O-3: `{"delayMs": N}` entries hold the next reply back, and add up.
+        #[test]
+        fn a_delay_holds_back_the_next_reply() {
+            let script = r#"[{"replies":[{"delayMs":1500},{"delayMs":500},{"refuse":"ai_disabled"}]}]"#;
+            let server = ScriptedServer::new(serde_json::from_str(script).unwrap());
+            let (delay, reply) = server.answer(Request::CancelTurn { turn_id: [1; 16] }, true);
+            assert_eq!(delay, Duration::from_millis(2000));
+            assert!(matches!(reply, Err(ServerError::Refused(reason)) if reason == "ai_disabled"));
         }
     }
 

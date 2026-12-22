@@ -1,12 +1,15 @@
 //! Occasions and public holidays of a Solar Hijri month, for the home page's
 //! calendar (src/lib/calendar-events.ts). They come from holidayapi.ir, a free
 //! public API with Iran's official calendar (the same occasions as time.ir),
-//! which answers one day per request. Display only: nothing is stored, and no
-//! user data is sent (only the date).
+//! which answers one day per request. Nothing is stored, and no user data is sent
+//! (only the date). The holidays of the months fetched are kept in memory for the
+//! assistant's closed-day check (FR-36), which never fetches them itself.
 //!
 //! The text is Persian, as published by the source: it is data, not interface
 //! text, so it does not go through the locale files.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,9 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const PARALLEL: usize = 10;
 /// Tries per day: one failed request should not lose the whole month.
 const TRIES: usize = 2;
+
+/// The public holidays of each (year, month) fetched since the app started: their days.
+static HOLIDAYS: Mutex<BTreeMap<(u16, u8), Vec<u8>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,7 +97,19 @@ pub async fn fetch(year: u16, month: u8, days: u8) -> Option<Vec<CalendarDay>> {
             }
         }
     }
+    remember(year, month, &result);
     Some(result)
+}
+
+pub(crate) fn remember(year: u16, month: u8, days: &[CalendarDay]) {
+    let holidays = days.iter().filter(|day| day.holiday).map(|day| day.day).collect();
+    HOLIDAYS.lock().unwrap().insert((year, month), holidays);
+}
+
+/// Whether Solar Hijri `year`/`month`/`day` is a public holiday: None when that month was
+/// not fetched (offline, or not shown yet), so nothing claims "not a holiday" (FR-36).
+pub fn known_holiday(year: u16, month: u8, day: u8) -> Option<bool> {
+    HOLIDAYS.lock().unwrap().get(&(year, month)).map(|days| days.contains(&day))
 }
 
 /// Months 1 to 6 have 31 days, 7 to 11 have 30, and the 12th has 29 (30 in a leap year).
@@ -160,6 +178,15 @@ fn is_occasion(date: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holidays_are_known_only_for_months_fetched() {
+        let day = |day, holiday| CalendarDay { day, holiday, events: Vec::new() };
+        assert_eq!(known_holiday(1399, 1, 1), None);
+        remember(1399, 1, &[day(1, true), day(2, false)]);
+        assert_eq!(known_holiday(1399, 1, 1), Some(true));
+        assert_eq!(known_holiday(1399, 1, 2), Some(false));
+    }
 
     #[test]
     fn only_occasions_are_kept() {

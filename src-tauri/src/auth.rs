@@ -179,6 +179,24 @@ fn next_data_epoch() -> u64 {
 }
 
 impl Session {
+    /// An offline session on `db`, for other modules' tests.
+    #[cfg(test)]
+    pub fn for_tests(info: SessionInfo, db: Connection) -> Self {
+        Self {
+            info,
+            db,
+            key_version: 1,
+            token: None,
+            password: None,
+            reconnect_not_before: 0,
+            renew_not_before: 0,
+            wrong_passwords: 0,
+            data_epoch: next_data_epoch(),
+            clock: clock::TrustedClock::new(0),
+            peer: None,
+        }
+    }
+
     pub fn data_epoch(&self) -> u64 {
         self.data_epoch
     }

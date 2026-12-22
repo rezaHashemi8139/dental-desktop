@@ -111,11 +111,17 @@ const UNLOCK_WRONG_PASSWORD: &str = "account.lock.wrongPassword";
 /// refused while the session is locked.
 fn with_session<T>(state: &AuthState, work: impl FnOnce(&Session) -> Result<T, Message>) -> Result<T, Message> {
     let guard = state.session.lock().unwrap();
-    let session = guard.as_ref().ok_or_else(|| Message::new("errors.notLoggedIn"))?;
+    work(unlocked(guard.as_ref())?)
+}
+
+/// The open full session, if it is not locked. A billing-only login is not one (it lives
+/// in `AuthState.billing`), so it is refused as logged out.
+fn unlocked(session: Option<&Session>) -> Result<&Session, Message> {
+    let session = session.ok_or_else(|| Message::new("errors.notLoggedIn"))?;
     if session.info.locked {
         return Err(Message::new(LOCKED_ERROR));
     }
-    work(session)
+    Ok(session)
 }
 
 /// Runs `work` on the open session (`with_session`) if its user's role has
@@ -2765,4 +2771,33 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TC-10: every assistant command runs through `with_session`, which refuses a logged-out,
+    /// billing-only or locked login before touching any data.
+    #[test]
+    fn only_an_open_unlocked_session_runs_commands() {
+        assert_eq!(unlocked(None).err().map(|e| e.key), Some("errors.notLoggedIn".to_owned()));
+        let info = SessionInfo {
+            user_id: hex::encode([1u8; 16]),
+            username: String::new(),
+            full_name: String::new(),
+            role: localdb::ROLE_MANAGER.into(),
+            permissions: roles::all(),
+            is_admin: false,
+            is_owner: false,
+            online: false,
+            offline_until: 0,
+            billing: None,
+            locked: false,
+        };
+        let mut session = Session::for_tests(info, rusqlite::Connection::open_in_memory().unwrap());
+        assert!(unlocked(Some(&session)).is_ok());
+        session.lock();
+        assert_eq!(unlocked(Some(&session)).err().map(|e| e.key), Some(LOCKED_ERROR.to_owned()));
+    }
 }
