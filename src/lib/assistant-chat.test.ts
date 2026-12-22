@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { applyEvent, EMPTY_CHAT, fromStored, retryOffered, workingKey, type AssistantCard, type AssistantEvent, type ChatState } from "./assistant-chat.ts";
+import { applyEvent, EMPTY_CHAT, fromStored, retryOffered, spendUndo, workingKey, type AssistantCard, type AssistantEvent, type ChatState } from "./assistant-chat.ts";
 
 const PATIENT = {
   id: "aa",
@@ -60,6 +60,19 @@ describe("applyEvent", () => {
       { kind: "card", callId: "undo", card: { type: "cancelled", action: "undo" } },
     ]);
     assert.equal(state.items.length, 2);
+  });
+
+  test("a done undo takes the Undo button off its card only", () => {
+    const done = (undoToken: string): AssistantCard => ({ type: "done", action: "create", patient: PATIENT, slot: SLOT, undoToken, undoUntil: 1, automatic: true, already: false });
+    const state = spendUndo(
+      run([
+        { kind: "card", callId: "c1", card: done("u1") },
+        { kind: "card", callId: "c2", card: done("u2") },
+      ]),
+      "u1",
+    );
+    const tokens = state.items.map((i) => (i.kind === "card" && i.card.type === "done" ? i.card.undoToken : undefined));
+    assert.deepEqual(tokens, [null, "u2"]);
   });
 
   test("the status line lasts until the turn says something (FR-44)", () => {

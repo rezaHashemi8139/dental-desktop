@@ -39,6 +39,7 @@ import {
   EMPTY_CHAT,
   fromStored,
   retryOffered,
+  spendUndo,
   workingKey,
   type AssistantCard,
   type ChatItem,
@@ -201,7 +202,11 @@ function Chat() {
   const actions: CardActions | null = current
     ? {
         decide: (token, confirm) => run(() => decide(current, token, confirm, calendar)),
-        undo: (token) => run(() => undoBooking(current, token)),
+        undo: (token) =>
+          run(async () => {
+            await undoBooking(current, token);
+            setChat((state) => spendUndo(state, token));
+          }),
         recheck: (token) => run(() => recheckCard(current, token, calendar)),
         say: (words) => run(() => sendMessage(current, words, calendar, language.code)),
         busy: running,
@@ -686,7 +691,11 @@ function Clash({ clash }: { clash: ClashView }) {
     <div className="flex flex-col gap-1 rounded-md border-s-4 border-amber-500 bg-amber-50 p-2 dark:bg-amber-950/30">
       <p>
         {clash.kind === "doctor"
-          ? t("assistant.cards.clash.doctor", { patient: clash.patientName })
+          ? t("assistant.cards.clash.doctor", {
+              patient: [clash.patientName, clash.fileNumber !== null && t("assistant.cards.patient.fileNumber", { number: clash.fileNumber })]
+                .filter(Boolean)
+                .join(" · "),
+            })
           : t("assistant.cards.clash.patient")}
       </p>
       <Slot slot={clash.slot} />

@@ -145,6 +145,14 @@ export function applyEvent(state: ChatState, event: AssistantEvent): ChatState {
   }
 }
 
+/** After an undo went through, its card no longer offers Undo (Rust refuses a second one). */
+export function spendUndo(state: ChatState, token: string): ChatState {
+  const items = state.items.map((i) =>
+    i.kind === "card" && i.card.type === "done" && i.card.undoToken === token ? { ...i, card: { ...i.card, undoToken: null } } : i,
+  );
+  return { ...state, items };
+}
+
 /** Only retry notices offer a retry, and only the latest one. */
 export function retryOffered(state: ChatState): boolean {
   const last = state.items[state.items.length - 1];
