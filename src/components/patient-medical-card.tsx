@@ -357,7 +357,7 @@ function AlertChips({ alerts, hasNotes }: { alerts: MedicalAlert[]; hasNotes: bo
 }
 
 /** One closed alert: its severity icon (the severity is never colour alone, AC-6), its title, and its markers. */
-function AlertChip({ alert, fitPart }: { alert: MedicalAlert; fitPart?: "kept" | "info" }) {
+export function AlertChip({ alert, fitPart }: { alert: MedicalAlert; fitPart?: "kept" | "info" }) {
   const { t } = useTranslation();
   const style = SEVERITY_STYLES[alert.severity];
   const separator = t("roles.editor.listSeparator");

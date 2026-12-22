@@ -564,6 +564,52 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql("ALTER TABLE users ADD COLUMN lan_enabled INTEGER NOT NULL DEFAULT 1;"),
     // 37: a discount given with a patient's payment, taken off what they owe (payments.rs).
     Migration::Sql("ALTER TABLE patient_payments ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount; 0 for a refund"),
+    // 38 on feat/ai-assistant; at merge it moves to the end of the list (after the visit close-out's 38 and, if it
+    // is merged first, the local indexes): the AI assistant's history and action log (assistant_history.rs). Local
+    // only: never synced or sent. IF NOT EXISTS, so a database that ran it under another number is not broken (D-072).
+    Migration::Sql("CREATE TABLE IF NOT EXISTS ai_conversations (
+        id         BLOB PRIMARY KEY,      -- random, 16 bytes; local only, never the conversation id sent to the server
+        user_id    BLOB NOT NULL,         -- server user id (users.id) of the colleague whose conversation it is
+        created_at INTEGER NOT NULL,      -- unix milliseconds
+        updated_at INTEGER NOT NULL       -- unix milliseconds: when its latest message was written
+    );
+    CREATE INDEX IF NOT EXISTS ai_conversations_user ON ai_conversations (user_id, updated_at);
+    CREATE TABLE IF NOT EXISTS ai_messages (
+        id                 BLOB PRIMARY KEY,   -- random, 16 bytes
+        conversation_id    BLOB NOT NULL,      -- ai_conversations.id
+        seq                INTEGER NOT NULL,   -- position in the conversation, from 1
+        kind               TEXT NOT NULL,      -- one of MESSAGE_KINDS: 'user', 'assistant' or 'card'
+        text               TEXT NOT NULL DEFAULT '',   -- user: as typed; assistant: names filled in; card: ''
+        images             INTEGER NOT NULL DEFAULT 0, -- user: how many images were attached; nothing else about them
+        voice_notes        INTEGER NOT NULL DEFAULT 0, -- user: 1 if a voice note was attached; nothing else about it
+        tool               TEXT NOT NULL DEFAULT '',   -- card: the tool, or 'undo'
+        outcome            TEXT NOT NULL DEFAULT '',   -- card: one of CARD_OUTCOMES
+        patient_id         BLOB,               -- card: the patient shown, chosen or booked (a reference; rebuilt on reopening)
+        appointment_id     BLOB,               -- card: the appointment written (a reference)
+        clash_warning      INTEGER NOT NULL DEFAULT 0, -- card: 1 if a clash warning was shown; never which kind
+        check_not_run      INTEGER NOT NULL DEFAULT 0, -- card: 1 if the other computers could not be checked
+        missing_permission TEXT NOT NULL DEFAULT '',   -- card: the permission key refused; '' if none
+        created_at         INTEGER NOT NULL    -- unix milliseconds
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS ai_messages_conversation ON ai_messages (conversation_id, seq);
+    CREATE TABLE IF NOT EXISTS ai_actions (
+        id                 BLOB PRIMARY KEY,   -- random, 16 bytes
+        turn_id            BLOB,               -- the turn id sent to the server; NULL for an undo
+        call_id            TEXT,               -- the server's tool call id; NULL for an undo
+        user_id            BLOB NOT NULL,      -- server user id (users.id) of who ran it
+        tool               TEXT NOT NULL,      -- the tool, or 'undo'
+        outcome            TEXT NOT NULL,      -- one of ACTION_OUTCOMES
+        confirmed          INTEGER NOT NULL DEFAULT 0, -- 1: the colleague clicked a card; 0: automatic, or nothing written
+        patient_id         BLOB,               -- the patient of the appointment; NULL if none was reached
+        appointment_id     BLOB,               -- the appointment written; NULL if none
+        scheduled_at       INTEGER,            -- unix ms: the appointment's time after the action (before it, for a cancel or undo)
+        clash_warning      INTEGER NOT NULL DEFAULT 0, -- 1 if a clash warning was shown; never which kind (SEC-008 R2)
+        check_not_run      INTEGER NOT NULL DEFAULT 0, -- 1 if the other computers could not be checked
+        missing_permission TEXT NOT NULL DEFAULT '',   -- the permission key refused, for 'denied'; '' otherwise
+        recorded_at        INTEGER NOT NULL    -- unix milliseconds
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS ai_actions_call ON ai_actions (turn_id, call_id);
+    CREATE INDEX IF NOT EXISTS ai_actions_recorded ON ai_actions (recorded_at);"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -675,6 +721,9 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "invoice_payments",
     "invoice_log",
     "colleague_payments",
+    "ai_conversations",
+    "ai_messages",
+    "ai_actions",
 ];
 
 /// The schema version this app writes: how many migrations it has.

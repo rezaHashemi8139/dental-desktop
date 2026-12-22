@@ -1,0 +1,745 @@
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
+import {
+  CheckIcon,
+  CloudOffIcon,
+  LoaderCircleIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  SparklesIcon,
+  SquareIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
+} from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { useConnectivity } from "@/auth/connectivity";
+import { can, useSession } from "@/auth/store";
+import { useCalendar, useFormatDate } from "@/i18n/calendar";
+import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
+import { useLanguage } from "@/i18n/use-language";
+import {
+  conversationMessages,
+  decide,
+  deleteConversation,
+  listActions,
+  listConversations,
+  newConversation,
+  onAssistantEvents,
+  recheckCard,
+  retryTurn,
+  sendMessage,
+  stopTurn,
+  undoBooking,
+  type ConversationItem,
+  type LoggedAction,
+} from "@/lib/assistant";
+import {
+  applyEvent,
+  EMPTY_CHAT,
+  fromStored,
+  retryOffered,
+  workingKey,
+  type AssistantCard,
+  type ChatItem,
+  type ChatState,
+  type ClashView,
+  type PatientView,
+  type SlotView,
+} from "@/lib/assistant-chat";
+import type { Patient } from "@/lib/patients";
+import { cn } from "@/lib/utils";
+import { PatientDialog } from "@/components/patient-dialog";
+import { AlertChip } from "@/components/patient-medical-card";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Textarea } from "@/components/ui/textarea";
+
+// Keys built at runtime from Rust's codes; i18next cannot type-check them.
+type DynamicT = (key: string, options?: Record<string, unknown>) => string;
+
+const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+const MINUTE_MS = 60_000;
+
+/**
+ * /assistant: «دندان هوشمند». The colleague's own conversations, one conversation, and the message
+ * box. Everything shown comes from Rust events; a card's button sends back only its token, and
+ * only a click (or keyboard activation of that button) confirms: Enter in the box never does (FR-39).
+ */
+export function AssistantPage() {
+  const { t } = useTranslation();
+  const session = useSession();
+  const [view, setView] = useState<"chat" | "log">("chat");
+  const audit = can(session, "ai.audit");
+
+  return (
+    <div className="flex w-full max-w-5xl flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <SparklesIcon className="size-5 text-primary" aria-hidden />
+        <h1 className="text-lg font-semibold">{t("assistant.title")}</h1>
+        {audit && (
+          <div className="ms-auto flex gap-1">
+            <Button size="sm" variant={view === "chat" ? "secondary" : "ghost"} onClick={() => setView("chat")}>
+              {t("assistant.tabs.chat")}
+            </Button>
+            <Button size="sm" variant={view === "log" ? "secondary" : "ghost"} onClick={() => setView("log")}>
+              {t("assistant.tabs.log")}
+            </Button>
+          </div>
+        )}
+      </div>
+      {view === "chat" ? <Chat /> : <ActionLog />}
+    </div>
+  );
+}
+
+function Chat() {
+  const { t } = useTranslation();
+  const { calendar } = useCalendar();
+  const { language } = useLanguage();
+  const [conversations, setConversations] = useState<ConversationItem[] | null>(null);
+  const [current, setCurrentState] = useState<string | null>(null);
+  // Read by the event listener: set before a command runs, so no event of a new conversation is missed.
+  const currentRef = useRef<string | null>(null);
+  const setCurrent = useCallback((id: string | null) => {
+    currentRef.current = id;
+    setCurrentState(id);
+  }, []);
+  const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
+  const [text, setText] = useState("");
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<RustMessage | null>(null);
+  const connectivity = useConnectivity().status.state;
+  // AC-61: offline, history stays readable and nothing can be sent or queued.
+  const offline = connectivity === "offline" || connectivity === "serverUnavailable";
+
+  const reload = useCallback(() => {
+    listConversations(0).then(setConversations, (e) => setError(toRustMessage(e)));
+  }, []);
+  useEffect(reload, [reload]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    onAssistantEvents((conversation, event) => {
+      if (conversation !== currentRef.current) return;
+      // The box empties once Rust took the text, so an ended conversation keeps it (AC-83).
+      if (event.kind === "sent") setText("");
+      setChat((state) => applyEvent(state, event));
+    }).then((stop) => {
+      if (gone) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, []);
+
+  /** Runs a turn command; the box stays locked until it waits for a click or ends. */
+  const run = useCallback(
+    async (work: () => Promise<void>) => {
+      setRunning(true);
+      setError(null);
+      try {
+        await work();
+      } catch (e) {
+        setError(toRustMessage(e));
+      } finally {
+        setRunning(false);
+        reload();
+      }
+    },
+    [reload],
+  );
+
+  async function open(id: string) {
+    setError(null);
+    try {
+      setChat(fromStored(await conversationMessages(id)));
+      setCurrent(id);
+    } catch (e) {
+      setError(toRustMessage(e));
+    }
+  }
+
+  async function start(carried = "") {
+    setError(null);
+    try {
+      const id = await newConversation();
+      setChat(EMPTY_CHAT);
+      setCurrent(id);
+      // AC-83: unsent text moves to the new conversation; nothing is sent by itself.
+      setText(carried);
+      reload();
+    } catch (e) {
+      setError(toRustMessage(e));
+    }
+  }
+
+  async function send() {
+    const message = text.trim();
+    if (!message || running || offline) return;
+    const id = current ?? (await newConversation().catch((e) => void setError(toRustMessage(e))));
+    if (!id) return;
+    if (!current) {
+      setCurrent(id);
+      setChat(EMPTY_CHAT);
+    }
+    await run(() => sendMessage(id, message, calendar, language.code));
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void send();
+    }
+  }
+
+  const actions: CardActions | null = current
+    ? {
+        decide: (token, confirm) => run(() => decide(current, token, confirm, calendar)),
+        undo: (token) => run(() => undoBooking(current, token)),
+        recheck: (token) => run(() => recheckCard(current, token, calendar)),
+        say: (words) => run(() => sendMessage(current, words, calendar, language.code)),
+        busy: running,
+      }
+    : null;
+
+  return (
+    <div className="flex min-h-[60svh] flex-col gap-3 md:flex-row">
+      <aside className="flex shrink-0 flex-col gap-2 md:w-64" aria-label={t("assistant.conversations")}>
+        <Button variant="outline" onClick={() => void start()} disabled={running}>
+          <PlusIcon />
+          {t("assistant.newConversation")}
+        </Button>
+        {conversations === null ? (
+          <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
+        ) : conversations.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("assistant.noConversations")}</p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {conversations.map((c) => (
+              <li key={c.id} className="flex items-center gap-1">
+                <Button
+                  variant={c.id === current ? "secondary" : "ghost"}
+                  className="min-w-0 flex-1 justify-start truncate"
+                  disabled={running}
+                  onClick={() => void open(c.id)}
+                >
+                  <span className="truncate">{c.title || t("assistant.untitled")}</span>
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t("assistant.deleteConversation")}
+                  title={t("assistant.deleteConversation")}
+                  disabled={running}
+                  onClick={() =>
+                    void deleteConversation(c.id).then(() => {
+                      if (c.id === current) {
+                        setCurrent(null);
+                        setChat(EMPTY_CHAT);
+                      }
+                      reload();
+                    }, (e) => setError(toRustMessage(e)))
+                  }
+                >
+                  <Trash2Icon />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </aside>
+
+      <section className="flex min-w-0 max-w-[720px] flex-1 flex-col gap-3">
+        <div className="flex flex-1 flex-col gap-3" aria-live="polite">
+          {chat.items.map((item) => (
+            <ChatLine key={item.id} item={item} actions={actions} />
+          ))}
+          {running && (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
+              {chat.working ? (t as unknown as DynamicT)(workingKey(chat.working)) : t("assistant.thinking")}
+            </p>
+          )}
+        </div>
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{translateMessage(error)}</AlertDescription>
+          </Alert>
+        )}
+        {chat.ended ? (
+          <div className="flex flex-col items-start gap-2 rounded-lg border p-3">
+            <p className="text-sm">{t("assistant.ended")}</p>
+            <Button onClick={() => void start(text)}>{t("assistant.startNew")}</Button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {offline && (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <CloudOffIcon className="size-4 shrink-0" aria-hidden />
+                {t("assistant.offline")}
+              </p>
+            )}
+            <Textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={t("assistant.placeholder")}
+              aria-label={t("assistant.placeholder")}
+              maxLength={2000}
+              rows={3}
+              disabled={offline}
+            />
+            <div className="flex gap-2">
+              <Button onClick={() => void send()} disabled={running || offline || !text.trim()}>
+                {t("assistant.send")}
+              </Button>
+              {running && current && (
+                <Button variant="outline" onClick={() => void stopTurn(current)}>
+                  <SquareIcon />
+                  {t("assistant.stop")}
+                </Button>
+              )}
+              {!running && !offline && current && retryOffered(chat) && (
+                <Button variant="outline" onClick={() => void run(() => retryTurn(current, calendar))}>
+                  <RotateCcwIcon />
+                  {t("assistant.retry")}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+        <p className="text-xs text-muted-foreground">{t("assistant.notice")}</p>
+      </section>
+    </div>
+  );
+}
+
+interface CardActions {
+  decide: (token: string, confirm: boolean) => Promise<void>;
+  undo: (token: string) => Promise<void>;
+  /** «بررسی دوباره»: syncs and checks a card again. */
+  recheck: (token: string) => Promise<void>;
+  /** Sends a chosen date or time as the colleague's next message. */
+  say: (words: string) => Promise<void>;
+  busy: boolean;
+}
+
+function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | null }) {
+  const { t } = useTranslation();
+  const dt = t as unknown as DynamicT;
+  switch (item.kind) {
+    case "user":
+      return <p className="ms-auto max-w-[85%] whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 text-sm">{item.text}</p>;
+    case "assistant":
+      return (
+        <div className="flex flex-col gap-1">
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <SparklesIcon className="size-3" aria-hidden />
+            {t("assistant.title")}
+          </span>
+          {/* Plain text only (FR-49): never Markdown, HTML or links. */}
+          <p className="whitespace-pre-wrap text-sm">{item.text}</p>
+        </div>
+      );
+    case "notice":
+      return (
+        <p className="flex items-center gap-2 text-sm text-amber-700 dark:text-amber-400">
+          <TriangleAlertIcon className="size-4 shrink-0" aria-hidden />
+          {dt(item.key)}
+        </p>
+      );
+    case "step":
+      return (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <CheckIcon className="size-3 shrink-0" aria-hidden />
+          {dt(`assistant.log.tools.${item.tool}`)}
+        </p>
+      );
+    case "past":
+      return (
+        <p className="text-xs text-muted-foreground">
+          {dt(`assistant.log.tools.${item.tool}`)} · {dt(`assistant.log.outcomes.${item.outcome}`)}
+        </p>
+      );
+    case "card":
+      return <ActionCard card={item.card} actions={actions} />;
+  }
+}
+
+function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActions | null }) {
+  const { t } = useTranslation();
+  const dt = t as unknown as DynamicT;
+  const formatDate = useFormatDate();
+  const ref = useRef<HTMLDivElement>(null);
+  const waits = card.type === "confirm" || card.type === "chooser";
+  // Q-2: a new card that waits takes the focus itself, never its confirm button.
+  useEffect(() => {
+    if (waits) ref.current?.focus();
+  }, [waits, card]);
+  const busy = !actions || actions.busy;
+
+  const frame = (tone: "pending" | "danger" | "done" | "plain", children: ReactNode) => (
+    <Card
+      ref={ref}
+      tabIndex={-1}
+      className={cn(
+        "outline-none focus-visible:ring-2",
+        tone === "pending" && "ring-1 ring-primary",
+        tone === "danger" && "ring-1 ring-destructive",
+        tone === "done" && "ring-1 ring-emerald-500",
+      )}
+    >
+      <CardContent className="flex flex-col gap-2 text-sm">{children}</CardContent>
+    </Card>
+  );
+
+  switch (card.type) {
+    case "patient":
+      return frame(
+        "plain",
+        <>
+          <Patient patient={card.patient} />
+          {card.alerts.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {card.alerts.map((alert) => (
+                <AlertChip key={alert.entryId} alert={alert} />
+              ))}
+            </div>
+          )}
+          <PatientFile patientId={card.patient.id} />
+        </>,
+      );
+    case "appointments":
+      return frame(
+        "plain",
+        card.rows.length === 0 ? (
+          <p className="text-muted-foreground">{t("assistant.cards.appointments.empty")}</p>
+        ) : (
+          <ul className="flex flex-col divide-y">
+            {card.rows.map((row) => (
+              <li key={row.id} className="flex flex-wrap gap-x-3 py-1">
+                <span className="font-medium">{`${row.patient.firstName} ${row.patient.lastName}`}</span>
+                <Slot slot={row.slot} />
+              </li>
+            ))}
+          </ul>
+        ),
+      );
+    case "notFound":
+      return frame("plain", <NotFound firstName={card.firstName} lastName={card.lastName} />);
+    case "tooMany":
+      return frame("plain", <p>{t("assistant.cards.tooMany")}</p>);
+    case "chooser":
+      return frame(
+        "pending",
+        <>
+          <p className="font-medium">{t("assistant.cards.chooser.title")}</p>
+          {/* T6: a row with a booking shows everything a confirmation card would and books in one click;
+              no button takes the focus, so Enter never books. */}
+          {card.rows.map((row) => (
+            <div key={row.token} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2">
+              <div className="flex flex-col gap-1">
+                <Patient patient={row.patient} />
+                {row.booking && <Slot slot={row.booking} />}
+                {row.warnings.length > 0 && (
+                  <p className="flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                    <TriangleAlertIcon className="size-4 shrink-0" aria-hidden />
+                    {row.warnings.map((reason) => dt(`assistant.reasons.${reason}`)).join(" ")}
+                  </p>
+                )}
+              </div>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void actions?.decide(row.token, true)}>
+                {row.booking ? t("assistant.cards.chooser.book") : t("assistant.cards.chooser.choose")}
+              </Button>
+            </div>
+          ))}
+          <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={() => void actions?.decide(card.noneToken, true)}>
+            {t("assistant.cards.chooser.none")}
+          </Button>
+        </>,
+      );
+    case "confirm": {
+      const danger = card.action === "cancel";
+      const confirmLabel = danger
+        ? t("assistant.cards.confirm.cancelAppointment")
+        : card.clash
+          ? t("assistant.cards.confirm.bookAnyway")
+          : card.action === "move"
+            ? t("assistant.cards.confirm.move")
+            : t("assistant.cards.confirm.book");
+      return frame(
+        danger ? "danger" : "pending",
+        <>
+          <p className="font-medium">{dt(`assistant.cards.confirm.title.${card.action}`)}</p>
+          <p className="text-muted-foreground">
+            {card.changed
+              ? t("assistant.cards.confirm.changed")
+              : card.reasons.length > 0
+                ? card.reasons.map((reason) => dt(`assistant.reasons.${reason}`)).join(" ")
+                : t("assistant.cards.confirm.default")}
+          </p>
+          <Patient patient={card.patient} />
+          {card.current && (
+            <p className={cn(card.proposed && "line-through")}>
+              {card.proposed && `${t("assistant.cards.confirm.now")}: `}
+              <Slot slot={card.current} />
+            </p>
+          )}
+          {card.proposed && (
+            <p>
+              {card.current && `${t("assistant.cards.confirm.after")}: `}
+              <Slot slot={card.proposed} />
+            </p>
+          )}
+          {card.clash && <Clash clash={card.clash} />}
+          {card.lastSyncedAt !== null && (
+            <div className="flex gap-2 rounded-md border-s-4 border-amber-500 bg-amber-50 p-2 dark:bg-amber-950/30">
+              <CloudOffIcon className="size-4 shrink-0" aria-hidden />
+              <div>
+                <p>{t("assistant.cards.notChecked")}</p>
+                <p className="text-muted-foreground">
+                  {card.lastSyncedAt > 0
+                    ? t("assistant.cards.lastSync", { when: formatDate(card.lastSyncedAt * 1000, { dateStyle: "medium", ...TIME }) })
+                    : t("assistant.cards.neverSynced")}
+                </p>
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant={danger ? "destructive" : card.clash ? "outline" : "default"}
+              disabled={busy}
+              onClick={() => void actions?.decide(card.token, true)}
+            >
+              {confirmLabel}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void actions?.decide(card.token, false)}>
+              {danger ? t("assistant.cards.confirm.back") : t("assistant.cards.confirm.dismiss")}
+            </Button>
+            {card.lastSyncedAt !== null && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void actions?.recheck(card.token)}>
+                <RefreshCwIcon />
+                {t("assistant.cards.confirm.recheck")}
+              </Button>
+            )}
+          </div>
+        </>,
+      );
+    }
+    case "done":
+      return frame(
+        "done",
+        <>
+          <p className="font-medium">{dt(`assistant.cards.done.${card.action}`)}</p>
+          {card.automatic && <Badge variant="secondary" className="self-start">{t("assistant.cards.done.automatic")}</Badge>}
+          {card.already && <p className="text-muted-foreground">{t("assistant.cards.done.already")}</p>}
+          <Patient patient={card.patient} />
+          <Slot slot={card.slot} />
+          {card.undoToken && card.undoUntil !== null && (
+            <Undo until={card.undoUntil} busy={busy} onUndo={() => void actions?.undo(card.undoToken ?? "")} />
+          )}
+          <PatientFile patientId={card.patient.id} />
+        </>,
+      );
+    case "cancelled":
+      return frame("plain", <p>{dt(`assistant.cards.cancelled.${card.action}`)}</p>);
+    case "denied":
+      return frame("plain", <p>{t("assistant.cards.denied", { permission: dt(`roles.permissions.${card.permission}`) })}</p>);
+    case "failed":
+      return frame("plain", <p>{dt(card.key)}</p>);
+    case "dateChoice":
+    case "timeChoice":
+      return frame(
+        "pending",
+        <>
+          <p className="font-medium">{dt(`assistant.cards.${card.type}`)}</p>
+          <div className="flex flex-wrap gap-2">
+            {card.options.map((option) => {
+              const label =
+                card.type === "dateChoice" ? formatDate(new Date(`${option}T12:00`), { dateStyle: "full" }) : option;
+              return (
+                <Button key={option} size="sm" variant="outline" disabled={busy} onClick={() => void actions?.say(label)}>
+                  {label}
+                </Button>
+              );
+            })}
+          </div>
+        </>,
+      );
+  }
+}
+
+function Patient({ patient }: { patient: PatientView }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const details = [
+    patient.fatherName && t("assistant.cards.patient.father", { name: patient.fatherName }),
+    patient.fileNumber !== null && t("assistant.cards.patient.fileNumber", { number: patient.fileNumber }),
+    patient.maskedPhone && t("assistant.cards.patient.phone", { phone: patient.maskedPhone }),
+    patient.nextAppointment !== null &&
+      t("assistant.cards.patient.next", { when: formatDate(patient.nextAppointment, { dateStyle: "medium", ...TIME }) }),
+  ].filter(Boolean);
+  return (
+    <div>
+      <p className="font-medium">{`${patient.firstName} ${patient.lastName}`}</p>
+      {details.length > 0 && <p className="text-muted-foreground">{details.join(" · ")}</p>}
+    </div>
+  );
+}
+
+/** «پرونده‌ی بیمار»: the patient's page, for colleagues who may open it. */
+function PatientFile({ patientId }: { patientId: string }) {
+  const { t } = useTranslation();
+  const session = useSession();
+  if (!can(session, "patients.view")) return null;
+  return (
+    <Button asChild variant="link" size="sm" className="self-start px-0">
+      <Link to="/patients/$patientId" params={{ patientId }}>
+        {t("assistant.cards.openFile")}
+      </Link>
+    </Button>
+  );
+}
+
+/** FR-30: «ثبت بیمار جدید» opens the existing form with the names from the colleague's own text; only its save button saves. */
+function NotFound({ firstName, lastName }: { firstName: string; lastName: string }) {
+  const { t } = useTranslation();
+  const session = useSession();
+  const [adding, setAdding] = useState(false);
+  const [saved, setSaved] = useState<Patient | null>(null);
+  return (
+    <>
+      <p className="font-medium">{t("assistant.cards.notFound.title")}</p>
+      {(firstName || lastName) && <p>{`${firstName} ${lastName}`.trim()}</p>}
+      {saved ? (
+        <PatientFile patientId={saved.id} />
+      ) : can(session, "patients.create") ? (
+        <Button variant="outline" size="sm" className="self-start" onClick={() => setAdding(true)}>
+          <PlusIcon />
+          {t("assistant.cards.notFound.create")}
+        </Button>
+      ) : null}
+      <PatientDialog
+        open={adding}
+        onOpenChange={setAdding}
+        initialName={{ firstName, lastName }}
+        onSaved={(patient) => {
+          setAdding(false);
+          setSaved(patient);
+        }}
+      />
+    </>
+  );
+}
+
+/** Repaints once a minute until `until` (unix milliseconds), then stops. */
+function useMinuteClock(until: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (now >= until) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(MINUTE_MS, until - now));
+    return () => clearTimeout(timer);
+  }, [until, now]);
+  return now;
+}
+
+/** «برگرداندن» with its deadline; at the deadline the button goes and the expiry line stays (Rust refuses later undos). */
+function Undo({ until, busy, onUndo }: { until: number; busy: boolean; onUndo: () => void }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const now = useMinuteClock(until);
+  if (now >= until) return <p className="text-muted-foreground">{t("assistant.cards.undoExpired")}</p>;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" disabled={busy} onClick={onUndo}>
+        {t("assistant.cards.undo")}
+      </Button>
+      <span className="text-muted-foreground">
+        {t("assistant.cards.undoUntil", { time: formatDate(until, TIME), minutes: Math.ceil((until - now) / MINUTE_MS) })}
+      </span>
+    </div>
+  );
+}
+
+function Slot({ slot }: { slot: SlotView }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  return (
+    <span>
+      {formatDate(slot.at, { dateStyle: "full" })} · {formatDate(slot.at, TIME)} ·{" "}
+      {slot.doctorName || t("appointments.noDoctor")}
+    </span>
+  );
+}
+
+function Clash({ clash }: { clash: ClashView }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  return (
+    <div className="flex flex-col gap-1 rounded-md border-s-4 border-amber-500 bg-amber-50 p-2 dark:bg-amber-950/30">
+      <p>
+        {clash.kind === "doctor"
+          ? t("assistant.cards.clash.doctor", { patient: clash.patientName })
+          : t("assistant.cards.clash.patient")}
+      </p>
+      <Slot slot={clash.slot} />
+      {clash.kind === "doctor" && clash.taken.length > 0 && (
+        <p className="text-muted-foreground">
+          {t("assistant.cards.clash.taken", { times: clash.taken.map((at) => formatDate(at, TIME)).join(" · ") })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ActionLog() {
+  const { t } = useTranslation();
+  const dt = t as unknown as DynamicT;
+  const formatDate = useFormatDate();
+  const [rows, setRows] = useState<LoggedAction[] | null>(null);
+  const [error, setError] = useState<RustMessage | null>(null);
+  useEffect(() => {
+    listActions(0).then(setRows, (e) => setError(toRustMessage(e)));
+  }, []);
+
+  if (error) {
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>{translateMessage(error)}</AlertDescription>
+      </Alert>
+    );
+  }
+  if (rows === null) return <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />;
+  if (rows.length === 0) return <p className="text-sm text-muted-foreground">{t("assistant.log.empty")}</p>;
+  return (
+    <ul className="flex flex-col divide-y rounded-lg border text-sm">
+      {rows.map((row, index) => (
+        <li key={index} className="flex flex-wrap gap-x-3 gap-y-1 p-3">
+          <span className="text-muted-foreground">{formatDate(row.recordedAt, { dateStyle: "medium", ...TIME })}</span>
+          <span className="font-medium">{row.colleague}</span>
+          <span>{dt(`assistant.log.tools.${row.tool}`)}</span>
+          {(row.patientName || row.fileNumber !== null) && (
+            <span>
+              {[row.patientName, row.fileNumber !== null && t("assistant.cards.patient.fileNumber", { number: row.fileNumber })]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          )}
+          {row.scheduledAt !== null && <span>{formatDate(row.scheduledAt, { dateStyle: "medium", ...TIME })}</span>}
+          <span>{dt(`assistant.log.outcomes.${row.outcome}`)}</span>
+          {row.outcome === "succeeded" && (
+            <span className="text-muted-foreground">{row.confirmed ? t("assistant.log.confirmed") : t("assistant.log.automatic")}</span>
+          )}
+          {row.missingPermission && <span>{dt(`roles.permissions.${row.missingPermission}`)}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}

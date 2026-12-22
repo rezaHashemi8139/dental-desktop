@@ -1,5 +1,12 @@
 mod api;
 mod appointments;
+mod assistant;
+mod assistant_booking;
+mod assistant_dates;
+mod assistant_history;
+mod assistant_run;
+mod assistant_server;
+mod assistant_tools;
 mod auth;
 mod backup;
 mod billing;
@@ -84,6 +91,11 @@ struct AuthState {
     busy: tauri::async_runtime::Mutex<()>,
     /// Sends the clinic's changes to the server and fetches the others' (sync.rs).
     syncer: sync::Syncer,
+    /// The session user's live assistant conversations (assistant.rs), dropped on lock and logout.
+    assistant: Mutex<assistant::Live>,
+    /// When the assistant history was last purged, for the daily purge (`purge_assistant_daily`).
+    assistant_purged: Mutex<Option<std::time::Instant>>,
+    assistant_server: Arc<dyn assistant_server::AssistantServer>,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
     /// Colleagues on the local network (lan.rs): runs as the session's user (`refresh_lan`).
@@ -153,12 +165,17 @@ async fn run_sync(app: &AppHandle, state: &AuthState) {
         })
         .await;
     if let Err(e) = result {
-        if e.is_update_required() {
-            update_required_by_server(app, state);
-        }
-        if let Some(token) = e.rejected_token() {
-            end_rejected_session(app, state, token);
-        }
+        sync_failed(app, state, &e);
+    }
+}
+
+/// Acts on a sync refusal that concerns the whole app.
+fn sync_failed(app: &AppHandle, state: &AuthState, e: &sync::SyncError) {
+    if e.is_update_required() {
+        update_required_by_server(app, state);
+    }
+    if let Some(token) = e.rejected_token() {
+        end_rejected_session(app, state, token);
     }
 }
 
@@ -1074,7 +1091,7 @@ async fn end_my_employment(
         .await
         .inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     // Closes the database. No logout call: the server already ended the session.
-    drop(state.session.lock().unwrap().take());
+    drop(take_session(&state));
     if let Err(e) = auth::forget_offline_member(&state.ctx, &user_id) {
         eprintln!("Employment ended, but offline access not removed here: {} {:?}", e.key, e.params);
     }
@@ -1152,6 +1169,304 @@ fn delete_appointment(app: AppHandle, state: State<'_, AuthState>, id: String) -
     with_permission(&state, roles::APPOINTMENTS_CANCEL, |session| appointments::delete(&session.db, &id, clock::now_millis()))?;
     request_sync(&app);
     Ok(())
+}
+
+// --- «دندان هوشمند» (assistant.rs) ------------------------------------------
+
+/// Sent for each thing the assistant page shows: `{ conversation, event }`.
+const ASSISTANT_EVENT: &str = "assistant";
+/// The longest wait for the other computers' appointments before a booking (FR-24).
+const ASSISTANT_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+const ASSISTANT_SYNC_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often a computer left logged in purges the assistant history (db-design).
+const ASSISTANT_PURGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+#[derive(Clone, serde::Serialize)]
+struct AssistantEvent {
+    conversation: String,
+    event: assistant::Event,
+}
+
+/// The session's user may use the assistant now, read from the stored role (FR-37).
+fn require_fresh(session: &Session, permission: &str) -> Result<(), Message> {
+    let permissions = assistant_tools::fresh_permissions(&session.db, &session.info.user_id)?;
+    if permissions.iter().any(|p| p == permission) {
+        Ok(())
+    } else {
+        Err(Message::new("roles.errors.denied").with("permission", permission))
+    }
+}
+
+fn conversation_id(id: &str) -> Result<[u8; 16], Message> {
+    hex::decode(id).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| Message::new("assistant.errors.conversationNotFound"))
+}
+
+/// Runs `work` on one of the session user's live conversations, with `ai.use` read fresh,
+/// then shows what it produced.
+fn with_conversation<T>(
+    app: &AppHandle,
+    state: &AuthState,
+    id: &str,
+    calendar: assistant_dates::Calendar,
+    work: impl FnOnce(&mut assistant::Conversation, &assistant_run::Env) -> Result<T, Message>,
+) -> Result<T, Message> {
+    let key = conversation_id(id)?;
+    with_session(state, |session| {
+        require_fresh(session, roles::AI_USE)?;
+        let zone = assistant_dates::SqliteZone(&session.db);
+        let now = clock::now_millis();
+        let env = assistant_run::Env {
+            db: &session.db,
+            user_id: &session.info.user_id,
+            zone: &zone,
+            calendar,
+            now,
+            server_offset: state.watcher.server_now().map_or(0, |seconds| seconds * 1000 - now),
+        };
+        let mut live = state.assistant.lock().unwrap();
+        let conversations = live.of(&session.info.user_id, session.data_epoch());
+        if !conversations.contains_key(&key) {
+            // Continued after a lock, a restart or from history: a new server id (FR-16).
+            conversations.insert(key, assistant::Conversation::reopen(&env, key)?);
+        }
+        let conversation = conversations.get_mut(&key).expect("inserted above");
+        let result = work(conversation, &env);
+        for event in conversation.drain_events() {
+            let _ = app.emit(ASSISTANT_EVENT, AssistantEvent { conversation: id.to_owned(), event });
+        }
+        result
+    })
+}
+
+/// Syncs before a booking, within `ASSISTANT_SYNC_BUDGET` (FR-24, AC-80).
+async fn assistant_sync(app: &AppHandle) -> assistant_run::Freshness {
+    let state = app.state::<AuthState>();
+    let online = state.session.lock().unwrap().as_ref().is_some_and(|s| s.token().is_some());
+    if online && !state.updates.is_required() {
+        let done = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let (task_app, task_done) = (app.clone(), Arc::clone(&done));
+        tauri::async_runtime::spawn(async move {
+            let state = task_app.state::<AuthState>();
+            let result = state.syncer.sync_fresh(&state.ctx.api, &state.session, |status| {
+                let _ = task_app.emit(sync::EVENT, status);
+            });
+            let ok = result.await.inspect_err(|e| sync_failed(&task_app, &state, e)).is_ok();
+            task_done.store(if ok { 1 } else { 2 }, std::sync::atomic::Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        while done.load(std::sync::atomic::Ordering::SeqCst) == 0 && started.elapsed() < ASSISTANT_SYNC_BUDGET {
+            let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(ASSISTANT_SYNC_POLL)).await;
+        }
+        if done.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+            return assistant_run::Freshness::Fresh;
+        }
+    }
+    assistant_run::Freshness::NotChecked { last_synced_at: state.syncer.status(&state.session).last_synced_at }
+}
+
+/// Carries a turn on until it waits for the colleague or ends (assistant.rs).
+async fn assistant_drive(
+    app: &AppHandle,
+    id: &str,
+    calendar: assistant_dates::Calendar,
+    mut step: assistant::Step,
+) -> Result<(), Message> {
+    use assistant::Step;
+    use assistant_server::Request;
+    let state = app.state::<AuthState>();
+    let server = Arc::clone(&state.assistant_server);
+    loop {
+        step = match step {
+            Step::Send(request) => {
+                let reply = match &request {
+                    Request::StartTurn(start) => server.start_turn(start).await,
+                    Request::SubmitToolResults(results) => server.submit_tool_results(results).await,
+                    Request::CancelTurn { turn_id } => server.cancel_turn(*turn_id).await,
+                };
+                with_conversation(app, &state, id, calendar, |c, env| c.on_reply(env, reply))?
+            }
+            Step::NeedsSync => {
+                let freshness = assistant_sync(app).await;
+                with_conversation(app, &state, id, calendar, |c, env| c.resume(env, freshness))?
+            }
+            Step::Abort(turn_id) => {
+                let _ = server.cancel_turn(turn_id).await;
+                return Ok(());
+            }
+            Step::Hold | Step::Finished => return Ok(()),
+        };
+    }
+}
+
+/// Starts a conversation and returns its id.
+#[tauri::command]
+fn assistant_new_conversation(state: State<'_, AuthState>) -> Result<String, Message> {
+    with_session(&state, |session| {
+        require_fresh(session, roles::AI_USE)?;
+        let zone = assistant_dates::SqliteZone(&session.db);
+        let env = assistant_run::Env {
+            db: &session.db,
+            user_id: &session.info.user_id,
+            zone: &zone,
+            calendar: assistant_dates::Calendar::Persian,
+            now: clock::now_millis(),
+            server_offset: 0,
+        };
+        let conversation = assistant::Conversation::new(&env)?;
+        let id = conversation.stored_id;
+        state.assistant.lock().unwrap().of(&session.info.user_id, session.data_epoch()).insert(id, conversation);
+        Ok(hex::encode(id))
+    })
+}
+
+/// Sends the colleague's typed text as a new turn.
+#[tauri::command]
+async fn assistant_send(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    conversation: String,
+    text: String,
+    calendar: assistant_dates::Calendar,
+    language: String,
+    time_zone: String,
+) -> Result<(), Message> {
+    let role = with_session(&state, |session| Ok(session.info.role.clone()))?;
+    let step = with_conversation(&app, &state, &conversation, calendar, |c, env| c.send(env, &text, true, &role, &language, &time_zone))?;
+    assistant_drive(&app, &conversation, calendar, step).await
+}
+
+/// A click on a card's button (`confirm`) or on «انصراف».
+#[tauri::command]
+async fn assistant_decide(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    conversation: String,
+    token: String,
+    confirm: bool,
+    calendar: assistant_dates::Calendar,
+) -> Result<(), Message> {
+    let mut step = with_conversation(&app, &state, &conversation, calendar, |c, env| c.decide(env, &token, confirm, None))?;
+    if step == assistant::Step::NeedsSync {
+        let freshness = assistant_sync(&app).await;
+        step = with_conversation(&app, &state, &conversation, calendar, |c, env| c.decide(env, &token, confirm, Some(freshness)))?;
+    }
+    assistant_drive(&app, &conversation, calendar, step).await
+}
+
+/// «بررسی دوباره»: syncs and shows the waiting card again with the checks read now.
+#[tauri::command]
+async fn assistant_recheck(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    conversation: String,
+    token: String,
+    calendar: assistant_dates::Calendar,
+) -> Result<(), Message> {
+    let mut step = with_conversation(&app, &state, &conversation, calendar, |c, env| c.recheck(env, &token, None))?;
+    if step == assistant::Step::NeedsSync {
+        let freshness = assistant_sync(&app).await;
+        step = with_conversation(&app, &state, &conversation, calendar, |c, env| c.recheck(env, &token, Some(freshness)))?;
+    }
+    assistant_drive(&app, &conversation, calendar, step).await
+}
+
+/// Sends the last request of the turn again, with the same turn id (FR-46).
+#[tauri::command]
+async fn assistant_retry(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    conversation: String,
+    calendar: assistant_dates::Calendar,
+) -> Result<(), Message> {
+    let request = with_conversation(&app, &state, &conversation, calendar, |c, _| Ok(c.retry()))?;
+    match request {
+        Some(request) => assistant_drive(&app, &conversation, calendar, assistant::Step::Send(request)).await,
+        None => Ok(()),
+    }
+}
+
+/// «توقف»: ends the running turn (FR-44).
+#[tauri::command]
+async fn assistant_stop(app: AppHandle, state: State<'_, AuthState>, conversation: String) -> Result<(), Message> {
+    let turn = with_conversation(&app, &state, &conversation, assistant_dates::Calendar::Persian, |c, _| Ok(c.stop()))?;
+    if let Some(turn_id) = turn {
+        let _ = Arc::clone(&state.assistant_server).cancel_turn(turn_id).await;
+    }
+    Ok(())
+}
+
+/// Undoes the assistant's booking within 5 minutes (FR-28).
+#[tauri::command]
+fn assistant_undo(app: AppHandle, state: State<'_, AuthState>, conversation: String, token: String) -> Result<(), Message> {
+    with_conversation(&app, &state, &conversation, assistant_dates::Calendar::Persian, |c, env| c.undo(env, &token))?;
+    request_sync(&app);
+    Ok(())
+}
+
+/// Drops assistant history past its keeping time (db-design: at login, after a restore, daily).
+/// The action log is purged only by the server's time, never by this computer's clock alone.
+fn purge_assistant(state: &AuthState, db: &rusqlite::Connection) {
+    let log_now = state.watcher.server_now().map(|seconds| seconds * 1000);
+    match assistant_history::purge(db, clock::now_millis(), log_now) {
+        Ok(()) => *state.assistant_purged.lock().unwrap() = Some(std::time::Instant::now()),
+        Err(e) => eprintln!("Assistant history not purged: {e:?}"),
+    }
+}
+
+/// The daily purge of a computer left logged in (db-design), checked on the access-expiry tick.
+fn purge_assistant_daily(state: &AuthState) {
+    let due = state.assistant_purged.lock().unwrap().is_none_or(|at| at.elapsed() >= ASSISTANT_PURGE_INTERVAL);
+    if !due {
+        return;
+    }
+    if let Some(session) = state.session.lock().unwrap().as_ref() {
+        purge_assistant(state, &session.db);
+    }
+}
+
+/// The colleague's own conversations, newest first (FR-13). Opening the list purges too,
+/// so a computer left logged in for days keeps no more than 30 days.
+#[tauri::command]
+fn assistant_conversations(state: State<'_, AuthState>, page: u32) -> Result<Vec<assistant_history::ConversationItem>, Message> {
+    with_session(&state, |session| {
+        require_fresh(session, roles::AI_USE)?;
+        if page == 0 {
+            purge_assistant(&state, &session.db);
+        }
+        assistant_history::list_conversations(&session.db, &session.info.user_id, page)
+    })
+}
+
+/// One of the colleague's conversations as stored.
+#[tauri::command]
+fn assistant_messages(state: State<'_, AuthState>, conversation: String) -> Result<Vec<assistant_history::StoredMessage>, Message> {
+    with_session(&state, |session| {
+        require_fresh(session, roles::AI_USE)?;
+        assistant_history::open(&session.db, &conversation, &session.info.user_id)
+    })
+}
+
+/// Deletes one of the colleague's conversations at once (AC-70).
+#[tauri::command]
+fn assistant_delete_conversation(state: State<'_, AuthState>, conversation: String) -> Result<(), Message> {
+    with_session(&state, |session| {
+        require_fresh(session, roles::AI_USE)?;
+        assistant_history::delete(&session.db, &conversation, &session.info.user_id)?;
+        if let Ok(key) = conversation_id(&conversation) {
+            state.assistant.lock().unwrap().of(&session.info.user_id, session.data_epoch()).remove(&key);
+        }
+        Ok(())
+    })
+}
+
+/// The assistant's action log (FR-53): `ai.audit`; patient names only with `patients.view`.
+#[tauri::command]
+fn assistant_actions(state: State<'_, AuthState>, page: u32) -> Result<Vec<assistant_history::LoggedAction>, Message> {
+    with_session(&state, |session| {
+        require_fresh(session, roles::AI_AUDIT)?;
+        let with_names = require_fresh(session, roles::PATIENTS_VIEW).is_ok();
+        assistant_history::list_actions(&session.db, page, with_names)
+    })
 }
 
 /// A patient's medical alerts: the current version of each, not removed.
@@ -1383,6 +1698,7 @@ fn keep_login(app: &AppHandle, state: &AuthState, login: auth::Login) -> Session
     match login {
         auth::Login::Full(session) => {
             let info = session.info.clone();
+            purge_assistant(state, &session.db);
             *state.session.lock().unwrap() = Some(session);
             // Changes made offline go out now, and what other installations changed comes in.
             request_sync(app);
@@ -1432,7 +1748,7 @@ async fn logout(state: State<'_, AuthState>) -> Result<(), Message> {
 
 /// Ends the open login, full or restricted, on the server too.
 async fn end_sessions(state: &AuthState) {
-    let session = state.session.lock().unwrap().take();
+    let session = take_session(state);
     refresh_lan(state);
     if let Some(session) = session {
         auth::logout(&state.ctx, session).await;
@@ -1593,6 +1909,7 @@ async fn with_account_password<T>(
 
     let message = Message::new("identity.errors.tooManyAttempts").with("max", auth::MAX_WRONG_PASSWORDS);
     if let Some(session) = ended {
+        forget_assistant(state);
         eprintln!("Logged out: {} wrong passwords in a row for {what}", auth::MAX_WRONG_PASSWORDS);
         auth::logout(&state.ctx, session).await;
         let _ = app.emit(SESSION_ENDED_EVENT, message.clone());
@@ -1601,6 +1918,19 @@ async fn with_account_password<T>(
 }
 
 // --- Locking (the lock screen) ---------------------------------------------
+
+/// Ends the open full login here: the database closes when the session is dropped, and
+/// the assistant's handles, tokens and turns go with it (SEC-AS-24).
+fn take_session(state: &AuthState) -> Option<Session> {
+    let session = state.session.lock().unwrap().take();
+    forget_assistant(state);
+    session
+}
+
+/// Drops every live assistant conversation: handles, tokens, undo entries and turn state.
+fn forget_assistant(state: &AuthState) {
+    state.assistant.lock().unwrap().clear();
+}
 
 /// Locks the open login: the lock screen shows, and clinic data stays closed
 /// (`with_session`) until `unlock_session`. The database stays open and syncing
@@ -1613,6 +1943,8 @@ fn lock_session(state: State<'_, AuthState>) -> Result<SessionInfo, Message> {
         session.lock();
         session.info.clone()
     };
+    // Open cards and turns are dropped (AC-68).
+    forget_assistant(&state);
     refresh_lan(&state);
     Ok(info)
 }
@@ -1856,6 +2188,7 @@ fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
     if session.is_none() && billing.is_none() {
         return;
     }
+    forget_assistant(state);
     eprintln!("Session ended: the server no longer accepts its token");
     // Closes and locks the database. No logout call: the server already ended it.
     drop(billing);
@@ -1927,12 +2260,13 @@ fn set_lan_enabled(state: State<'_, AuthState>, enabled: bool) -> Result<(), Mes
 
 /// Ends the open session when the grant it was opened with expires, online or
 /// offline, so leaving the app open never outlasts it. Checked at the deadline and
-/// every `ACCESS_CHECK_INTERVAL`.
+/// every `ACCESS_CHECK_INTERVAL`; the same tick runs the assistant's daily purge.
 fn watch_access_expiry(app: AppHandle) {
     std::thread::Builder::new()
         .name("access-expiry".into())
         .spawn(move || loop {
             let left = end_expired_session(&app).map_or(ACCESS_CHECK_INTERVAL, |left| left.min(ACCESS_CHECK_INTERVAL));
+            purge_assistant_daily(&app.state::<AuthState>());
             std::thread::sleep(left);
         })
         .expect("starting the access expiry thread");
@@ -1950,6 +2284,7 @@ fn end_expired_session(app: &AppHandle) -> Option<std::time::Duration> {
         }
         guard.take()?
     };
+    forget_assistant(&state);
     eprintln!("Session ended: its offline grant expired");
     auth::close_expired(&state.ctx, session);
     let _ = app.emit(SESSION_ENDED_EVENT, Message::new(auth::ACCESS_EXPIRED_ERROR));
@@ -1992,6 +2327,7 @@ async fn restore_database(
         // The restored data is not what the server last saw: all of it is synced again,
         // and a sync running meanwhile drops its answer.
         session.data_replaced();
+        purge_assistant(&state, &session.db);
         if let Err(e) = sync::resync_all(&session.db) {
             eprintln!("Restored, but not marked for syncing: {e}");
         }
@@ -2013,7 +2349,7 @@ async fn clear_database(app: AppHandle, state: State<'_, AuthState>, account_pas
         Ok(())
     })
     .await?;
-    let session = state.session.lock().unwrap().take();
+    let session = take_session(&state);
     if let Some(session) = session {
         auth::logout(&state.ctx, session).await;
     }
@@ -2046,7 +2382,7 @@ async fn deactivate_installation(app: AppHandle, state: State<'_, AuthState>, ac
 
     setup::deactivate(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))?;
     // Closes the database so its file can be deleted. No logout call: the server already ended the session.
-    drop(state.session.lock().unwrap().take());
+    drop(take_session(&state));
     setup::forget(&state.ctx.data_dir)
 }
 
@@ -2125,6 +2461,7 @@ async fn renew_access(app: AppHandle) {
                 if guard.as_ref().is_some_and(still_open) { guard.take() } else { None }
             };
             if let Some(session) = ended {
+                forget_assistant(&state);
                 drop(session); // locks the database
                 let _ = app.emit(SESSION_ENDED_EVENT, message);
             }
@@ -2175,6 +2512,7 @@ async fn reconnect(app: AppHandle) {
                 }
             };
             if let Some(session) = ended {
+                forget_assistant(&state);
                 drop(session); // locks the database
                 let _ = app.emit(SESSION_ENDED_EVENT, message);
             }
@@ -2255,6 +2593,9 @@ pub fn run() {
                 billing: Mutex::new(None),
                 busy: tauri::async_runtime::Mutex::new(()),
                 syncer: sync::Syncer::new(),
+                assistant: Mutex::new(assistant::Live::default()),
+                assistant_purged: Mutex::new(None),
+                assistant_server: assistant_server::server(),
             });
             let handle = app.handle().clone();
             watcher.start(move |status, changed| on_connectivity(&handle, status, changed));
@@ -2325,6 +2666,17 @@ pub fn run() {
             list_appointments,
             save_appointment,
             delete_appointment,
+            assistant_new_conversation,
+            assistant_send,
+            assistant_decide,
+            assistant_recheck,
+            assistant_retry,
+            assistant_stop,
+            assistant_undo,
+            assistant_conversations,
+            assistant_messages,
+            assistant_delete_conversation,
+            assistant_actions,
             list_medical_alerts,
             save_medical_alert,
             remove_medical_alert,

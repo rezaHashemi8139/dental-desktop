@@ -789,6 +789,24 @@ impl Syncer {
         let Ok(_running) = self.running.try_lock() else {
             return Ok(());
         };
+        self.runs(api, session, notify).await
+    }
+
+    /// Syncs with a run that starts after this call, after the one in progress, if any:
+    /// the assistant's check before a booking needs the others' latest appointments (FR-24).
+    pub async fn sync_fresh(
+        &self,
+        api: &Api,
+        session: &Mutex<Option<Session>>,
+        notify: impl Fn(SyncStatus),
+    ) -> Result<(), SyncError> {
+        let _running = self.running.lock().await;
+        self.again.store(true, Ordering::SeqCst);
+        self.runs(api, session, notify).await
+    }
+
+    /// Runs while asked to, with the running lock held.
+    async fn runs(&self, api: &Api, session: &Mutex<Option<Session>>, notify: impl Fn(SyncStatus)) -> Result<(), SyncError> {
         let mut result = Ok(());
         while self.again.swap(false, Ordering::SeqCst) {
             self.status.lock().unwrap().state = SyncState::Syncing;

@@ -490,16 +490,18 @@ pub fn list_patients(db: &Connection, query: &str, page: u32, day: Option<Range<
     let query = latin_digits(query.trim());
     let compact: String = query.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
     let (pattern, compact_pattern) = (contains_pattern(&query), contains_pattern(&compact));
+    let named = name_matches(db, &query)?;
     let filter = "WHERE ?1 = '%%'
-        OR first_name || ' ' || last_name LIKE ?1 ESCAPE '\\'
+        OR hex(id) IN (SELECT value FROM json_each(?8))
         OR (?2 <> '%%' AND (identity LIKE ?2 ESCAPE '\\' OR phone LIKE ?2 ESCAPE '\\'
             OR landline LIKE ?2 ESCAPE '\\'))
         OR CAST(file_number AS TEXT) = ?3";
+    let none: Option<i64> = None;
 
     let total = db
         .query_row(
             &format!("SELECT count(*) FROM patients {filter}"),
-            params![pattern, compact_pattern, query],
+            params![pattern, compact_pattern, query, none, none, none, none, named],
             |row| row.get(0),
         )
         .map_err(internal)?;
@@ -517,12 +519,37 @@ pub fn list_patients(db: &Connection, query: &str, page: u32, day: Option<Range<
         ))
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![pattern, compact_pattern, query, LIST_PAGE_SIZE, offset, day_start, day_end], |row| {
+        .query_map(params![pattern, compact_pattern, query, LIST_PAGE_SIZE, offset, day_start, day_end, named], |row| {
             Ok(ListedPatient { patient: patient_from_row(row)?, appointment_at: row.get("appointment_at")? })
         })
         .map_err(internal)?;
     let patients = rows.collect::<rusqlite::Result<_>>().map_err(internal)?;
     Ok(PatientPage { patients, total })
+}
+
+/// The patients whose folded "first last" contains the folded `query`, or whose compact
+/// form contains the compact query (FR-18: the same folding as the assistant's search),
+/// as a JSON array of upper-case hex ids for `json_each`. Names are folded in memory:
+/// there is no SQL function for it (db-design Q11).
+fn name_matches(db: &Connection, query: &str) -> Result<String, Message> {
+    let key = person::search_key(query);
+    if key.is_empty() {
+        return Ok("[]".into());
+    }
+    let compact_key = person::compact(&key);
+    let mut statement = db.prepare("SELECT id, first_name, last_name FROM patients").map_err(internal)?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+        .map_err(internal)?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, first, last) = row.map_err(internal)?;
+        let name = person::search_key(&format!("{first} {last}"));
+        if name.contains(&key) || person::compact(&name).contains(&compact_key) {
+            ids.push(hex::encode_upper(id));
+        }
+    }
+    serde_json::to_string(&ids).map_err(internal)
 }
 
 // ---------------------------------------------------------------------------
@@ -979,6 +1006,23 @@ mod tests {
         assert_eq!(count("0912"), 24);
         assert_eq!(count("%"), 0);
         assert_eq!(count(" - "), 0, "only spaces and dashes match no code or phone");
+    }
+
+    /// FR-18: the page search folds names as the assistant does; `json_each` is in the bundled SQLCipher.
+    #[test]
+    fn name_search_folds_spelling_variants() {
+        let db = database("fold");
+        let json_each: i64 = db.query_row("SELECT count(*) FROM json_each('[\"A\",\"B\"]')", [], |row| row.get(0)).unwrap();
+        assert_eq!(json_each, 2);
+        let mut patient = input("CODE0001");
+        patient.first_name = "علی".into();
+        patient.last_name = "عبدالله‌زاده".into();
+        save_patient(&db, None, &patient, 1).unwrap();
+        let count = |query: &str| list_patients(&db, query, 1, None).unwrap().total;
+        assert_eq!(count("علي"), 1, "Arabic yeh");
+        assert_eq!(count("عبد الله"), 1, "compact form");
+        assert_eq!(count("علی عبدالله"), 1, "first and last");
+        assert_eq!(count("رضا"), 0);
     }
 
     #[test]

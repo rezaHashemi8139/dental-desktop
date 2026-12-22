@@ -60,6 +60,19 @@ pub const WORK_HOURS_VIEW_ALL: &str = "workHours.viewAll";
 pub const WORK_HOURS_MANAGE_ALL: &str = "workHours.manageAll";
 /// Seeing which colleagues are online on the local network, to message them (lan.rs).
 pub const MESSAGES_USE: &str = "messages.use";
+/// Opening the assistant «دندان هوشمند» (assistant.rs) and its history; also enough to undo
+/// one's own assistant booking for a few minutes.
+pub const AI_USE: &str = "ai.use";
+pub const AI_PATIENTS_SEARCH: &str = "ai.patients.search";
+pub const AI_APPOINTMENTS_VIEW: &str = "ai.appointments.view";
+/// Booking through the assistant, after the colleague confirms a card.
+pub const AI_APPOINTMENTS_CREATE: &str = "ai.appointments.create";
+/// Booking through the assistant without a card when nothing is unclear (assistant_tools.rs).
+pub const AI_APPOINTMENTS_AUTO_CREATE: &str = "ai.appointments.autoCreate";
+pub const AI_APPOINTMENTS_EDIT: &str = "ai.appointments.edit";
+pub const AI_APPOINTMENTS_CANCEL: &str = "ai.appointments.cancel";
+/// Seeing the log of what the assistant did.
+pub const AI_AUDIT: &str = "ai.audit";
 pub const EMPLOYEES_VIEW: &str = "employees.view";
 /// Ending and restarting employment. The server also requires the clinic owner.
 pub const EMPLOYEES_EMPLOYMENT: &str = "employees.employment";
@@ -77,10 +90,18 @@ pub const DATABASE_CLEAR: &str = "database.clear";
 pub struct PermissionInfo {
     pub key: &'static str,
     pub requires: &'static [&'static str],
+    /// The app permission an assistant permission works with: checked together at run
+    /// time, never granted by it (`requires` would grant it). Empty for the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paired: Option<&'static str>,
 }
 
 const fn permission(key: &'static str, requires: &'static [&'static str]) -> PermissionInfo {
-    PermissionInfo { key, requires }
+    PermissionInfo { key, requires, paired: None }
+}
+
+const fn ai_permission(key: &'static str, requires: &'static [&'static str], paired: Option<&'static str>) -> PermissionInfo {
+    PermissionInfo { key, requires, paired }
 }
 
 /// Every permission, in the order the roles page shows them. A key is
@@ -116,6 +137,17 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
     permission(MESSAGES_USE, &[]),
+    // The assistant's keys require only ai.use, never an app permission: ticking one must
+    // not grant what the role cannot already do (SEC-F-022). Each tool needs its app
+    // permission as well, re-read at run time (assistant_tools.rs).
+    ai_permission(AI_USE, &[], None),
+    ai_permission(AI_PATIENTS_SEARCH, &[AI_USE], Some(PATIENTS_VIEW)),
+    ai_permission(AI_APPOINTMENTS_VIEW, &[AI_USE], Some(APPOINTMENTS_VIEW)),
+    ai_permission(AI_APPOINTMENTS_CREATE, &[AI_USE], Some(APPOINTMENTS_CREATE)),
+    ai_permission(AI_APPOINTMENTS_AUTO_CREATE, &[AI_USE, AI_APPOINTMENTS_CREATE], Some(APPOINTMENTS_CREATE)),
+    ai_permission(AI_APPOINTMENTS_EDIT, &[AI_USE], Some(APPOINTMENTS_EDIT)),
+    ai_permission(AI_APPOINTMENTS_CANCEL, &[AI_USE], Some(APPOINTMENTS_CANCEL)),
+    ai_permission(AI_AUDIT, &[], None),
     permission(EMPLOYEES_VIEW, &[]),
     permission(EMPLOYEES_EMPLOYMENT, &[EMPLOYEES_VIEW]),
     permission(EMPLOYEES_ADD, &[]),
@@ -508,6 +540,12 @@ pub fn assign(db: &Connection, session: &SessionInfo, user_ids: &[String], role:
     tx.commit().map_err(internal)
 }
 
+/// Whether `key` is one of the assistant's permissions.
+#[cfg(test)]
+fn is_ai(key: &str) -> bool {
+    key.starts_with("ai.")
+}
+
 /// What a test session of `role` (manager or staff, as first stored) may do.
 #[cfg(test)]
 pub fn test_permissions(role: &str) -> Vec<String> {
@@ -620,6 +658,32 @@ mod tests {
             require(&manager(1), permission).unwrap();
             assert!(accountant.permissions.contains(&permission));
         }
+    }
+
+    /// SEC-F-022: an assistant permission never brings an app permission with it, on saving
+    /// or on reading a role; and no template or stored role starts with one (SEC-AS-5).
+    #[test]
+    fn ai_permissions_grant_no_app_permission() {
+        let ai_keys: Vec<&str> = PERMISSIONS.iter().map(|p| p.key).filter(|key| is_ai(key)).collect();
+        assert_eq!(ai_keys.len(), 8);
+        for key in &ai_keys {
+            assert!(with_requirements(&[*key]).iter().all(|granted| is_ai(granted)), "{key}");
+        }
+        for info in PERMISSIONS.iter().filter(|info| info.paired.is_some()) {
+            assert!(is_ai(info.key), "only assistant keys are paired: {}", info.key);
+            assert!(!is_ai(info.paired.unwrap()), "{} pairs with an app permission", info.key);
+        }
+
+        let db = database("ai-keys");
+        let saved = save(&db, &manager(1), None, &input("Robot", &ai_keys), 1).unwrap();
+        assert!(saved.permissions.iter().all(|key| is_ai(key)), "saved: {:?}", saved.permissions);
+        assert!(permissions_of(&db, &saved.id).unwrap().iter().all(|key| is_ai(key)), "read back");
+
+        for template in TEMPLATES {
+            assert!(template.permissions.iter().all(|key| !is_ai(key)), "template {}", template.key);
+        }
+        assert!(permissions_of(&db, ROLE_STAFF).unwrap().iter().all(|key| !is_ai(key)));
+        assert!(ai_keys.iter().all(|key| all().iter().any(|p| p == key)), "the manager has them all");
     }
 
     #[test]

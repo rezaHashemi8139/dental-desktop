@@ -1,0 +1,102 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { Calendar } from "@/i18n/calendar";
+import type { AssistantEvent } from "@/lib/assistant-chat";
+
+/**
+ * «دندان هوشمند» (src-tauri/src/assistant.rs). Rust runs every turn, every tool call and every
+ * check; this page only shows the events Rust emits and sends clicks back as tokens. Each
+ * call throws a RustMessage (src/i18n/message.ts) on failure.
+ */
+
+export interface ConversationItem {
+  id: string;
+  title: string;
+  updatedAt: number;
+}
+
+export interface StoredMessage {
+  kind: "user" | "assistant" | "card";
+  text: string;
+  images: number;
+  voiceNotes: number;
+  tool: string;
+  outcome: string;
+  patientId: string | null;
+  appointmentId: string | null;
+  clashWarning: boolean;
+  checkNotRun: boolean;
+  missingPermission: string;
+  createdAt: number;
+}
+
+export interface LoggedAction {
+  recordedAt: number;
+  colleague: string;
+  tool: string;
+  outcome: string;
+  confirmed: boolean;
+  scheduledAt: number | null;
+  clashWarning: boolean;
+  checkNotRun: boolean;
+  missingPermission: string;
+  fileNumber: number | null;
+  /** Only with patients.view. */
+  patientName: string | null;
+}
+
+/** Calls `handle` with each event and the conversation it belongs to; resolves to the unsubscribe function. */
+export function onAssistantEvents(handle: (conversation: string, event: AssistantEvent) => void): Promise<() => void> {
+  return listen<{ conversation: string; event: AssistantEvent }>("assistant", ({ payload }) => handle(payload.conversation, payload.event));
+}
+
+export function newConversation(): Promise<string> {
+  return invoke<string>("assistant_new_conversation");
+}
+
+function timeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+}
+
+/** Sends a typed message; resolves when the turn waits for a click or ends. */
+export function sendMessage(conversation: string, text: string, calendar: Calendar, language: string): Promise<void> {
+  return invoke("assistant_send", { conversation, text, calendar, language, timeZone: timeZone() });
+}
+
+/** A click on a card button: `confirm` true for its action, false for «انصراف». */
+export function decide(conversation: string, token: string, confirm: boolean, calendar: Calendar): Promise<void> {
+  return invoke("assistant_decide", { conversation, token, confirm, calendar });
+}
+
+/** «بررسی دوباره» on a card whose other computers were not checked: syncs and checks again. */
+export function recheckCard(conversation: string, token: string, calendar: Calendar): Promise<void> {
+  return invoke("assistant_recheck", { conversation, token, calendar });
+}
+
+export function retryTurn(conversation: string, calendar: Calendar): Promise<void> {
+  return invoke("assistant_retry", { conversation, calendar });
+}
+
+export function stopTurn(conversation: string): Promise<void> {
+  return invoke("assistant_stop", { conversation });
+}
+
+export function undoBooking(conversation: string, token: string): Promise<void> {
+  return invoke("assistant_undo", { conversation, token });
+}
+
+export function listConversations(page: number): Promise<ConversationItem[]> {
+  return invoke<ConversationItem[]>("assistant_conversations", { page });
+}
+
+export function conversationMessages(conversation: string): Promise<StoredMessage[]> {
+  return invoke<StoredMessage[]>("assistant_messages", { conversation });
+}
+
+export function deleteConversation(conversation: string): Promise<void> {
+  return invoke("assistant_delete_conversation", { conversation });
+}
+
+export function listActions(page: number): Promise<LoggedAction[]> {
+  return invoke<LoggedAction[]>("assistant_actions", { page });
+}

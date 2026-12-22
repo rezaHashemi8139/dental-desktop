@@ -11,6 +11,7 @@ import {
   MessagesSquareIcon,
   ReceiptIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   TruckIcon,
   UsersIcon,
   UsersRoundIcon,
@@ -64,6 +65,7 @@ export function AppSidebar() {
           icon: MessagesSquareIcon,
           label: t("nav.messages"),
         },
+        { isVisible: can(session, "ai.use"), to: "/assistant", icon: SparklesIcon, label: t("nav.assistant") },
       ],
     },
     {
