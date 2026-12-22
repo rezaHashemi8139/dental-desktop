@@ -28,6 +28,7 @@ import {
   saveRole,
   type Permission,
   type PermissionCatalog,
+  type PermissionGroup,
   type PermissionInfo,
   type RoleTemplate,
 } from "@/lib/roles";
@@ -52,6 +53,9 @@ export interface RoleDraft {
 
 /** What the editor opens with: a draft, or `NEW_ROLE` to first pick what a new role starts from. */
 export const NEW_ROLE = "new";
+
+/** DESIGN-043: each AI permission is granted on its own, so its group has no all-switch. */
+const GROUP_WITHOUT_SWITCH: PermissionGroup = "ai";
 
 const TEMPLATE_ICONS: Record<RoleTemplate["key"], LucideIcon> = {
   doctor: StethoscopeIcon,
@@ -342,12 +346,14 @@ function RoleForm({
                 <h4 className="text-sm font-medium">{title}</h4>
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span className="tabular-nums">{t("roles.editor.groupCount", { count: on, total: items.length })}</span>
-                  <Switch
-                    checked={on === items.length}
-                    disabled={!items.some(({ key }) => mine(key))}
-                    onCheckedChange={(checked) => toggle(items, checked)}
-                    aria-label={t("roles.editor.toggleGroup", { group: title })}
-                  />
+                  {group !== GROUP_WITHOUT_SWITCH && (
+                    <Switch
+                      checked={on === items.length}
+                      disabled={!items.some(({ key }) => mine(key))}
+                      onCheckedChange={(checked) => toggle(items, checked)}
+                      aria-label={t("roles.editor.toggleGroup", { group: title })}
+                    />
+                  )}
                 </div>
               </div>
               <ul className="flex flex-col divide-y">

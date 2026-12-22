@@ -79,7 +79,7 @@ fn internal(details: impl std::fmt::Display) -> Message {
 
 /// What the page shows as a turn goes on.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum Event {
     /// The colleague's message, as stored.
     Sent { text: String },
@@ -465,6 +465,12 @@ impl Conversation {
                 turn.queue.pop_front();
                 turn.results.push(failed(&call.call_id, tools::CallError::NotOffered.code()));
                 turn.stopped = true;
+                // AC-2: a tool the role lacks gets a card naming the missing permission.
+                if let Some(known) = tools::find(&call.name) {
+                    if let Some(missing) = tools::missing_permission(&tools::fresh_permissions(env.db, env.user_id)?, known) {
+                        self.show(env, &call.call_id, known.name, Card::Denied { permission: missing.to_owned() })?;
+                    }
+                }
                 continue;
             };
             if spec.kind == Kind::Write && turn.wrote {
@@ -1477,6 +1483,21 @@ mod tests {
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
         let result = submitted(&server).into_iter().find(|r| r.call_id == "c1").unwrap();
         assert_eq!((result.status, result.error_code.as_str()), (ResultStatus::Failed, "not_offered"));
+    }
+
+    /// AC-2: a tool the role lacks is not run, and a card names the missing permission.
+    #[test]
+    fn a_tool_the_role_lacks_shows_a_card_naming_the_permission() {
+        let db = database("lacks-permission");
+        let user = colleague_with(&db, roles::all().into_iter().filter(|p| p != roles::AI_PATIENTS_SEARCH).collect());
+        let env = env(&db, &user, now());
+        let search = call("c1", "search_patients", json!({ "name": "سارا نمونه" }));
+        let server = ScriptedServer::new(vec![ScriptedTurn { replies: vec![calls(1, vec![search]), says("نشد")] }]);
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه", true, "front", "fa", "").unwrap();
+        assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
+        let denied = Event::Card { call_id: "c1".into(), card: Card::Denied { permission: roles::AI_PATIENTS_SEARCH.into() } };
+        assert!(conversation.drain_events().contains(&denied));
     }
 
     /// TC-49, FR-28: an undo is refused after 5 minutes, after the appointment changed, and is

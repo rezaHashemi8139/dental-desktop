@@ -95,7 +95,7 @@ pub struct AppointmentView {
 
 /// The clash a card names, from local rows (FR-24).
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum ClashView {
     /// The same doctor has another patient at that minute.
     Doctor {
@@ -138,7 +138,7 @@ pub enum Action {
 /// What the colleague sees, built by Rust from local data (SEC-AS-7). Plain values only:
 /// the page formats dates in the colleague's calendar.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "type")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum Card {
     /// FR-23: with the critical and warning medical alerts, as on the patient page.
     Patient { patient: PatientView, alerts: Vec<AlertRecord> },
@@ -1206,5 +1206,37 @@ mod tests {
         assert_eq!(own_names("آقای رضا احمدی رو فردا نوبت بده", "رضا احمدی"), ("رضا".into(), "احمدی".into()));
         assert_eq!(own_names("احمدي فردا", "احمدی"), (String::new(), "احمدی".into()), "folded match, last name only");
         assert_eq!(own_names("یه نوبت برای فردا", "رضا احمدی"), (String::new(), String::new()), "not typed: nothing");
+    }
+
+    #[test]
+    fn page_events_name_their_fields_in_camel_case() {
+        let slot = SlotView { at: 1, doctor_id: None, doctor_name: String::new() };
+        let patient = PatientView {
+            id: String::new(),
+            first_name: String::new(),
+            last_name: String::new(),
+            father_name: String::new(),
+            file_number: None,
+            birth_date: String::new(),
+            masked_phone: String::new(),
+            next_appointment: None,
+        };
+        let clash = ClashView::Doctor { slot: slot.clone(), patient_name: "x".into(), file_number: Some(7), taken: vec![] };
+        let done = Card::Done {
+            action: Action::Create,
+            patient,
+            slot,
+            undo_token: Some("t".into()),
+            undo_until: Some(2),
+            automatic: true,
+            already: false,
+        };
+        let event = crate::assistant::Event::Card { call_id: "c".into(), card: done };
+        let clash = serde_json::to_value(clash).unwrap();
+        let event = serde_json::to_value(event).unwrap();
+        assert_eq!((clash["kind"].as_str(), clash["patientName"].as_str(), clash["fileNumber"].as_i64()), (Some("doctor"), Some("x"), Some(7)));
+        assert_eq!((event["kind"].as_str(), event["callId"].as_str()), (Some("card"), Some("c")));
+        let card = &event["card"];
+        assert_eq!((card["type"].as_str(), card["undoToken"].as_str(), card["undoUntil"].as_i64()), (Some("done"), Some("t"), Some(2)));
     }
 }
