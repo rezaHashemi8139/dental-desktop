@@ -49,10 +49,14 @@ pub fn find(db: &Connection, id: &[u8; 16]) -> Result<Option<Stored>, Message> {
         .map_err(internal)
 }
 
-/// Whether the appointment was marked done (visit close-out). The status column arrives with
-/// `feat/visit-closeout`; until it is merged no appointment can be done, so this is false.
-pub fn is_done(_db: &Connection, _id: &[u8; 16]) -> Result<bool, Message> {
-    Ok(false)
+/// Whether the current appointment was marked done (visit close-out): the assistant neither moves nor cancels it (FR-27).
+pub fn is_done(db: &Connection, id: &[u8; 16]) -> Result<bool, Message> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM appointments WHERE id = ?1 AND deleted_at IS NULL AND status = ?2)",
+        params![id, appointments::STATUS_DONE],
+        |row| row.get(0),
+    )
+    .map_err(internal)
 }
 
 /// Current appointments in [from, to), of one patient and/or one doctor, earliest first.
@@ -155,6 +159,8 @@ pub struct Flags {
     pub check_not_run: bool,
     /// Where the turn came from: one of `history::ORIGINS`.
     pub origin: &'static str,
+    /// The log row's time (`Env::log_time`).
+    pub logged_at: i64,
 }
 
 /// The write itself.
@@ -235,7 +241,7 @@ pub fn run<T>(
             missing_permission: "",
             origin: flags.origin,
         },
-        now,
+        flags.logged_at,
     )?;
     tx.commit().map_err(internal)?;
     Ok(Ok(Done { appointment, already: false, succeeded: true }))
@@ -325,7 +331,7 @@ mod tests {
         let sara = patient(&db, "0012345679");
         let at = 3_600_000;
         let turn = Some(([9u8; 16], "call-1"));
-        let flags = Flags { confirmed: false, clash_warning: false, check_not_run: true, origin: history::ORIGIN_DESKTOP };
+        let flags = Flags { confirmed: false, clash_warning: false, check_not_run: true, origin: history::ORIGIN_DESKTOP, logged_at: 7 };
         let ok = |_: &Connection| -> Result<Result<(), ()>, Message> { Ok(Ok(())) };
         let first = run(&db, BOOKER, turn, Write::Create { patient: sara, doctor: None, at }, flags, 0, ok).unwrap().unwrap();
         assert!(!first.already && first.appointment.is_some());
@@ -334,7 +340,7 @@ mod tests {
         assert!(again.already);
         assert_eq!(again.appointment, first.appointment);
         assert_eq!(appointments::list(&db, 0, i64::MAX, None).unwrap().len(), 1);
-        let rows: i64 = db.query_row("SELECT count(*) FROM ai_actions WHERE check_not_run = 1", [], |r| r.get(0)).unwrap();
+        let rows: i64 = db.query_row("SELECT count(*) FROM ai_actions WHERE check_not_run = 1 AND recorded_at = 7", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 1);
 
         // A refusal inside the transaction writes nothing.

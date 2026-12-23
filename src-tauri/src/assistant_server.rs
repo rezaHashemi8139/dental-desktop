@@ -7,19 +7,20 @@
 //! `ScriptedServer`, which release builds do not contain.
 
 #[cfg(any(test, debug_assertions))]
-use std::collections::{HashMap, VecDeque};
-use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-#[cfg(any(test, debug_assertions))]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tauri::async_runtime::{self, JoinHandle};
+use zeroize::Zeroizing;
 
 use crate::api::{Api, ApiError, UNAUTHENTICATED};
 use crate::auth;
+use crate::message::Message;
 use crate::proto;
 
 pub use crate::proto::{
@@ -37,7 +38,7 @@ const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_STEP_CALLS: usize = 5;
 const MAX_CALL_ID_CHARS: usize = 64;
 /// What a server answer that breaks the contract counts as; no text of its own.
-const INVALID_REPLY: &str = "invalid_reply";
+pub const INVALID_REPLY: &str = "invalid_reply";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,9 +169,71 @@ pub trait AssistantServer: Send + Sync {
 
 /// Ends a turn on the server, so it makes no further model call and deletes the turn's content.
 /// Best effort: a turn it misses ends there by itself.
-pub async fn cancel_turn(server: &dyn AssistantServer, token: &str, turn_id: [u8; 16]) {
+async fn cancel_turn(server: &dyn AssistantServer, token: &str, turn_id: [u8; 16]) {
     if let Err(e) = server.send(token, &Request::cancel(turn_id), CANCEL_TIMEOUT).await {
         eprintln!("Assistant turn not cancelled on the server: {}", log_text(&e));
+    }
+}
+
+/// The server, and the requests waiting for its answer.
+pub struct Link {
+    server: Arc<dyn AssistantServer>,
+    /// By turn id: calling one stops the wait (`cancel`).
+    waiting: Mutex<HashMap<[u8; 16], Box<dyn FnOnce() + Send>>>,
+}
+
+impl Link {
+    pub fn new(server: Arc<dyn AssistantServer>) -> Self {
+        Self { server, waiting: Mutex::default() }
+    }
+
+    /// Sends `request` in the session of `token` and waits for its answer, unless `cancel` stops that.
+    /// `time_left` says how long it may take, or that its turn is over; then nothing is sent (None). It is
+    /// asked only once `cancel` can find the request: a turn that ends at that moment sends nothing either.
+    pub async fn ask(
+        &self,
+        token: Option<&Zeroizing<String>>,
+        request: &Request,
+        time_left: impl FnOnce() -> Result<Option<Duration>, Message>,
+    ) -> Result<Option<Result<TurnReply, ServerError>>, Message> {
+        let (Some(token), Ok(turn)) = (token.cloned(), <[u8; 16]>::try_from(request.turn_id())) else {
+            return Ok(Some(Err(ServerError::Unreachable)));
+        };
+        let (start, mut started) = async_runtime::channel(1);
+        let (server, request) = (Arc::clone(&self.server), request.clone());
+        let task = async_runtime::spawn(async move {
+            match started.recv().await {
+                Some(timeout) => server.send(&token, &request, timeout).await,
+                None => Err(ServerError::Unreachable),
+            }
+        });
+        let abort = task.inner().abort_handle();
+        self.waiting.lock().unwrap().insert(turn, Box::new(move || abort.abort()));
+        let timeout = time_left();
+        if let Ok(Some(timeout)) = timeout {
+            let _ = start.try_send(timeout);
+        }
+        drop(start);
+        let reply = task.await.unwrap_or(Err(ServerError::Unreachable));
+        self.waiting.lock().unwrap().remove(&turn);
+        Ok(timeout?.map(|_| reply))
+    }
+
+    /// Ends turns this app dropped: stops waiting for their answers and, in the background, tells the
+    /// server to end them too (N-7), so none of their content stays there. Without a `token` the
+    /// server ends them by itself. Returns those calls, for who must wait for them.
+    pub fn cancel(&self, token: Option<&Zeroizing<String>>, turns: impl IntoIterator<Item = [u8; 16]>) -> Vec<JoinHandle<()>> {
+        let mut calls = Vec::new();
+        for turn in turns {
+            if let Some(stop_waiting) = self.waiting.lock().unwrap().remove(&turn) {
+                stop_waiting();
+            }
+            if let Some(token) = token.cloned() {
+                let server = Arc::clone(&self.server);
+                calls.push(async_runtime::spawn(async move { cancel_turn(&*server, &token, turn).await }));
+            }
+        }
+        calls
     }
 }
 
@@ -577,6 +640,36 @@ mod tests {
         let started = Instant::now();
         tauri::async_runtime::block_on(cancel_turn(&server, TOKEN, TURN));
         assert!(started.elapsed() < CANCEL_TIMEOUT * 2);
+    }
+
+    /// A turn stopped while its request is about to be sent sends nothing but the cancel, and one that is
+    /// already over nothing at all: no paid call runs for nobody.
+    #[test]
+    fn a_turn_stopped_before_its_request_leaves_sends_only_the_cancel() {
+        let server = Arc::new(ScriptedServer::new(Vec::new()));
+        let link = Link::new(Arc::clone(&server) as Arc<dyn AssistantServer>);
+        let token = Zeroizing::new(TOKEN.to_owned());
+        let start = Request::StartTurn(proto::StartTurnRequest { turn_id: TURN.to_vec(), ..Default::default() });
+        let time = Duration::from_secs(5);
+        async_runtime::block_on(async {
+            assert_eq!(link.ask(Some(&token), &start, || Ok(None)).await.unwrap(), None);
+            assert!(server.requests().is_empty());
+
+            let mut cancels = Vec::new();
+            let stopped = link.ask(Some(&token), &start, || {
+                cancels = link.cancel(Some(&token), [TURN]);
+                Ok(Some(time))
+            });
+            assert_eq!(stopped.await.unwrap(), Some(Err(ServerError::Unreachable)));
+            for cancel in cancels {
+                cancel.await.unwrap();
+            }
+            assert_eq!(server.requests(), [Request::cancel(TURN)]);
+
+            link.ask(Some(&token), &start, || Ok(Some(time))).await.unwrap();
+            assert_eq!(server.requests(), [Request::cancel(TURN), start.clone()]);
+        });
+        assert!(link.waiting.lock().unwrap().is_empty());
     }
 
     /// AC-62: no answer in time, a closed connection and a failing server all allow a retry.

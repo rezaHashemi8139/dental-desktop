@@ -24,9 +24,9 @@ const MAX_CANDIDATES: usize = 5;
 const MAX_DOCTORS: usize = 10;
 /// Rows of one day's list (T1); one more tells "too many".
 const MAX_DAY_ROWS: usize = 30;
-/// The medical alerts a patient card shows (FR-23).
 /// The largest count a result may hold (contract 1.5); more than that is "too many" all the same.
 const MAX_COUNT: usize = 1000;
+/// The medical alerts a patient card shows (FR-23).
 const SHOWN_ALERTS: &[&str] = &["critical", "warning"];
 /// Automatic bookings one conversation may make (FR-26.9, SEC-AS-13).
 pub const MAX_AUTO_BOOKINGS: u32 = 3;
@@ -52,6 +52,14 @@ pub struct Env<'a> {
     pub server_offset: i64,
     /// Where the turn comes from: one of `history::ORIGINS` (mobile db-design.md).
     pub origin: &'static str,
+}
+
+impl Env<'_> {
+    /// Now by the server's clock, for the action log, which is purged by it: a wrong clock here cannot
+    /// make a row look old (SEC-F-027).
+    pub fn log_time(&self) -> i64 {
+        self.now + self.server_offset
+    }
 }
 
 /// Whether the other computers' appointments were fetched just before (FR-24).
@@ -350,7 +358,7 @@ pub fn denied(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &ToolSpec, miss
             missing_permission: missing,
             origin: env.origin,
         },
-        env.now,
+        env.log_time(),
     )
     .or_else(|e| if spec.kind == Kind::Write { Err(e) } else { Ok(()) })?;
     Ok(stopped(call_id, ResultStatus::Denied, missing, vec![Card::Denied { permission: missing.to_owned() }]))
@@ -810,7 +818,7 @@ fn create(
         env.user_id,
         Some((turn.turn_id, call_id)),
         Write::Create { patient: *patient, doctor, at },
-        Flags { confirmed: false, clash_warning: false, check_not_run: false, origin: env.origin },
+        Flags { confirmed: false, clash_warning: false, check_not_run: false, origin: env.origin, logged_at: env.log_time() },
         env.now,
         |tx| {
             let fresh = tools::fresh_permissions(tx, env.user_id)?;
@@ -1056,13 +1064,16 @@ pub fn confirm(
         env.user_id,
         Some((turn_id, call_id)),
         write,
-        Flags { confirmed: true, clash_warning: shown.clash(), check_not_run, origin: env.origin },
+        Flags { confirmed: true, clash_warning: shown.clash(), check_not_run, origin: env.origin, logged_at: env.log_time() },
         env.now,
         |tx| {
             if let Some(missing) = tools::missing_permission(&tools::fresh_permissions(tx, env.user_id)?, spec) {
                 return Ok(Err(Refused::Permission(missing)));
             }
             if let Some(target) = target {
+                if booking::is_done(tx, &target.id)? {
+                    return Ok(Err(Refused::Done));
+                }
                 // Any change to the appointment since the card voids its click (FR-38).
                 match booking::find(tx, &target.id)? {
                     Some(now) if now == target => {}
@@ -1111,6 +1122,10 @@ pub fn confirm(
             result: result(call_id, ResultStatus::Failed, None, "not_found"),
             card: Card::Failed { key: "assistant.errors.appointmentGone".into() },
         }),
+        Err(Refused::Done) => Ok(Decided::Ended {
+            result: result(call_id, ResultStatus::Failed, None, "appointment_done"),
+            card: Card::Failed { key: "assistant.errors.changed".into() },
+        }),
         Err(Refused::Changed(now)) => {
             // Nothing written; a new card shows the state as it is now.
             let action = match (*action, now) {
@@ -1129,6 +1144,8 @@ enum Refused {
     Permission(&'static str),
     /// The appointment was cancelled meanwhile.
     Gone,
+    /// The appointment was marked done meanwhile (FR-27).
+    Done,
     /// The appointment (as it is now, if it was the target) or the checks changed.
     Changed(Option<Stored>),
 }
@@ -1176,7 +1193,7 @@ pub fn record_cancelled(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &'sta
             missing_permission: "",
             origin: env.origin,
         },
-        env.now,
+        env.log_time(),
     )
 }
 
@@ -1188,7 +1205,7 @@ pub fn undo(env: &Env, booked: &Stored) -> Result<Result<Card, Card>, Message> {
         env.user_id,
         None,
         Write::Undo { appointment: *booked },
-        Flags { confirmed: true, clash_warning: false, check_not_run: false, origin: env.origin },
+        Flags { confirmed: true, clash_warning: false, check_not_run: false, origin: env.origin, logged_at: env.log_time() },
         env.now,
         |tx| {
             if !tools::fresh_permissions(tx, env.user_id)?.iter().any(|p| p == roles::AI_USE) {

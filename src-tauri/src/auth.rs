@@ -200,6 +200,11 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_token(&mut self, token: &str) {
+        self.token = Some(Zeroizing::new(token.to_owned()));
+    }
+
     pub fn data_epoch(&self) -> u64 {
         self.data_epoch
     }

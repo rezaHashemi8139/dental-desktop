@@ -19,7 +19,7 @@ use crate::assistant_history::{self as history, CardRow, NewMessage};
 use crate::assistant_run::{self as run, Action, Card, Decided, Env, Freshness, Outcome, PendingAction, TurnFacts};
 use crate::assistant_server::{
     ClientContext, ContextCalendar, ContextMessage, ContextRole, Request, ResultStatus, ServerError, ToolCall, ToolResult,
-    TurnReply, TurnStatus, REQUEST_TIMEOUT,
+    TurnReply, TurnStatus, INVALID_REPLY, REQUEST_TIMEOUT,
 };
 use crate::assistant_tools::{self as tools, Handles, Kind, Tool};
 use crate::message::Message;
@@ -499,8 +499,9 @@ impl Conversation {
             }
             Err(ServerError::Refused(reason)) => {
                 self.refused(&reason, wrote);
-                // Refused results leave the turn open on the server, unless it is gone there.
-                let open = request.step() > 0 && reason != TURN_EXPIRED && reason != TURN_NOT_FOUND;
+                // Refused results, or an answer that breaks the contract, leave the turn open on the server,
+                // unless it is gone there.
+                let open = (request.step() > 0 || reason == INVALID_REPLY) && reason != TURN_EXPIRED && reason != TURN_NOT_FOUND;
                 return Ok(if open { Step::Abort(id) } else { Step::Finished });
             }
         };
@@ -1971,6 +1972,36 @@ mod tests {
         assert_eq!(appointments(&db), 1, "nothing saved");
     }
 
+    /// FR-27, AC-40: an appointment marked done between the card and the click is neither cancelled nor moved.
+    #[test]
+    fn a_done_appointment_is_not_changed() {
+        let db = database("done");
+        let sara = patient(&db, "0012345679", "سارا", "نمونه");
+        booked_elsewhere(&db, sara, tomorrow_at_ten());
+        let id: [u8; 16] = db.query_row("SELECT id FROM appointments", [], |row| row.get(0)).unwrap();
+        let shown = booking::find(&db, &id).unwrap().unwrap();
+        assert!(!booking::is_done(&db, &id).unwrap());
+        assert!(appointments::mark_done(&db, &id, &sara, tomorrow_at_ten()).unwrap());
+        assert!(booking::is_done(&db, &id).unwrap());
+
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let current = booking::find(&db, &id).unwrap().unwrap();
+        let actions = [
+            // The card from before it was done, and one that shows the row as it is now.
+            (PendingAction::Cancel { appointment: shown }, Tool::CancelAppointment),
+            (PendingAction::Cancel { appointment: current }, Tool::CancelAppointment),
+            (PendingAction::Move { appointment: current, doctor: None, at: tomorrow_at_ten() + 60 * 60_000, checks: Default::default() }, Tool::UpdateAppointment),
+        ];
+        for (action, tool) in actions {
+            let spec = tools::spec_of(tool);
+            let decided = run::confirm(&env, &mut Handles::default(), [7; 16], "c1", spec, &action, Some(Freshness::Fresh)).unwrap();
+            let Decided::Ended { result, .. } = decided else { panic!("refused: {decided:?}") };
+            assert_eq!((result.status(), result.error_code.as_str()), (ResultStatus::Failed, "appointment_done"));
+        }
+        assert_eq!(booking::find(&db, &id).unwrap(), Some(current), "nothing written");
+    }
+
     /// TC-61, AC-97: the permission is checked before the sync; a refused one makes no sync,
     /// on a card click and on an automatic booking.
     #[test]
@@ -2358,6 +2389,43 @@ mod tests {
             assert_eq!(appointments(&db), 1);
             assert!(notices(&mut conversation).contains(&"assistant.reasons.replyLostAfterChange".to_owned()));
         }
+    }
+
+    /// An answer to the start that breaks the contract: the turn runs on the server, so it is cancelled there.
+    #[test]
+    fn an_invalid_answer_to_the_start_ends_the_turn_on_the_server_too() {
+        let db = database("invalid-start");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let start = started(&mut conversation, &env, "سلام");
+        let turn = conversation.open_turn().unwrap();
+        let refused = Err(ServerError::Refused(INVALID_REPLY.into()));
+        assert_eq!(conversation.on_reply(&env, &start, refused).unwrap(), Step::Abort(turn));
+        assert!(conversation.open_turn().is_none());
+    }
+
+    /// SEC-F-027: the log carries the server's time, whatever this computer's clock says.
+    #[test]
+    fn the_log_uses_the_servers_time() {
+        const OFFSET: i64 = 90 * 60_000;
+        let db = database("log-time");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let (boss, desk) = (hex::encode(BOSS), front_desk(&db));
+        for (user, confirm) in [(&boss, None), (&desk, Some(false)), (&desk, Some(true))] {
+            let env = Env { server_offset: OFFSET, ..env(&db, user, now()) };
+            let server = ScriptedServer::new(search_then_book());
+            let mut conversation = Conversation::new(&env).unwrap();
+            let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+            drive(&mut conversation, &env, &server, step);
+            if let Some(confirm) = confirm {
+                let token = confirm_token(&mut conversation);
+                conversation.decide(&env, &token, confirm, Some(Freshness::Fresh)).unwrap();
+            }
+        }
+        let logged = history::list_actions(&db, 0, false).unwrap();
+        assert_eq!(logged.len(), 3);
+        assert!(logged.iter().all(|row| row.recorded_at == now() + OFFSET));
     }
 
     /// SEC-F-023, FR-51: the reply of a stopped turn arrives while a newer turn runs. It runs none of
