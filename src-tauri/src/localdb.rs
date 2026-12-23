@@ -55,6 +55,17 @@ pub fn open(path: &Path, key: &[u8; 32]) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// Whether `key` is the key of the database at `path`. When that cannot be told (a failing disk, a file held
+/// by another program), it is an error: never taken for a wrong key.
+pub fn key_fits(path: &Path, key: &[u8; 32]) -> rusqlite::Result<bool> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    match apply_key(&conn, key) {
+        Ok(()) => Ok(true),
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Creates a new database encrypted with `key`.
 pub fn create(path: &Path, key: &[u8; 32]) -> rusqlite::Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -662,10 +673,17 @@ fn roles_table(db: &Connection) -> rusqlite::Result<()> {
 /// appointments.rs), synced as Appointment.status. Existing appointments stay 'scheduled': nobody marked them.
 /// The column is added only if missing: a test database may run it again (migrate).
 fn appointment_status(db: &Connection) -> rusqlite::Result<()> {
-    if column_names(db, "main", "appointments")?.iter().any(|column| column == "status") {
+    if has_appointment_status(db)? {
         return Ok(());
     }
     db.execute_batch("ALTER TABLE appointments ADD COLUMN status TEXT NOT NULL DEFAULT 'scheduled';  -- one of appointments::STATUSES")
+}
+
+/// How many migrations come before the appointment status one.
+const BEFORE_APPOINTMENT_STATUS: i64 = 37;
+
+fn has_appointment_status(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(column_names(db, "main", "appointments")?.iter().any(|column| column == "status"))
 }
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -776,7 +794,13 @@ pub fn schema_version(conn: &Connection, schema: &str) -> rusqlite::Result<i64> 
 }
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    let applied = schema_version(conn, "main")?;
+    let mut applied = schema_version(conn, "main")?;
+    // A test database of a development build whose own changes were numbered 38 and 39 before they were
+    // merged (D-072): without the real 38 it runs again from there. The steps 38 to 41 only add what is missing.
+    // Only those two numbers: a later version never goes back.
+    if (BEFORE_APPOINTMENT_STATUS + 1..=BEFORE_APPOINTMENT_STATUS + 2).contains(&applied) && !has_appointment_status(conn)? {
+        applied = BEFORE_APPOINTMENT_STATUS;
+    }
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(applied as usize) {
         let tx = conn.unchecked_transaction()?;
         match migration {
@@ -1291,7 +1315,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let conn = Connection::open(dir.join(DATABASE_FILE)).unwrap();
         apply_key(&conn, &[13u8; 32]).unwrap();
-        let before = 37;
+        let before = BEFORE_APPOINTMENT_STATUS as usize;
         for migration in &MIGRATIONS[..before] {
             match migration {
                 Migration::Sql(sql) => conn.execute_batch(sql).unwrap(),
@@ -1336,5 +1360,57 @@ mod tests {
         migrate(&conn).unwrap();
         assert_eq!(statuses(&conn), ["done", "scheduled"]);
         assert_eq!(schema_version(&conn, "main").unwrap(), latest_schema_version());
+    }
+
+    /// Everything the database holds: each table, index and trigger with its definition.
+    fn schema(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare("SELECT name, coalesce(sql, '') FROM sqlite_master ORDER BY name")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// Databases of the development builds that numbered their own changes 38 and 39 before the merge
+    /// (D-072) get what they miss, keep their rows and end like every other database.
+    #[test]
+    fn databases_of_unmerged_builds_are_completed() {
+        let expected = database_before_appointment_status("unmerged-none");
+        migrate(&expected).unwrap();
+        // What each branch ran after 37, as positions in today's list: 38 is the indexes, 39 the assistant, 40 its origin.
+        for (branch, ran) in [("indexes", &[38usize][..]), ("assistant", &[39]), ("phone", &[39, 40])] {
+            let conn = database_before_appointment_status(&format!("unmerged-{branch}"));
+            for &index in ran {
+                match &MIGRATIONS[index] {
+                    Migration::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                    Migration::Code(run) => run(&conn).unwrap(),
+                }
+            }
+            if ran.contains(&39) {
+                conn.execute_batch("INSERT INTO ai_conversations (id, user_id, created_at, updated_at) VALUES (x'01', x'0a', 11, 12);").unwrap();
+            }
+            conn.pragma_update(None, "user_version", BEFORE_APPOINTMENT_STATUS + ran.len() as i64).unwrap();
+
+            migrate(&conn).unwrap();
+            assert_eq!(schema_version(&conn, "main").unwrap(), latest_schema_version(), "{branch}");
+            assert_eq!(schema(&conn), schema(&expected), "{branch}");
+            assert_eq!(statuses(&conn), ["scheduled", "scheduled"], "{branch}");
+            let conversations: i64 = conn.query_row("SELECT count(*) FROM ai_conversations", [], |row| row.get(0)).unwrap();
+            assert_eq!(conversations, i64::from(ran.contains(&39)), "{branch}");
+        }
+    }
+
+    /// Only the two numbers those builds used run again: a version above this app's is left as it is.
+    #[test]
+    fn a_newer_database_without_the_status_is_left_alone() {
+        let conn = database_before_appointment_status("newer");
+        let before = schema(&conn);
+        for version in [latest_schema_version(), latest_schema_version() + 4] {
+            conn.pragma_update(None, "user_version", version).unwrap();
+            migrate(&conn).unwrap();
+            assert_eq!(schema_version(&conn, "main").unwrap(), version);
+            assert_eq!(schema(&conn), before, "{version}");
+        }
     }
 }

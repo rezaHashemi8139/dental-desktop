@@ -34,7 +34,7 @@ use crate::peer_identity::PeerIdentity;
 use crate::person;
 use crate::proto;
 use crate::secure::{self, KeyPair, ProtectedSecret, KEY_LEN};
-use crate::vault::{DatabaseKey, Installation, Vault, VaultEntry};
+use crate::vault::{DatabaseKey, Installation, Vault, VaultEntry, VAULT_FILE};
 use crate::{clock, localdb, login_lockout, members, roles, setup};
 
 /// Public key of the server's grant-signing key (Ed25519, base64).
@@ -1005,30 +1005,44 @@ async fn sync_members(ctx: &Context, installation: &Installation, token: &str) -
 
 /// Opens the database with the current key and rekeys it to `next`, or creates it.
 /// If an earlier rotation finished locally but was never confirmed, the database
-/// already opens with `next`.
+/// already opens with `next`. A database whose key fits but that cannot be opened (its
+/// migration failed, for example on a full disk) stays where it is, for the next login.
 fn open_and_rotate(path: &Path, current: Option<&[u8; KEY_LEN]>, next: &[u8; KEY_LEN]) -> Result<Connection, Message> {
     if !path.exists() {
         return localdb::create(path, next).map_err(internal);
     }
 
     if let Some(current) = current {
-        if let Ok(db) = localdb::open(path, current) {
+        if localdb::key_fits(path, current).map_err(database_failed)? {
+            let db = localdb::open(path, current).map_err(database_failed)?;
             localdb::rekey(&db, next).map_err(internal)?;
             drop(db);
             // Re-open to prove the new key works before the server is told.
             return localdb::open(path, next).map_err(internal);
         }
     }
-    if let Ok(db) = localdb::open(path, next) {
-        return Ok(db);
+    if localdb::key_fits(path, next).map_err(database_failed)? {
+        return localdb::open(path, next).map_err(database_failed);
     }
 
     // Neither key opens it: a database from an earlier installation of the app.
     // Keep it aside (never delete patient data) and start a new one.
-    let aside = path.with_extension(format!("db.unreadable-{}", clock::now_unix()));
+    let extension = format!("db.unreadable-{}", clock::now_unix());
+    let aside = path.with_extension(&extension);
+    // The vault may still hold its key, sealed to the users' passwords: this login puts the new
+    // database's key in its place, so a copy stays beside the file.
+    let vault = path.with_file_name(VAULT_FILE);
+    if vault.exists() {
+        std::fs::copy(&vault, path.with_extension(format!("{extension}.vault"))).map_err(internal)?;
+    }
     std::fs::rename(path, &aside).map_err(internal)?;
     eprintln!("Unreadable database moved to {}", aside.display());
     localdb::create(path, next).map_err(internal)
+}
+
+/// The clinic's database is here and its key fits, but it could not be opened.
+fn database_failed(e: rusqlite::Error) -> Message {
+    internal(format!("clinic database not opened: {e}"))
 }
 
 fn login_offline(ctx: &Context, installation: &Installation, username: &str, password: &str) -> Result<Session, Message> {
@@ -1066,7 +1080,11 @@ fn login_offline(ctx: &Context, installation: &Installation, username: &str, pas
     // Kept to log in online once the server is back (`Session::reconnect_request`).
     let kept_password = ProtectedSecret::new(password).map_err(internal)?;
     let database_key = vault.database_key(&entry, &pair).map_err(internal)?;
-    let db = localdb::open(&ctx.database_path(), &database_key.key).map_err(|_| err("auth.errors.databaseUnavailable"))?;
+    let path = ctx.database_path();
+    if !localdb::key_fits(&path, &database_key.key).map_err(database_failed)? {
+        return Err(err("auth.errors.databaseUnavailable"));
+    }
+    let db = localdb::open(&path, &database_key.key).map_err(database_failed)?;
     let role = localdb::record_login(&db, &grant.user_id, &grant.username, &grant.full_name, localdb::ROLE_STAFF, now)
         .map_err(internal)?;
     let permissions = roles::permissions_of(&db, &role)?;
@@ -1786,5 +1804,79 @@ mod e2e {
         let message = server_error("resource_exhausted", TOO_MANY_ATTEMPTS);
         assert_eq!(message.key, "auth.errors.tooManyAttempts");
         assert_eq!(message.params.get("minutes"), Some(&serde_json::json!(15)));
+    }
+}
+
+#[cfg(test)]
+mod database_tests {
+    use super::*;
+
+    const CURRENT: [u8; KEY_LEN] = [1; KEY_LEN];
+    const NEXT: [u8; KEY_LEN] = [2; KEY_LEN];
+
+    /// A folder with a clinic database encrypted with `CURRENT` that holds one user.
+    fn clinic(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dental-auth-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(localdb::DATABASE_FILE);
+        let db = localdb::create(&path, &CURRENT).unwrap();
+        localdb::record_login(&db, &[7; 16], "user7", "", localdb::ROLE_MANAGER, 1).unwrap();
+        path
+    }
+
+    fn users(db: &Connection) -> i64 {
+        db.query_row("SELECT count(*) FROM users", [], |row| row.get(0)).unwrap()
+    }
+
+    /// The files of the database's folder, sorted.
+    fn files(path: &Path) -> Vec<String> {
+        let mut names: Vec<_> =
+            std::fs::read_dir(path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    /// DBA-027: the key fits but a migration fails. The database is not taken for another
+    /// installation's: it stays as it is, and opens with its rows once the fault is gone.
+    #[test]
+    fn a_failed_migration_leaves_the_database_in_place() {
+        for (name, key) in [("current", CURRENT), ("next", NEXT)] {
+            let path = clinic(&format!("migration-{name}"));
+            let db = localdb::open(&path, &CURRENT).unwrap();
+            localdb::rekey(&db, &key).unwrap();
+            // Migration 38 finds no table to change.
+            db.execute_batch("ALTER TABLE appointments RENAME TO hidden; PRAGMA user_version = 37;").unwrap();
+            drop(db);
+            let before = std::fs::read(&path).unwrap();
+
+            assert!(open_and_rotate(&path, Some(&CURRENT), &NEXT).is_err(), "{name}");
+            assert_eq!(files(&path), [localdb::DATABASE_FILE], "{name}");
+            assert!(std::fs::read(&path).unwrap() == before, "{name}: changed");
+
+            let db = Connection::open(&path).unwrap();
+            localdb::apply_key(&db, &key).unwrap();
+            db.execute_batch("ALTER TABLE hidden RENAME TO appointments;").unwrap();
+            drop(db);
+            let db = open_and_rotate(&path, Some(&CURRENT), &NEXT).unwrap();
+            assert_eq!(users(&db), 1, "{name}");
+            assert_eq!(localdb::schema_version(&db, "main").unwrap(), localdb::latest_schema_version(), "{name}");
+            assert!(!localdb::key_fits(&path, &CURRENT).unwrap(), "{name}: moved to the next key");
+        }
+    }
+
+    /// Only a database neither key fits is put aside, whole, with the vault that may hold its key.
+    #[test]
+    fn a_database_of_another_key_is_put_aside_with_the_vault() {
+        let path = clinic("aside");
+        std::fs::write(path.with_file_name(VAULT_FILE), "the old keys").unwrap();
+        let db = open_and_rotate(&path, Some(&[3; KEY_LEN]), &NEXT).unwrap();
+        assert_eq!(users(&db), 0);
+        std::fs::write(path.with_file_name(VAULT_FILE), "the new keys").unwrap();
+
+        let names = files(&path);
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert!(names[1].starts_with("clinic.db.unreadable-") && names[2] == format!("{}.vault", names[1]), "{names:?}");
+        assert_eq!(users(&localdb::open(&path.with_file_name(&names[1]), &CURRENT).unwrap()), 1);
+        assert_eq!(std::fs::read_to_string(path.with_file_name(&names[2])).unwrap(), "the old keys");
     }
 }
