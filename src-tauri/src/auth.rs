@@ -1046,9 +1046,10 @@ fn open_and_rotate(path: &Path, current: Option<&[u8; KEY_LEN]>, next: &[u8; KEY
     localdb::create(path, next).map_err(internal)
 }
 
-/// The clinic's database is here and its key fits, but it could not be opened.
+/// The clinic's database is here, but it could not be read or opened; the file stays as it is.
 fn database_failed(e: rusqlite::Error) -> Message {
-    internal(format!("clinic database not opened: {e}"))
+    eprintln!("Clinic database not opened: {e}");
+    err("auth.errors.databaseNotOpened")
 }
 
 fn login_offline(ctx: &Context, installation: &Installation, username: &str, password: &str) -> Result<Session, Message> {
@@ -1892,7 +1893,8 @@ mod database_tests {
             drop(db);
             let before = std::fs::read(&path).unwrap();
 
-            assert!(open_and_rotate(&path, Some(&CURRENT), &NEXT).is_err(), "{name}");
+            let error = open_and_rotate(&path, Some(&CURRENT), &NEXT).err().unwrap();
+            assert_eq!(error.key, "auth.errors.databaseNotOpened", "{name}");
             assert_eq!(files(&path), [localdb::DATABASE_FILE], "{name}");
             assert!(std::fs::read(&path).unwrap() == before, "{name}: changed");
 
