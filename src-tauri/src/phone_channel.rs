@@ -143,7 +143,7 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             computer(accept(stream, me.as_ref(), Instant::now() + HANDSHAKE_TIMEOUT));
         });
-        (connect(TcpStream::connect(address).unwrap(), &public, 1000, version), Side(Some(side)))
+        (connect(TcpStream::connect(address).unwrap(), &public, 1000, version, Instant::now() + HANDSHAKE_TIMEOUT), Side(Some(side)))
     }
 
     #[test]
@@ -159,8 +159,7 @@ mod tests {
         });
         let Answer::Open { certificate, mut sender, mut receiver, welcome } = answer.unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
-        assert_eq!(welcome["type"], "welcome");
-        assert_eq!(welcome["computer"], "DESKTOP-TEST");
+        assert_eq!((welcome.computer.as_str(), welcome.mobile_allowed, welcome.accepts_media), ("DESKTOP-TEST", true, false));
         sender.send(&FromPhone::Login { username: "user10".into(), password: "secret".into() }).unwrap();
         let pong: serde_json::Value = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
         assert_eq!(pong["type"], "pong");
@@ -173,7 +172,7 @@ mod tests {
         let (server, _) = server_key();
         let me = identity(&server, CLINIC, 1, 10, 2000);
         let (answer, _side) = link(Some(me), BRIDGE_VERSION + 1, |accepted| assert!(accepted.is_err()));
-        assert!(matches!(answer.unwrap(), Answer::OtherVersion));
+        assert!(matches!(answer.unwrap(), Answer::OtherVersion(BRIDGE_VERSION)));
     }
 
     /// AC-7, AC-62: a certificate not signed by the server, or expired, is refused by the phone;

@@ -40,6 +40,8 @@ mod phone_bridge;
 mod phone_channel;
 mod phone_guard;
 mod phone_link;
+#[cfg(test)]
+mod phone_test_host;
 mod profile;
 mod proto;
 #[cfg(test)]

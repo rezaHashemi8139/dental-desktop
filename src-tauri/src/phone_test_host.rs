@@ -1,0 +1,258 @@
+//! A computer for testing the phone app itself (SEC-022, E-5): the real phone bridge, assistant and local
+//! database, with a scripted AI server and invented people, without the desktop app around them. It listens
+//! on loopback only, as every bridge of a test build, with the tests' own server key:
+//!
+//!   cargo test --lib phone_test_host -- --ignored --nocapture
+//!
+//! Log in as `user10` with `phone_bridge::tests::PASSWORD`. Every message proposes a booking, an hour later each
+//! time. `DENTAL_PHONE_TEST_MINUTES`: how long it runs (10). `DENTAL_PHONE_TEST_PORT`: a fixed port that
+//! is passed on to the bridge's own.
+
+use std::io;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::*;
+use crate::assistant_server::{AssistantServer, Request as Turn, ScriptedReply, ScriptedServer, ScriptedTurn, ToolCall, TurnReply, TurnStatus};
+use crate::lan_channel::tests::{identity, server_key, CLINIC};
+use crate::phone_bridge::tests::PASSWORD;
+use crate::phone_channel::{FromPhone, ToPhone};
+
+const USER: [u8; 16] = [10; 16];
+const DOCTOR: [u8; 16] = [0xd; 16];
+
+struct TestHost(Arc<Clinic>);
+
+struct Clinic {
+    session: Mutex<Option<Session>>,
+    live: Mutex<assistant::Live>,
+    /// A new one for each conversation: the script names handles by their order in it.
+    server: Mutex<Arc<ScriptedServer>>,
+}
+
+impl Clinic {
+    /// The database of an invented clinic: a colleague who must confirm bookings, a doctor and a patient.
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("dental-phone-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = localdb::create(&dir.join(localdb::DATABASE_FILE), &[23u8; 32]).unwrap();
+        localdb::record_login(&db, &USER, "user10", "", localdb::ROLE_MANAGER, 1).unwrap();
+        localdb::add_user(&db, &DOCTOR, "dr", "دکتر نمونه", true, 1).unwrap();
+        let mut info = SessionInfo {
+            user_id: hex::encode(USER),
+            username: "user10".into(),
+            full_name: "User 10".into(),
+            role: localdb::ROLE_MANAGER.into(),
+            permissions: roles::all(),
+            is_admin: false,
+            is_owner: false,
+            online: false,
+            offline_until: 0,
+            billing: None,
+            locked: false,
+        };
+        let permissions = roles::all().into_iter().filter(|p| p != roles::AI_APPOINTMENTS_AUTO_CREATE).collect();
+        let role = roles::RoleInput { name: "Front".into(), description: String::new(), permissions };
+        let role = roles::save(&db, &info, None, &role, 1).unwrap();
+        localdb::set_role(&db, &USER, &role.id).unwrap();
+        info.role = role.id;
+        let patient = json!({
+            "identity": "0012345679", "firstName": "سارا", "lastName": "نمونه", "fatherName": "", "birthDate": "", "gender": "", "bloodType": "",
+            "phone": "09120001234", "landline": "", "email": "", "address": "", "medicalNotes": "",
+        });
+        patients::save_patient(&db, None, &serde_json::from_value(patient).unwrap(), 1).unwrap();
+        Self { session: Mutex::new(Some(Session::for_tests(info, db))), live: Mutex::default(), server: Mutex::new(Arc::new(script())) }
+    }
+
+    /// `with_conversation` without the app's window.
+    fn with_conversation<T>(
+        &self,
+        phone: &phone_bridge::Phone,
+        caller: Caller,
+        key: &[u8; 16],
+        work: impl FnOnce(&mut assistant::Conversation, &assistant_run::Env) -> Result<T, Message>,
+    ) -> Result<T, Message> {
+        let guard = self.session.lock().unwrap();
+        let attached = Some(phone).filter(|phone| phone.conversation() == Some(*key));
+        let calendar = assistant_dates::Calendar::Persian;
+        let (result, events) =
+            in_conversation(unlocked(guard.as_ref())?, &mut self.live.lock().unwrap(), caller, attached, key, calendar, None, work)?;
+        for event in events {
+            if let Some(phone) = attached {
+                phone.send(ToPhone::Assistant { conversation: hex::encode(key), event });
+            }
+        }
+        result
+    }
+
+    /// `phone_request` without the app's window.
+    fn request(&self, phone: &phone_bridge::Phone, frame: FromPhone) -> Result<(), Message> {
+        let caller = Caller::Phone(phone);
+        if frame == FromPhone::NewConversation {
+            let guard = self.session.lock().unwrap();
+            let session = unlocked(guard.as_ref())?;
+            caller.check(session)?;
+            let id = assistant_history::create_conversation(&session.db, &session.info.user_id, assistant_history::ORIGIN_PHONE, clock::now_millis())?;
+            drop(guard);
+            *self.server.lock().unwrap() = Arc::new(script());
+            phone.attach(id);
+            phone.send(ToPhone::Conversation(phone_channel::Conversation { id: hex::encode(id), messages: Vec::new() }));
+            return Ok(());
+        }
+        let key = phone.conversation().ok_or_else(|| Message::new("assistant.errors.conversationNotFound"))?;
+        let fresh = assistant_run::Freshness::Fresh;
+        let step = match frame {
+            FromPhone::Send { text, time_zone } => {
+                self.with_conversation(phone, caller, &key, |c, env| c.send(env, &text, true, localdb::ROLE_STAFF, PHONE_LANGUAGE, &time_zone))?
+            }
+            FromPhone::Decide { token, confirm } => {
+                match self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, None))? {
+                    assistant::Step::NeedsSync => self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, Some(fresh)))?,
+                    step => step,
+                }
+            }
+            FromPhone::Undo { token } => {
+                self.with_conversation(phone, caller, &key, |c, env| c.undo(env, &token))?;
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        self.drive(phone, &key, step)
+    }
+
+    /// `assistant_drive` with the scripted server.
+    fn drive(&self, phone: &phone_bridge::Phone, key: &[u8; 16], mut step: assistant::Step) -> Result<(), Message> {
+        use assistant::Step;
+        let server = Arc::clone(&self.server.lock().unwrap());
+        loop {
+            step = match step {
+                Step::Send(turn) => {
+                    let reply = tauri::async_runtime::block_on(async {
+                        match &turn {
+                            Turn::StartTurn(start) => server.start_turn(start).await,
+                            Turn::SubmitToolResults(results) => server.submit_tool_results(results).await,
+                            Turn::CancelTurn { turn_id } => server.cancel_turn(*turn_id).await,
+                        }
+                    });
+                    self.with_conversation(phone, Caller::Turn, key, |c, env| c.on_reply(env, reply))?
+                }
+                Step::NeedsSync => self.with_conversation(phone, Caller::Turn, key, |c, env| c.resume(env, assistant_run::Freshness::Fresh))?,
+                _ => return Ok(()),
+            };
+        }
+    }
+
+    fn appointments(&self) -> i64 {
+        let guard = self.session.lock().unwrap();
+        let db = &guard.as_ref().unwrap().db;
+        db.query_row("SELECT count(*) FROM appointments WHERE deleted_at IS NULL", [], |row| row.get(0)).unwrap()
+    }
+}
+
+impl phone_bridge::Host for TestHost {
+    fn verify_password(&self, _: &phone_bridge::Wanted, password: &str) -> Result<(), Message> {
+        if password == PASSWORD { Ok(()) } else { Err(Message::new(auth::WRONG_PASSWORD)) }
+    }
+    fn mobile_allowed(&self) -> bool {
+        true
+    }
+    fn connected(&self, _: &phone_bridge::Phone) -> Option<phone_channel::Conversation> {
+        None
+    }
+    fn status(&self) -> phone_channel::Status {
+        phone_channel::Status { offline: false, can_create_patients: true }
+    }
+    fn request(&self, phone: phone_bridge::Phone, request: phone_channel::Request, running: phone_bridge::Running) {
+        let clinic = Arc::clone(&self.0);
+        thread::spawn(move || {
+            let phone_channel::Request { id, frame } = request;
+            let result = clinic.request(&phone, frame);
+            println!("request {id}: {}, appointments: {}", if result.is_ok() { "done" } else { "failed" }, clinic.appointments());
+            phone.send(match result {
+                Ok(()) => ToPhone::Done { request: id },
+                Err(message) => ToPhone::Failed { request: id, message },
+            });
+            drop(running);
+        });
+    }
+    fn record(&self, _: &str, event: phone_bridge::Event) {
+        println!("event: {event:?}");
+    }
+    fn show_qr(&self, _: Option<phone_bridge::QrScreen>) {}
+    fn call_attention(&self) {}
+    fn detached(&self, _: [u8; 16]) {}
+}
+
+/// Every message searches the patient and proposes a booking tomorrow, from 9:00 an hour later each time.
+fn script() -> ScriptedServer {
+    let reply = |status, step, text: &str, tool_calls| {
+        ScriptedReply::Reply(TurnReply {
+            status,
+            step,
+            assistant_message: text.into(),
+            tool_calls,
+            failure_reason: String::new(),
+            transcript: String::new(),
+            expires_at: i64::MAX,
+        })
+    };
+    let call = |id: &str, name: &str, arguments: serde_json::Value| ToolCall { call_id: id.into(), name: name.into(), arguments_json: arguments.to_string() };
+    let turn = |n: u32| {
+        let booking = json!({ "patient": "{{h0}}", "date": { "relativeDays": 1 }, "time": format!("{:02}:00", 9 + n) });
+        ScriptedTurn {
+            replies: vec![
+                reply(TurnStatus::ToolCallsRequired, 1, "", vec![call(&format!("s{n}"), "search_patients", json!({ "name": "سارا نمونه" }))]),
+                reply(TurnStatus::ToolCallsRequired, 2, "", vec![call(&format!("b{n}"), "create_appointment", booking)]),
+                reply(TurnStatus::Completed, 9, "انجام شد", Vec::new()),
+            ],
+        }
+    };
+    ScriptedServer::new((0..12).map(turn).collect())
+}
+
+/// Passes links of `port` on to the bridge's own port, both on loopback.
+fn forward(port: u16, to: u16) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    thread::spawn(move || {
+        for phone in listener.incoming().flatten() {
+            let Ok(bridge) = TcpStream::connect((Ipv4Addr::LOCALHOST, to)) else { continue };
+            let copy = |mut from: TcpStream, mut to: TcpStream| {
+                thread::spawn(move || {
+                    let _ = io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Write);
+                });
+            };
+            copy(phone.try_clone().unwrap(), bridge.try_clone().unwrap());
+            copy(bridge, phone);
+        }
+    });
+}
+
+#[test]
+#[ignore = "serves the phone app until its time is over"]
+fn serve_a_phone() {
+    let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<u64>().ok());
+    let clinic = Arc::new(Clinic::new());
+    let epoch = clinic.session.lock().unwrap().as_ref().unwrap().data_epoch();
+    let identity = identity(&server_key().0, CLINIC, 1, USER[0], clock::now_millis() / 1000 + 86_400);
+    let user = phone_bridge::Wanted {
+        full_name: identity.certificate.full_name.clone(),
+        user_id: hex::encode(&identity.certificate.user_id),
+        identity,
+        epoch,
+    };
+    let bridge = phone_bridge::PhoneBridge::start(Arc::new(TestHost(clinic)), "DESKTOP-TEST".into()).unwrap();
+    bridge.apply(Some(user.clone()));
+    if let Some(port) = number("DENTAL_PHONE_TEST_PORT") {
+        forward(u16::try_from(port).unwrap(), bridge.port());
+    }
+    println!("phone test host: port {}, process {}", bridge.port(), std::process::id());
+    let seconds = number("DENTAL_PHONE_TEST_MINUTES").unwrap_or(10) * 60;
+    for _ in 0..seconds {
+        thread::sleep(Duration::from_secs(1));
+        bridge.apply(Some(user.clone()));
+    }
+}

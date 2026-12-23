@@ -13,3 +13,5 @@ pub mod crypto;
 pub mod frames;
 pub mod pairing;
 pub mod proto;
+#[cfg(any(test, feature = "phone"))]
+pub mod to_phone;

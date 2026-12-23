@@ -8,6 +8,8 @@ publish = false
 [features]
 # The phone's side of the handshake. Off in the desktop's builds; only its tests turn it on.
 phone = []
+# What the desktop's tests need to play a hostile phone. The phone app never turns it on.
+test-tools = ["phone"]
 
 [dependencies]
 chacha20poly1305 = "0.11.0"
