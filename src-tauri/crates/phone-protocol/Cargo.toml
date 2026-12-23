@@ -1,0 +1,24 @@
+[package]
+name = "phone-protocol"
+version = "0.1.0"
+description = "What the desktop app and the phone app share of their connection (SEC-022)"
+edition = "2021"
+publish = false
+
+[features]
+# The phone's side of the handshake. Off in the desktop's builds; only its tests turn it on.
+phone = []
+
+[dependencies]
+chacha20poly1305 = "0.11.0"
+ed25519-dalek = "3.0.0"
+getrandom = "0.4.3"
+hex = "0.4.3"
+hkdf = "0.13.0"
+prost = "0.14.6"
+prost-types = "0.14.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.1"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+zeroize = "1.9.1"

@@ -22,6 +22,7 @@ use crate::assistant_server::{
 };
 use crate::assistant_tools::{self as tools, Handles, Kind, Tool};
 use crate::message::Message;
+use crate::roles;
 
 /// Desktop caps per turn (FR-45).
 pub const MAX_CALLS: u32 = 8;
@@ -142,6 +143,13 @@ struct Turn {
     expires_at: i64,
     /// The last request, sent again as is on retry (FR-46).
     last_request: Option<Request>,
+    /// Where the colleague sent it from: one of `history::ORIGINS`.
+    origin: &'static str,
+    /// The server could not be reached: nothing runs until the colleague retries.
+    awaiting_retry: bool,
+    /// The phone it was sent from let go of the conversation (mobile FR-29b): it runs on, but a
+    /// card it would raise is dropped, since nobody it was for can answer it (D-100).
+    phone_left: bool,
 }
 
 impl Turn {
@@ -212,7 +220,7 @@ fn card_row(tool: &'static str, card: &Card) -> CardRow {
 impl Conversation {
     /// A new conversation, stored in the history at once.
     pub fn new(env: &Env) -> Result<Self, Message> {
-        let stored_id = history::create_conversation(env.db, env.user_id, env.now)?;
+        let stored_id = history::create_conversation(env.db, env.user_id, env.origin, env.now)?;
         Ok(Self::live(stored_id, Vec::new(), env.now))
     }
 
@@ -246,6 +254,21 @@ impl Conversation {
 
     pub fn drain_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The origin of what happens now, asked for from `caller` (one of `history::ORIGINS`): a running
+    /// turn's actions keep the origin it was sent from, even if the phone disconnects before it
+    /// ends (mobile FR-29c).
+    pub fn origin(&self, caller: &'static str) -> &'static str {
+        self.turn.as_ref().map_or(caller, |turn| turn.origin)
+    }
+
+    /// Whether a phone's turn must stop because its colleague's role lost `mobile.use` (D-100).
+    fn phone_use_removed(&self, env: &Env) -> Result<bool, Message> {
+        if self.turn.as_ref().is_none_or(|turn| turn.origin != history::ORIGIN_PHONE) {
+            return Ok(false);
+        }
+        Ok(!tools::fresh_permissions(env.db, env.user_id)?.iter().any(|p| p == roles::MOBILE_USE))
     }
 
     /// Whether the conversation can take no more turns (FR-16).
@@ -334,13 +357,18 @@ impl Conversation {
             waited: 0,
             expires_at: i64::MAX,
             last_request: Some(request.clone()),
+            origin: env.origin,
+            awaiting_retry: false,
+            phone_left: false,
         });
         Ok(Step::Send(request))
     }
 
     /// The same request again, with the same turn id (FR-46, AC-62).
-    pub fn retry(&self) -> Option<Request> {
-        self.turn.as_ref().and_then(|turn| turn.last_request.clone())
+    pub fn retry(&mut self) -> Option<Request> {
+        let turn = self.turn.as_mut()?;
+        turn.awaiting_retry = false;
+        turn.last_request.clone()
     }
 
     /// The colleague pressed «توقف» (FR-44): the turn is over; a write already done stays.
@@ -369,15 +397,25 @@ impl Conversation {
             // Stopped meanwhile: a late reply runs nothing (AC-68).
             return Ok(Step::Finished);
         };
-        let wrote = turn.wrote;
+        let (wrote, phone_left) = (turn.wrote, turn.phone_left);
+        if self.phone_use_removed(env)? {
+            return Ok(self.abort("assistant.status.stopped"));
+        }
         let reply = match reply {
             Ok(reply) => reply,
+            Err(ServerError::Unreachable) if phone_left => {
+                // Nobody is left to retry it.
+                self.notice("assistant.reasons.unreachable", false);
+                return Ok(self.finish());
+            }
             Err(ServerError::Unreachable) => {
                 self.notice("assistant.reasons.unreachable", true);
+                self.turn.as_mut().expect("checked above").awaiting_retry = true;
                 return Ok(Step::Hold);
             }
             Err(ServerError::Refused(reason)) => return Ok(self.refused(&reason, wrote)),
         };
+        let turn = self.turn.as_ref().expect("checked above");
         if env.now - turn.started_at - turn.waited > TURN_TIMEOUT_MS {
             return Ok(self.abort("assistant.reasons.ai_turn_limit"));
         }
@@ -425,6 +463,9 @@ impl Conversation {
     pub fn resume(&mut self, env: &Env, freshness: Freshness) -> Result<Step, Message> {
         if self.turn.as_ref().is_some_and(|turn| turn.holding.is_some()) {
             return Err(internal("a card is waiting"));
+        }
+        if self.phone_use_removed(env)? {
+            return Ok(self.abort("assistant.status.stopped"));
         }
         self.advance(env, Some(freshness))
     }
@@ -535,6 +576,14 @@ impl Conversation {
                 Outcome::NeedsSync => return Err(internal("sync checked above")),
                 Outcome::Hold { card, actions } => {
                     let turn = self.turn.as_mut().expect("running");
+                    if turn.phone_left {
+                        turn.results.push(cancelled(&call.call_id, "expired"));
+                        turn.stopped = true;
+                        record_expired_card(env.db, &self.stored_id, env.user_id, spec.tool, env.now)?;
+                        let expired = Card::Failed { key: "assistant.errors.cardExpired".into() };
+                        self.events.push(Event::Card { call_id: call.call_id.clone(), card: expired });
+                        continue;
+                    }
                     turn.holding = Some(Holding { call_id: call.call_id.clone(), tool: spec.tool, actions, issued_at: env.now, since: env.now });
                     self.show(env, &call.call_id, spec.name, card)?;
                     return Ok(Step::Hold);
@@ -553,6 +602,10 @@ impl Conversation {
         let Card::Done { action: Action::Create, patient, slot, undo_token: None, undo_until: None, automatic, already: false } = card else {
             return Ok(card);
         };
+        if self.turn.as_ref().is_some_and(|turn| turn.phone_left) {
+            // «برگرداندن» on the phone ends with its connection (mobile FR-29).
+            return Ok(Card::Done { action: Action::Create, patient, slot, undo_token: None, undo_until: None, automatic, already: false });
+        }
         let booked = self.turn.as_ref().and_then(|turn| {
             turn.results.last().and_then(|r| serde_json::from_str::<serde_json::Value>(&r.result_json).ok())
         });
@@ -689,6 +742,12 @@ impl Conversation {
     }
 }
 
+/// Keeps a card that ran out unanswered in the history as "expired" («منقضی شد»).
+fn record_expired_card(db: &rusqlite::Connection, conversation: &[u8; 16], user_id: &str, tool: Tool, now: i64) -> Result<(), Message> {
+    let expired = CardRow { tool: tools::spec_of(tool).name, outcome: "expired", ..CardRow::default() };
+    history::add_message(db, conversation, user_id, &NewMessage::Card(&expired), now)
+}
+
 fn skipped(call_id: &str) -> ToolResult {
     cancelled(call_id, SKIPPED)
 }
@@ -759,6 +818,33 @@ impl Live {
         &mut self.conversations
     }
 
+    /// Whether conversation `id` is live and can take no more turns (FR-16).
+    pub fn is_over(&self, id: &[u8; 16], now: i64) -> bool {
+        self.conversations.get(id).is_some_and(|conversation| conversation.is_over(now))
+    }
+
+    /// Voids what conversation `id` was waiting for when it moves between the phone and the desktop
+    /// (mobile FR-28, FR-29b, D-100): its undo tokens, and a card or a retry nobody answered, whose turn
+    /// is dropped with nothing written. The history then reads "expired" for that card. A phone's
+    /// turn still running goes on without raising cards.
+    pub fn void_buttons(&mut self, db: &rusqlite::Connection, id: &[u8; 16], user_id: &str, now: i64) -> Result<(), Message> {
+        let Some(conversation) = self.conversations.get_mut(id) else { return Ok(()) };
+        conversation.undo.clear();
+        let Some(turn) = &mut conversation.turn else { return Ok(()) };
+        if let Some(holding) = &turn.holding {
+            let tool = holding.tool;
+            self.conversations.remove(id);
+            return record_expired_card(db, id, user_id, tool, now);
+        }
+        if turn.origin == history::ORIGIN_PHONE {
+            turn.phone_left = true;
+            if turn.awaiting_retry {
+                conversation.turn = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn clear(&mut self) {
         self.conversations.clear();
         self.owner = None;
@@ -778,7 +864,7 @@ mod tests {
     use crate::localdb;
     use crate::patients::{self, PatientInput};
     use crate::{appointments, medical_alerts};
-    use crate::roles::{self, RoleInput};
+    use crate::roles::RoleInput;
 
     const TEHRAN: FixedZone = FixedZone(210);
     const BOSS: [u8; 16] = [1; 16];
@@ -845,7 +931,7 @@ mod tests {
     }
 
     fn env<'a>(db: &'a Connection, user: &'a str, now: i64) -> Env<'a> {
-        Env { db, user_id: user, zone: &TEHRAN, calendar: Calendar::Persian, now, server_offset: 0 }
+        Env { db, user_id: user, zone: &TEHRAN, calendar: Calendar::Persian, now, server_offset: 0, origin: history::ORIGIN_DESKTOP }
     }
 
     fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
@@ -1043,6 +1129,204 @@ mod tests {
         drive(&mut conversation, &late, &server, step);
         assert_eq!(appointments(&db), 0);
         assert_eq!(submitted(&server).pop().unwrap().status, ResultStatus::Cancelled);
+    }
+
+    /// Mobile FR-28, FR-29b, AC-36: when the phone lets go, a waiting card is dropped with nothing
+    /// written, its token is void and the history reads "expired"; undo tokens are void too.
+    #[test]
+    fn buttons_are_void_once_the_phone_lets_go() {
+        let db = database("void");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = front_desk(&db);
+        let env = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+        assert_eq!(drive(&mut conversation, &env, &server, step), Step::Hold);
+        let id = conversation.stored_id;
+        let mut live = Live::default();
+        live.of(&user, 1).insert(id, conversation);
+        live.void_buttons(&db, &id, &user, env.now).unwrap();
+        assert!(live.of(&user, 1).is_empty() && !live.is_over(&id, env.now));
+        assert_eq!(appointments(&db), 0);
+        let last = history::open(&db, &hex::encode(id), &user).unwrap().pop().unwrap();
+        assert_eq!((last.tool.as_str(), last.outcome.as_str()), ("create_appointment", "expired"));
+
+        let boss = hex::encode(BOSS);
+        let env = Env { user_id: &boss, ..env };
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+        drive(&mut conversation, &env, &server, step);
+        assert_eq!(conversation.undo.len(), 1);
+        let id = conversation.stored_id;
+        live.of(&boss, 1).insert(id, conversation);
+        live.void_buttons(&db, &id, &boss, env.now).unwrap();
+        assert!(live.of(&boss, 1)[&id].undo.is_empty(), "the conversation stays, without its undo");
+        assert_eq!(appointments(&db), 1, "a booking already done stays");
+    }
+
+    /// `env` for what `caller` asks of `conversation`, with the origin as lib.rs sets it.
+    fn asked_from<'a>(conversation: &Conversation, env: &Env<'a>, caller: &'static str) -> Env<'a> {
+        Env { origin: conversation.origin(caller), ..*env }
+    }
+
+    /// (tool, outcome, origin) of each logged action, oldest first.
+    fn logged(db: &Connection) -> Vec<(String, String, String)> {
+        let mut statement = db.prepare("SELECT tool, outcome, origin FROM ai_actions ORDER BY rowid").unwrap();
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn row(tool: &str, outcome: &str) -> (String, String, String) {
+        (tool.into(), outcome.into(), history::ORIGIN_PHONE.into())
+    }
+
+    /// DBA-021 finding 4: every action of a phone's turn is logged as the phone's: an automatic
+    /// booking and its undo, a confirmed card, «انصراف», and a refused call.
+    #[test]
+    fn a_phones_actions_are_logged_as_the_phones() {
+        let db = database("phone-origin");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let boss = hex::encode(BOSS);
+        let env = Env { origin: history::ORIGIN_PHONE, ..env(&db, &boss, now()) };
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+        drive(&mut conversation, &env, &server, step);
+        let undo = conversation.undo.keys().next().unwrap().clone();
+        conversation.undo(&asked_from(&conversation, &env, history::ORIGIN_PHONE), &undo).unwrap();
+        assert_eq!(logged(&db), [row("create_appointment", "succeeded"), row(history::UNDO, "succeeded")]);
+
+        let front = front_desk(&db);
+        let env = Env { user_id: &front, ..env };
+        for (confirm, outcome) in [(false, "cancelled"), (true, "succeeded")] {
+            let server = ScriptedServer::new(search_then_book());
+            let mut conversation = Conversation::new(&env).unwrap();
+            let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+            drive(&mut conversation, &env, &server, step);
+            let token = confirm_token(&mut conversation);
+            let step = conversation.decide(&env, &token, confirm, Some(Freshness::Fresh)).unwrap();
+            drive(&mut conversation, &env, &server, step);
+            assert_eq!(logged(&db).last(), Some(&row("create_appointment", outcome)));
+        }
+
+        // The role changes between the offer and the call: refused, and logged as such.
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+        let permissions = roles::all().into_iter().filter(|p| p != roles::AI_APPOINTMENTS_CREATE && p != roles::AI_APPOINTMENTS_AUTO_CREATE).collect();
+        db.execute("UPDATE users SET role = 'staff' WHERE id = ?1", [FRONT]).unwrap();
+        db.execute("DELETE FROM roles WHERE name = 'Front'", []).unwrap();
+        colleague_with(&db, permissions);
+        drive(&mut conversation, &env, &server, step);
+        assert_eq!(logged(&db).last(), Some(&row("create_appointment", "denied")));
+    }
+
+    /// Mobile FR-29b, FR-29c, D-100: a phone's turn runs on after the phone left. What it does is still
+    /// logged as the phone's; its booking offers no undo.
+    #[test]
+    fn a_turn_that_outlives_its_phone_keeps_its_origin() {
+        let db = database("phone-left");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = hex::encode(BOSS);
+        let from_phone = Env { origin: history::ORIGIN_PHONE, ..env(&db, &user, now()) };
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&from_phone).unwrap();
+        assert_eq!(conversation.origin(history::ORIGIN_DESKTOP), history::ORIGIN_DESKTOP, "no turn: the caller's");
+        let step = conversation.send(&from_phone, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+        let id = conversation.stored_id;
+        let mut live = Live::default();
+        live.of(&user, 1).insert(id, conversation);
+        live.void_buttons(&db, &id, &user, from_phone.now).unwrap();
+
+        let conversation = live.of(&user, 1).get_mut(&id).unwrap();
+        let env = asked_from(conversation, &from_phone, history::ORIGIN_DESKTOP);
+        assert_eq!(env.origin, history::ORIGIN_PHONE);
+        assert_eq!(drive(conversation, &env, &server, step), Step::Finished);
+        assert_eq!(logged(&db), [row("create_appointment", "succeeded")]);
+        assert!(conversation.undo.is_empty());
+        assert!(conversation.drain_events().iter().any(|e| matches!(e, Event::Card { card: Card::Done { undo_token: None, .. }, .. })));
+        assert_eq!(conversation.origin(history::ORIGIN_DESKTOP), history::ORIGIN_DESKTOP, "the turn is over");
+    }
+
+    /// D-100: a card a phone's turn would raise after the phone left is dropped and kept as expired;
+    /// nothing waits on the desktop. A turn sent from the desktop is not affected.
+    #[test]
+    fn a_card_after_the_phone_left_is_dropped() {
+        let db = database("late-card");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = front_desk(&db);
+        for (origin, waits) in [(history::ORIGIN_PHONE, false), (history::ORIGIN_DESKTOP, true)] {
+            let env = Env { origin, ..env(&db, &user, now()) };
+            let server = ScriptedServer::new(search_then_book());
+            let mut conversation = Conversation::new(&env).unwrap();
+            let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+            let id = conversation.stored_id;
+            let mut live = Live::default();
+            live.of(&user, 1).insert(id, conversation);
+            live.void_buttons(&db, &id, &user, env.now).unwrap();
+
+            let conversation = live.of(&user, 1).get_mut(&id).unwrap();
+            assert_eq!(drive(conversation, &env, &server, step), if waits { Step::Hold } else { Step::Finished }, "{origin}");
+            let shown = conversation.drain_events().iter().any(|e| matches!(e, Event::Card { card: Card::Confirm { .. }, .. }));
+            assert_eq!(shown, waits, "{origin}");
+            let stored = history::open(&db, &hex::encode(id), &user).unwrap();
+            assert_eq!(stored.iter().any(|m| m.outcome == "expired" && m.tool == "create_appointment"), !waits, "{origin}");
+            if !waits {
+                assert_eq!(submitted(&server).pop().unwrap().status, ResultStatus::Cancelled);
+            }
+        }
+        assert_eq!(appointments(&db), 0);
+    }
+
+    /// D-100: a phone's turn stops, and does nothing more, once its colleague's role lost `mobile.use`,
+    /// with the server's answer or after a sync. A desktop turn does not need it.
+    #[test]
+    fn a_phones_turn_stops_without_mobile_use() {
+        let db = database("mobile-use");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let without = roles::all().into_iter().filter(|p| p != roles::MOBILE_USE).collect();
+        let user = colleague_with(&db, without);
+        for (origin, booked) in [(history::ORIGIN_PHONE, 0), (history::ORIGIN_DESKTOP, 1)] {
+            let env = Env { origin, ..env(&db, &user, now()) };
+            let server = ScriptedServer::new(search_then_book());
+            let mut conversation = Conversation::new(&env).unwrap();
+            let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+            let end = drive(&mut conversation, &env, &server, step);
+            assert_eq!(matches!(end, Step::Abort(_)), booked == 0, "{origin}: {end:?}");
+            assert_eq!(appointments(&db), booked, "{origin}");
+            assert!(conversation.turn.is_none());
+        }
+
+        let boss = hex::encode(BOSS);
+        let env = Env { user_id: &boss, origin: history::ORIGIN_PHONE, ..env(&db, &user, now()) };
+        let mut conversation = Conversation::new(&env).unwrap();
+        conversation.send(&env, "سلام", true, "manager", "fa", "").unwrap();
+        let env = Env { user_id: &user, ..env };
+        assert!(matches!(conversation.resume(&env, Freshness::Fresh).unwrap(), Step::Abort(_)), "after a sync");
+    }
+
+    /// D-100: a turn waiting for a retry goes with the phone, so the conversation is free again.
+    #[test]
+    fn a_retry_nobody_can_ask_for_ends_with_the_phone() {
+        let db = database("retry-left");
+        let user = hex::encode(BOSS);
+        let env = Env { origin: history::ORIGIN_PHONE, ..env(&db, &user, now()) };
+        for leaves_first in [false, true] {
+            let mut conversation = Conversation::new(&env).unwrap();
+            conversation.send(&env, "سلام", true, "manager", "fa", "").unwrap();
+            let id = conversation.stored_id;
+            let mut live = Live::default();
+            live.of(&user, 1).insert(id, conversation);
+            if leaves_first {
+                live.void_buttons(&db, &id, &user, env.now).unwrap();
+            }
+            let step = live.of(&user, 1).get_mut(&id).unwrap().on_reply(&env, Err(ServerError::Unreachable)).unwrap();
+            assert_eq!(step, if leaves_first { Step::Finished } else { Step::Hold });
+            live.void_buttons(&db, &id, &user, env.now).unwrap();
+            assert!(live.of(&user, 1)[&id].turn.is_none(), "leaves first: {leaves_first}");
+        }
     }
 
     /// FR-40, AC-34: «انصراف» writes nothing, reports cancelled, and the log keeps it.

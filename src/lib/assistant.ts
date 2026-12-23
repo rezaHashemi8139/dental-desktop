@@ -9,10 +9,14 @@ import type { AssistantEvent } from "@/lib/assistant-chat";
  * call throws a RustMessage (src/i18n/message.ts) on failure.
  */
 
+/** Where a conversation or action started: on this computer or on the phone (mobile FR-29c). */
+export type Origin = "desktop" | "phone";
+
 export interface ConversationItem {
   id: string;
   title: string;
   updatedAt: number;
+  origin: Origin;
 }
 
 export interface StoredMessage {
@@ -43,6 +47,7 @@ export interface LoggedAction {
   fileNumber: number | null;
   /** Only with patients.view. */
   patientName: string | null;
+  origin: Origin;
 }
 
 /** Calls `handle` with each event and the conversation it belongs to; resolves to the unsubscribe function. */

@@ -48,6 +48,8 @@ pub struct Env<'a> {
     /// The server's clock minus this computer's, in milliseconds (0 when unknown): for the
     /// turn's `expires_at`, which is server time.
     pub server_offset: i64,
+    /// Where the turn comes from: one of `history::ORIGINS` (mobile db-design.md).
+    pub origin: &'static str,
 }
 
 /// Whether the other computers' appointments were fetched just before (FR-24).
@@ -344,6 +346,7 @@ pub fn denied(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &ToolSpec, miss
             clash_warning: false,
             check_not_run: false,
             missing_permission: missing,
+            origin: env.origin,
         },
         env.now,
     )
@@ -805,7 +808,7 @@ fn create(
         env.user_id,
         Some((turn.turn_id, call_id)),
         Write::Create { patient: *patient, doctor, at },
-        Flags { confirmed: false, clash_warning: false, check_not_run: false },
+        Flags { confirmed: false, clash_warning: false, check_not_run: false, origin: env.origin },
         env.now,
         |tx| {
             let fresh = tools::fresh_permissions(tx, env.user_id)?;
@@ -1051,7 +1054,7 @@ pub fn confirm(
         env.user_id,
         Some((turn_id, call_id)),
         write,
-        Flags { confirmed: true, clash_warning: shown.clash(), check_not_run },
+        Flags { confirmed: true, clash_warning: shown.clash(), check_not_run, origin: env.origin },
         env.now,
         |tx| {
             if let Some(missing) = tools::missing_permission(&tools::fresh_permissions(tx, env.user_id)?, spec) {
@@ -1169,6 +1172,7 @@ pub fn record_cancelled(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &'sta
             clash_warning,
             check_not_run: false,
             missing_permission: "",
+            origin: env.origin,
         },
         env.now,
     )
@@ -1182,7 +1186,7 @@ pub fn undo(env: &Env, booked: &Stored) -> Result<Result<Card, Card>, Message> {
         env.user_id,
         None,
         Write::Undo { appointment: *booked },
-        Flags { confirmed: true, clash_warning: false, check_not_run: false },
+        Flags { confirmed: true, clash_warning: false, check_not_run: false, origin: env.origin },
         env.now,
         |tx| {
             if !tools::fresh_permissions(tx, env.user_id)?.iter().any(|p| p == roles::AI_USE) {

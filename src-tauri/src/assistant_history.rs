@@ -26,6 +26,13 @@ pub const KIND_ASSISTANT: &str = "assistant";
 pub const KIND_CARD: &str = "card";
 /// The `tool` of an undo, in cards and in the log.
 pub const UNDO: &str = "undo";
+/// Where a conversation started, or where an action's turn came from (mobile db-design.md).
+pub const ORIGIN_DESKTOP: &str = "desktop";
+pub const ORIGIN_PHONE: &str = "phone";
+#[cfg(test)]
+pub const ORIGINS: &[&str] = &[ORIGIN_DESKTOP, ORIGIN_PHONE];
+/// The `tool` of a phone connection event in the log (spec FR-29e, RC-9): no patient, no content.
+pub const PHONE_EVENT: &str = "phone";
 
 fn internal(details: impl std::fmt::Display) -> Message {
     Message::error("errors.unknown", details)
@@ -43,15 +50,29 @@ fn user_bytes(user_id: &str) -> Result<[u8; 16], Message> {
     id_bytes(user_id).ok_or_else(|| internal("bad user id"))
 }
 
-/// Starts a conversation of `user_id` (hex) and returns its local id.
-pub fn create_conversation(db: &Connection, user_id: &str, now: i64) -> Result<[u8; 16], Message> {
+/// Starts a conversation of `user_id` (hex) from `origin` and returns its local id.
+pub fn create_conversation(db: &Connection, user_id: &str, origin: &str, now: i64) -> Result<[u8; 16], Message> {
     let id = *secure::random_bytes::<16>();
     db.execute(
-        "INSERT INTO ai_conversations (id, user_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
-        params![id, user_bytes(user_id)?, now],
+        "INSERT INTO ai_conversations (id, user_id, created_at, updated_at, origin) VALUES (?1, ?2, ?3, ?3, ?4)",
+        params![id, user_bytes(user_id)?, now, origin],
     )
     .map_err(internal)?;
     Ok(id)
+}
+
+/// The colleague's newest conversation started from a phone and touched since `since` (spec FR-22):
+/// the phone shows it again when it connects, if it is still open.
+pub fn latest_phone_conversation(db: &Connection, user_id: &str, since: i64) -> Result<Option<[u8; 16]>, Message> {
+    db.query_row(
+        "SELECT id FROM ai_conversations WHERE user_id = ?1 AND origin = ?2 AND updated_at >= ?3
+         ORDER BY updated_at DESC, id LIMIT 1",
+        params![user_bytes(user_id)?, ORIGIN_PHONE, since],
+        |row| row.get::<_, Vec<u8>>(0),
+    )
+    .optional()
+    .map_err(internal)
+    .map(|id| id.and_then(|bytes| bytes.try_into().ok()))
 }
 
 /// Whether the conversation exists and is `user_id`'s.
@@ -133,6 +154,8 @@ pub struct ConversationItem {
     /// The start of the first kept message of the colleague; empty if none.
     pub title: String,
     pub updated_at: i64,
+    /// Where it started: one of `ORIGINS` (the list marks phone conversations, spec FR-29d).
+    pub origin: String,
 }
 
 /// The colleague's own conversations, newest first.
@@ -140,7 +163,7 @@ pub fn list_conversations(db: &Connection, user_id: &str, page: u32) -> Result<V
     let offset = (i64::from(page.max(1)) - 1) * PAGE_SIZE;
     let mut statement = db
         .prepare(
-            "SELECT c.id, c.updated_at,
+            "SELECT c.id, c.updated_at, c.origin,
                 coalesce((SELECT substr(m.text, 1, ?4) FROM ai_messages m
                     WHERE m.conversation_id = c.id AND m.kind = 'user' ORDER BY m.seq LIMIT 1), '')
              FROM ai_conversations c WHERE c.user_id = ?1
@@ -149,7 +172,7 @@ pub fn list_conversations(db: &Connection, user_id: &str, page: u32) -> Result<V
         .map_err(internal)?;
     let rows = statement
         .query_map(params![user_bytes(user_id)?, PAGE_SIZE, offset, TITLE_CHARS], |row| {
-            Ok(ConversationItem { id: hex::encode(row.get::<_, Vec<u8>>(0)?), updated_at: row.get(1)?, title: row.get(2)? })
+            Ok(ConversationItem { id: hex::encode(row.get::<_, Vec<u8>>(0)?), updated_at: row.get(1)?, origin: row.get(2)?, title: row.get(3)? })
         })
         .map_err(internal)?;
     rows.collect::<rusqlite::Result<_>>().map_err(internal)
@@ -255,6 +278,8 @@ pub struct ActionRow<'a> {
     pub clash_warning: bool,
     pub check_not_run: bool,
     pub missing_permission: &'static str,
+    /// One of `ORIGINS`.
+    pub origin: &'static str,
 }
 
 /// Appends to the log. The module has no other write to it.
@@ -262,8 +287,8 @@ pub fn record_action(db: &Connection, row: &ActionRow, now: i64) -> Result<(), M
     let (turn_id, call_id) = row.turn.map(|(turn, call)| (Some(turn), Some(call))).unwrap_or((None, None));
     db.execute(
         "INSERT INTO ai_actions (id, turn_id, call_id, user_id, tool, outcome, confirmed, patient_id, appointment_id,
-            scheduled_at, clash_warning, check_not_run, missing_permission, recorded_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            scheduled_at, clash_warning, check_not_run, missing_permission, recorded_at, origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             *secure::random_bytes::<16>(),
             turn_id,
@@ -278,7 +303,8 @@ pub fn record_action(db: &Connection, row: &ActionRow, now: i64) -> Result<(), M
             row.clash_warning,
             row.check_not_run,
             row.missing_permission,
-            now
+            now,
+            row.origin
         ],
     )
     .map_err(internal)?;
@@ -310,6 +336,8 @@ pub struct LoggedAction {
     pub file_number: Option<i64>,
     /// Only for a viewer who may see patients (AC-100).
     pub patient_name: Option<String>,
+    /// One of `ORIGINS`: the view tells phone actions apart (spec FR-29c).
+    pub origin: String,
 }
 
 /// The log, newest first. Patient names only `with_names` (the viewer has `patients.view`).
@@ -319,7 +347,7 @@ pub fn list_actions(db: &Connection, page: u32, with_names: bool) -> Result<Vec<
         .prepare(
             "SELECT a.recorded_at, coalesce(u.full_name, ''), a.tool, a.outcome, a.confirmed, a.scheduled_at,
                 a.clash_warning, a.check_not_run, a.missing_permission, p.file_number,
-                CASE WHEN ?3 THEN p.first_name || ' ' || p.last_name END
+                CASE WHEN ?3 THEN p.first_name || ' ' || p.last_name END, a.origin
              FROM ai_actions a
              LEFT JOIN users u ON u.id = a.user_id
              LEFT JOIN patients p ON p.id = a.patient_id
@@ -340,6 +368,7 @@ pub fn list_actions(db: &Connection, page: u32, with_names: bool) -> Result<Vec<
                 missing_permission: row.get(8)?,
                 file_number: row.get(9)?,
                 patient_name: row.get(10)?,
+                origin: row.get(11)?,
             })
         })
         .map_err(internal)?;
@@ -382,7 +411,7 @@ mod tests {
     #[test]
     fn conversations_are_the_colleagues_own() {
         let db = database("own");
-        let mine = create_conversation(&db, A, 100).unwrap();
+        let mine = create_conversation(&db, A, ORIGIN_DESKTOP, 100).unwrap();
         add_message(&db, &mine, A, &NewMessage::User { text: "رضا احمدی فردا ساعت ۱۰", images: 2, voice_notes: 1 }, 110).unwrap();
         add_message(&db, &mine, A, &NewMessage::Assistant { text: "ثبت شد" }, 120).unwrap();
         let card = CardRow { tool: "create_appointment", outcome: "succeeded", patient_id: Some([1; 16]), clash_warning: true, ..CardRow::default() };
@@ -404,7 +433,7 @@ mod tests {
         assert_eq!(open(&db, &list[0].id, A).unwrap().len(), 3);
 
         // Deleting keeps the log.
-        record_action(&db, &ActionRow { turn: Some(([5; 16], "c1")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(5), clash_warning: false, check_not_run: false, missing_permission: "" }, 150).unwrap();
+        record_action(&db, &ActionRow { turn: Some(([5; 16], "c1")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(5), clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP }, 150).unwrap();
         delete(&db, &list[0].id, A).unwrap();
         assert!(list_conversations(&db, A, 1).unwrap().is_empty());
         assert_eq!(list_actions(&db, 1, false).unwrap().len(), 1);
@@ -413,7 +442,7 @@ mod tests {
     #[test]
     fn the_title_is_the_first_kept_text_cut_to_80() {
         let db = database("title");
-        let id = create_conversation(&db, A, 1).unwrap();
+        let id = create_conversation(&db, A, ORIGIN_DESKTOP, 1).unwrap();
         add_message(&db, &id, A, &NewMessage::User { text: &"ب".repeat(100), images: 0, voice_notes: 0 }, 2).unwrap();
         assert_eq!(list_conversations(&db, A, 1).unwrap()[0].title.chars().count(), 80);
     }
@@ -422,14 +451,14 @@ mod tests {
     fn the_purge_keeps_30_days_of_messages_and_2_years_of_log() {
         let db = database("purge");
         let now = 1_000 * DAY_MS;
-        let old = create_conversation(&db, A, 0).unwrap();
-        let other = create_conversation(&db, B, 0).unwrap();
+        let old = create_conversation(&db, A, ORIGIN_DESKTOP, 0).unwrap();
+        let other = create_conversation(&db, B, ORIGIN_DESKTOP, 0).unwrap();
         let cut = now - HISTORY_DAYS * DAY_MS;
         add_message(&db, &old, A, &NewMessage::Assistant { text: "old" }, cut - 1).unwrap();
         add_message(&db, &other, B, &NewMessage::Assistant { text: "old" }, cut - 1).unwrap();
         add_message(&db, &other, B, &NewMessage::Assistant { text: "kept" }, cut + 1).unwrap();
         let action = |at: i64, call: &'static str| {
-            record_action(&db, &ActionRow { turn: Some(([7; 16], call)), user_id: A, tool: UNDO, outcome: "succeeded", confirmed: true, patient_id: None, appointment_id: None, scheduled_at: None, clash_warning: false, check_not_run: false, missing_permission: "" }, at).unwrap();
+            record_action(&db, &ActionRow { turn: Some(([7; 16], call)), user_id: A, tool: UNDO, outcome: "succeeded", confirmed: true, patient_id: None, appointment_id: None, scheduled_at: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP }, at).unwrap();
         };
         action(now - AUDIT_DAYS * DAY_MS - 1, "gone");
         action(now - AUDIT_DAYS * DAY_MS + 1, "kept");
@@ -447,7 +476,7 @@ mod tests {
     fn the_purge_keeps_a_new_empty_conversation() {
         let db = database("purge-new");
         let now = 1_000 * DAY_MS;
-        let new = create_conversation(&db, A, now).unwrap();
+        let new = create_conversation(&db, A, ORIGIN_DESKTOP, now).unwrap();
         purge(&db, now, Some(now)).unwrap();
         add_message(&db, &new, A, &NewMessage::Assistant { text: "first" }, now).unwrap();
         assert_eq!(list_conversations(&db, A, 0).unwrap().len(), 1);
@@ -456,7 +485,7 @@ mod tests {
     #[test]
     fn a_call_is_logged_once() {
         let db = database("once");
-        let row = ActionRow { turn: Some(([3; 16], "call-1")), user_id: A, tool: "cancel_appointment", outcome: "succeeded", confirmed: true, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(9), clash_warning: false, check_not_run: false, missing_permission: "" };
+        let row = ActionRow { turn: Some(([3; 16], "call-1")), user_id: A, tool: "cancel_appointment", outcome: "succeeded", confirmed: true, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(9), clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP };
         record_action(&db, &row, 1).unwrap();
         assert!(record_action(&db, &row, 2).is_err(), "unique (turn, call)");
         assert_eq!(recorded(&db, &[3; 16], "call-1").unwrap(), Some(("succeeded".to_owned(), Some([2; 16]))));
@@ -490,11 +519,35 @@ mod tests {
         )
         .unwrap();
         let patient_id: [u8; 16] = hex::decode(&patient.id).unwrap().try_into().unwrap();
-        record_action(&db, &ActionRow { turn: Some(([1; 16], "c")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some(patient_id), appointment_id: None, scheduled_at: Some(1), clash_warning: true, check_not_run: true, missing_permission: "" }, 5).unwrap();
+        record_action(&db, &ActionRow { turn: Some(([1; 16], "c")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some(patient_id), appointment_id: None, scheduled_at: Some(1), clash_warning: true, check_not_run: true, missing_permission: "", origin: ORIGIN_DESKTOP }, 5).unwrap();
         let without = list_actions(&db, 1, false).unwrap();
         assert_eq!((without[0].patient_name.as_deref(), without[0].file_number), (None, Some(patient.file_number)));
         let with = list_actions(&db, 1, true).unwrap();
         assert_eq!(with[0].patient_name.as_deref(), Some("سارا نمونه"));
         assert!(with[0].clash_warning && with[0].check_not_run);
+    }
+
+    /// Mobile db-design tests 2-3: rows written without an origin
+    /// read 'desktop', and FR-22 finds the newest open phone conversation, not a newer desktop one.
+    #[test]
+    fn origins_are_kept_and_the_latest_phone_conversation_is_found() {
+        let db = database("origin");
+        // A row written as by a build without the column reads 'desktop'.
+        db.execute("INSERT INTO ai_conversations (id, user_id, created_at, updated_at) VALUES (?1, ?2, 1, 1)", params![[1u8; 16], user_bytes(A).unwrap()]).unwrap();
+        let old: String = db.query_row("SELECT origin FROM ai_conversations WHERE id = ?1", [[1u8; 16]], |row| row.get(0)).unwrap();
+        assert_eq!(old, ORIGIN_DESKTOP);
+
+        let phone = create_conversation(&db, A, ORIGIN_PHONE, 100).unwrap();
+        create_conversation(&db, A, ORIGIN_DESKTOP, 200).unwrap();
+        create_conversation(&db, B, ORIGIN_PHONE, 300).unwrap();
+        assert_eq!(latest_phone_conversation(&db, A, 50).unwrap(), Some(phone));
+        assert_eq!(latest_phone_conversation(&db, A, 101).unwrap(), None, "idle too long");
+        let listed = list_conversations(&db, A, 1).unwrap();
+        assert_eq!(listed.iter().map(|c| c.origin.as_str()).collect::<Vec<_>>(), ["desktop", "phone", "desktop"]);
+        assert!(listed.iter().all(|c| ORIGINS.contains(&c.origin.as_str())));
+
+        record_action(&db, &ActionRow { turn: None, user_id: A, tool: PHONE_EVENT, outcome: "connected_password", confirmed: false, patient_id: None, appointment_id: None, scheduled_at: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_PHONE }, 5).unwrap();
+        let logged = list_actions(&db, 1, true).unwrap();
+        assert_eq!((logged[0].tool.as_str(), logged[0].origin.as_str(), logged[0].patient_name.as_deref()), (PHONE_EVENT, ORIGIN_PHONE, None));
     }
 }

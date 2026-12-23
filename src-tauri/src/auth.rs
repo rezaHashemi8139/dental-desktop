@@ -196,6 +196,7 @@ impl Session {
             data_epoch: next_data_epoch(),
             clock: clock::TrustedClock::new(0),
             peer: None,
+            closeouts: Default::default(),
         }
     }
 

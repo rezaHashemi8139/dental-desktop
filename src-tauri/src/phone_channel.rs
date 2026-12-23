@@ -1,0 +1,295 @@
+//! What the desktop app sends to a connected phone (mobile spec FR-6, FR-19, FR-22). The encrypted
+//! connection itself, and what the phone sends, are shared with the phone app
+//! (`crates/phone-protocol`, channel.rs).
+
+use std::net::TcpStream;
+use std::time::Instant;
+
+use serde::Serialize;
+
+#[cfg(test)]
+pub use phone_protocol::channel::{phone, BRIDGE_VERSION};
+pub use phone_protocol::channel::{FromPhone, Password, Receiver, Request, Sender, HANDSHAKE_TIMEOUT};
+
+use crate::assistant;
+use crate::assistant_history::StoredMessage;
+use crate::lan_channel::{self, Result};
+use crate::message::Message;
+use crate::peer_identity::PeerIdentity;
+
+/// Runs the computer's side of the handshake (`phone_protocol::channel::accept`) as the logged-in,
+/// unlocked colleague `me`, None when there is none.
+pub fn accept(stream: TcpStream, me: Option<&PeerIdentity>, deadline: Instant) -> Result<(Sender, Receiver)> {
+    phone_protocol::channel::accept(stream, me, deadline)
+}
+
+/// What this computer sends to the phone. No `Debug`: it carries names, texts and the resume secret.
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ToPhone {
+    /// The first frame: the computer's Windows hostname (display only, FR-6), whether the colleague's
+    /// role has `mobile.use` (the QR list, FR-10) and whether the assistant takes images and voice (FR-21).
+    Welcome { computer: String, mobile_allowed: bool, accepts_media: bool },
+    /// The QR screen is showing on this computer (FR-11).
+    QrShown,
+    /// The request was refused; the link closes after it.
+    Refused { message: Message },
+    /// Connected to the colleague's session (FR-6, FR-19, FR-22). With `conversation` the phone shows
+    /// it in place of what it shows; without one, a `resumed` phone keeps its screen (the frames it
+    /// missed follow), and a new one starts empty.
+    Connected {
+        full_name: String,
+        computer: String,
+        resume_secret: String,
+        resumed: bool,
+        #[serde(flatten)]
+        status: Status,
+        conversation: Option<Conversation>,
+    },
+    /// A conversation the phone shows: its id and stored messages.
+    Conversation(Conversation),
+    /// A thing the assistant screen shows as a turn goes on (assistant.rs).
+    Assistant { conversation: String, event: assistant::Event },
+    /// The turn or other work of request `request` ended, or waits for a card's button.
+    Done { request: u64 },
+    /// Request `request` was refused; the connection stays.
+    Failed { request: u64, message: Message },
+    /// This computer lost or regained the internet or the server (AC-20); the connection stays.
+    Connectivity { offline: bool },
+    /// The connection is over (FR-17); the phone clears its screen and shows the reason.
+    Ended { message: Option<Message> },
+    Pong,
+}
+
+/// What the phone's screen needs to know of the session besides the conversation.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    /// The assistant cannot be reached from this computer (AC-20).
+    pub offline: bool,
+    /// The colleague has `patients.create`: the not-found card says where to register (FR-28).
+    pub can_create_patients: bool,
+}
+
+/// A frame a resuming phone may need again, with its number in the phone session, from 1.
+#[derive(Serialize)]
+pub struct Numbered<'a> {
+    pub seq: u64,
+    #[serde(flatten)]
+    pub frame: &'a ToPhone,
+}
+
+/// A conversation as the phone receives it.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub id: String,
+    pub messages: Vec<StoredMessage>,
+}
+
+/// The newest messages of a conversation that go to a connecting phone, at most.
+const MAX_MESSAGES: usize = 100;
+/// Their size as JSON, at most: with the rest of `Connected` they fit one sealed frame.
+const MAX_MESSAGES_BYTES: usize = lan_channel::MAX_FRAME - 64 * 1024;
+
+impl Conversation {
+    /// Conversation `id` with its newest messages that fit one frame.
+    pub fn newest(id: String, mut messages: Vec<StoredMessage>) -> Self {
+        let mut bytes = 0;
+        let fitting = messages.iter().rev().take(MAX_MESSAGES).take_while(|message| {
+            // The comma between two messages counts too.
+            bytes += serde_json::to_vec(message).map_or(MAX_MESSAGES_BYTES, |json| json.len() + 1);
+            bytes <= MAX_MESSAGES_BYTES
+        });
+        let kept = fitting.count();
+        messages.drain(..messages.len() - kept);
+        Self { id, messages }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::thread;
+
+    use super::phone::{connect, Answer};
+    use super::*;
+    use crate::lan_channel::tests::{identity, server_key, CLINIC};
+    use crate::lan_channel::ChannelError;
+
+    fn welcome() -> ToPhone {
+        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true, accepts_media: false }
+    }
+
+    /// The computer's thread of a test link: joined, and its panic reported, when dropped.
+    struct Side(Option<thread::JoinHandle<()>>);
+
+    impl Drop for Side {
+        fn drop(&mut self) {
+            if let Some(side) = self.0.take() {
+                if side.join().is_err() && !thread::panicking() {
+                    panic!("the computer side failed");
+                }
+            }
+        }
+    }
+
+    /// Runs `computer` on the accepted link of a loopback listener and a phone hello of `version`.
+    fn link(me: Option<PeerIdentity>, version: u8, computer: impl FnOnce(Result<(Sender, Receiver)>) + Send + 'static) -> (Result<Answer>, Side) {
+        let (_, public) = server_key();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let side = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            computer(accept(stream, me.as_ref(), Instant::now() + HANDSHAKE_TIMEOUT));
+        });
+        (connect(TcpStream::connect(address).unwrap(), &public, 1000, version), Side(Some(side)))
+    }
+
+    #[test]
+    fn a_phone_connects_and_sees_the_signed_username() {
+        let (server, _) = server_key();
+        let me = identity(&server, CLINIC, 1, 10, 2000);
+        let (answer, _side) = link(Some(me), BRIDGE_VERSION, |accepted| {
+            let (mut sender, mut receiver) = accepted.unwrap();
+            sender.send(&welcome()).unwrap();
+            let login: FromPhone = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
+            assert_eq!(login, FromPhone::Login { username: "user10".into(), password: "secret".into() });
+            sender.send(&ToPhone::Pong).unwrap();
+        });
+        let Answer::Open { certificate, mut sender, mut receiver, welcome } = answer.unwrap() else { panic!("not open") };
+        assert_eq!(certificate.username, "user10");
+        assert_eq!(welcome["type"], "welcome");
+        assert_eq!(welcome["computer"], "DESKTOP-TEST");
+        sender.send(&FromPhone::Login { username: "user10".into(), password: "secret".into() }).unwrap();
+        let pong: serde_json::Value = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
+        assert_eq!(pong["type"], "pong");
+    }
+
+    #[test]
+    fn nobody_logged_in_and_other_versions_are_told() {
+        let (answer, _side) = link(None, BRIDGE_VERSION, |accepted| assert!(accepted.is_err()));
+        assert!(matches!(answer.unwrap(), Answer::NoAccount));
+        let (server, _) = server_key();
+        let me = identity(&server, CLINIC, 1, 10, 2000);
+        let (answer, _side) = link(Some(me), BRIDGE_VERSION + 1, |accepted| assert!(accepted.is_err()));
+        assert!(matches!(answer.unwrap(), Answer::OtherVersion));
+    }
+
+    /// AC-7, AC-62: a certificate not signed by the server, or expired, is refused by the phone;
+    /// a copied certificate without its private key cannot finish the handshake.
+    #[test]
+    fn forged_expired_and_copied_certificates_are_refused() {
+        let forger = ed25519_dalek::SigningKey::from_bytes(&[13; 32]);
+        let forged = identity(&forger, CLINIC, 1, 10, 2000);
+        assert!(link(Some(forged), BRIDGE_VERSION, |_| {}).0.is_err());
+
+        let (server, _) = server_key();
+        let expired = identity(&server, CLINIC, 1, 10, 999);
+        assert!(link(Some(expired), BRIDGE_VERSION, |_| {}).0.is_err());
+
+        let victim = identity(&server, CLINIC, 2, 20, 2000);
+        let mut impostor = identity(&server, CLINIC, 3, 30, 2000);
+        impostor.signed = victim.signed.clone();
+        impostor.certificate = victim.certificate.clone();
+        let (answer, _side) = link(Some(impostor), BRIDGE_VERSION, |accepted| {
+            if let Ok((mut sender, _)) = accepted {
+                let _ = sender.send(&welcome());
+            }
+        });
+        assert!(answer.is_err(), "the phone cannot open the impostor's first frame");
+    }
+
+    /// AC-66: before login a frame over 4 KiB, or an unknown frame, breaks the link.
+    #[test]
+    fn large_or_unknown_frames_before_login_close_the_link() {
+        let (server, _) = server_key();
+        let me = identity(&server, CLINIC, 1, 10, 2000);
+        let (answer, side) = link(Some(me), BRIDGE_VERSION, |accepted| {
+            let (mut sender, mut receiver) = accepted.unwrap();
+            sender.send(&welcome()).unwrap();
+            let large = receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT);
+            assert!(matches!(large, Err(ChannelError::Refused("frame too large"))), "{large:?}");
+        });
+        let Answer::Open { mut sender, .. } = answer.unwrap() else { panic!("not open") };
+        let _ = sender.send(&FromPhone::Login { username: "x".repeat(5000), password: "".into() });
+        drop(side);
+
+        let me = identity(&server, CLINIC, 1, 10, 2000);
+        let (answer, side) = link(Some(me), BRIDGE_VERSION, |accepted| {
+            let (mut sender, mut receiver) = accepted.unwrap();
+            sender.send(&welcome()).unwrap();
+            assert!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).is_err());
+        });
+        let Answer::Open { mut sender, .. } = answer.unwrap() else { panic!("not open") };
+        sender.send(&serde_json::json!({ "type": "dropTables" })).unwrap();
+        drop(side);
+        assert!(!FromPhone::Send { text: String::new(), time_zone: String::new() }.is_pre_login());
+        assert!(FromPhone::QrRequest.is_pre_login());
+    }
+
+    /// The wire form the phone's client is built from (dev-notes-phase-a.md, "Wire protocol").
+    #[test]
+    fn requests_and_numbered_frames_have_the_documented_form() {
+        let request: Request = serde_json::from_str(r#"{"id":7,"type":"decide","token":"ab","confirm":true}"#).unwrap();
+        assert_eq!(request, Request { id: 7, frame: FromPhone::Decide { token: "ab".into(), confirm: true } });
+        let ping: Request = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
+        assert_eq!(ping, Request { id: 0, frame: FromPhone::Ping });
+        assert!(serde_json::from_str::<Request>(r#"{"id":8,"type":"dropTables"}"#).is_err());
+
+        let failed = ToPhone::Failed { request: 7, message: Message::new("assistant.errors.busy") };
+        assert_eq!(
+            serde_json::to_value(Numbered { seq: 3, frame: &failed }).unwrap(),
+            serde_json::json!({ "seq": 3, "type": "failed", "request": 7, "message": { "key": "assistant.errors.busy" } })
+        );
+        let connected = ToPhone::Connected {
+            full_name: "User 10".into(),
+            computer: "DESKTOP-TEST".into(),
+            resume_secret: "00".into(),
+            resumed: false,
+            status: Status { offline: true, can_create_patients: false },
+            conversation: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&connected).unwrap(),
+            serde_json::json!({
+                "type": "connected", "fullName": "User 10", "computer": "DESKTOP-TEST", "resumeSecret": "00", "resumed": false,
+                "offline": true, "canCreatePatients": false, "conversation": null
+            })
+        );
+        let shown = ToPhone::Assistant { conversation: "0a".into(), event: assistant::Event::Working { tool: "create_appointment" } };
+        assert_eq!(
+            serde_json::to_value(Numbered { seq: 4, frame: &shown }).unwrap(),
+            serde_json::json!({
+                "seq": 4, "type": "assistant", "conversation": "0a", "event": { "kind": "working", "tool": "create_appointment" }
+            })
+        );
+    }
+
+    /// SEC N-5: the oldest messages go first, by number and by size, so a connect always fits one frame.
+    #[test]
+    fn a_long_conversation_is_cut_to_one_frame() {
+        let message = |text: String| StoredMessage {
+            kind: "assistant".into(),
+            text,
+            images: 0,
+            voice_notes: 0,
+            tool: String::new(),
+            outcome: String::new(),
+            patient_id: None,
+            appointment_id: None,
+            clash_warning: false,
+            check_not_run: false,
+            missing_permission: String::new(),
+            created_at: 0,
+        };
+        let short = Conversation::newest("0a".into(), (0..150).map(|i| message(i.to_string())).collect());
+        assert_eq!((short.messages.len(), short.messages[0].text.as_str(), short.messages[99].text.as_str()), (100, "50", "149"));
+
+        let long = Conversation::newest("0a".into(), (0..20).map(|i| message(format!("{i} {}", "ب".repeat(50_000)))).collect());
+        assert_eq!(long.messages.last().unwrap().text.split(' ').next(), Some("19"));
+        assert!((5..12).contains(&long.messages.len()), "{}", long.messages.len());
+        assert!(serde_json::to_vec(&long).unwrap().len() < lan_channel::MAX_FRAME - 16);
+        assert!(Conversation::newest("0a".into(), Vec::new()).messages.is_empty());
+    }
+}

@@ -625,7 +625,21 @@ const MIGRATIONS: &[Migration] = &[
     );
     CREATE UNIQUE INDEX IF NOT EXISTS ai_actions_call ON ai_actions (turn_id, call_id);
     CREATE INDEX IF NOT EXISTS ai_actions_recorded ON ai_actions (recorded_at);"),
+    // 41: where an assistant conversation started and where an action's turn came from, one of
+    // assistant_history::ORIGINS. Local only. Checks the columns first, for a test database that ran it as 39 (migrate).
+    Migration::Code(assistant_origin_columns),
 ];
+
+/// The `origin` migration (mobile db-design.md): existing rows read 'desktop', which is right, since
+/// no phone existed before. SQLite's ADD COLUMN has no IF NOT EXISTS, hence the check.
+fn assistant_origin_columns(db: &Connection) -> rusqlite::Result<()> {
+    for table in ["ai_conversations", "ai_actions"] {
+        if !column_names(db, "main", table)?.iter().any(|column| column == "origin") {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN origin TEXT NOT NULL DEFAULT 'desktop';"))?;
+        }
+    }
+    Ok(())
+}
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
 /// the manager had so far, allowed what staff could do then. The manager's role is
@@ -1105,6 +1119,69 @@ mod tests {
         assert_eq!(treatment_patients, [national.clone(), national]);
         let columns = column_names(&conn, "main", "patients").unwrap();
         assert!(!columns.iter().any(|c| c == "identity_type" || c == "nationality"));
+    }
+
+    /// DBA-021 finding 3: a clinic's database from before the origin migration keeps its rows, which
+    /// read 'desktop'; the same when the step runs again under another number (D-072).
+    #[test]
+    fn assistant_origin_migration_keeps_existing_rows() {
+        let dir = std::env::temp_dir().join(format!("dental-localdb-origin-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join(DATABASE_FILE)).unwrap();
+        apply_key(&conn, &[15u8; 32]).unwrap();
+        // Everything before the origin step (41).
+        let before = 40;
+        for migration in &MIGRATIONS[..before] {
+            match migration {
+                Migration::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Migration::Code(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.pragma_update(None, "user_version", before as i64).unwrap();
+        assert!(!column_names(&conn, "main", "ai_actions").unwrap().contains(&"origin".to_string()));
+        conn.execute_batch(
+            "INSERT INTO ai_conversations (id, user_id, created_at, updated_at) VALUES (x'01', x'0a', 11, 12);
+             INSERT INTO ai_actions (id, turn_id, call_id, user_id, tool, outcome, confirmed, patient_id, appointment_id,
+                scheduled_at, clash_warning, check_not_run, missing_permission, recorded_at)
+             VALUES (x'02', x'03', 'c1', x'0a', 'create_appointment', 'succeeded', 1, x'04', x'05', 13, 1, 1, 'p', 14);",
+        )
+        .unwrap();
+        let rows = |sql: &str| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut statement = conn.prepare(sql).unwrap();
+            let columns = statement.column_count();
+            let rows = statement.query_map([], |row| (0..columns).map(|i| row.get(i)).collect()).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        const CONVERSATIONS: &str = "SELECT id, user_id, created_at, updated_at FROM ai_conversations";
+        const ACTIONS: &str = "SELECT id, turn_id, call_id, user_id, tool, outcome, confirmed, patient_id, appointment_id,
+            scheduled_at, clash_warning, check_not_run, missing_permission, recorded_at FROM ai_actions";
+        let old = (rows(CONVERSATIONS), rows(ACTIONS));
+
+        for _ in 0..2 {
+            migrate(&conn).unwrap();
+            assert_eq!(schema_version(&conn, "main").unwrap() as usize, MIGRATIONS.len());
+            assert_eq!((rows(CONVERSATIONS), rows(ACTIONS)), old, "nothing else changed");
+            for table in ["ai_conversations", "ai_actions"] {
+                let origins = rows(&format!("SELECT origin FROM {table}"));
+                assert_eq!(origins, vec![vec![rusqlite::types::Value::Text("desktop".into())]], "{table}");
+            }
+            conn.pragma_update(None, "user_version", before as i64).unwrap();
+        }
+    }
+
+    /// The origin migration (mobile db-design test 1) adds the columns once and is harmless when
+    /// run again under another number (D-072).
+    #[test]
+    fn assistant_origin_migration_runs_twice() {
+        let dir = std::env::temp_dir().join(format!("dental-localdb-origin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = create(&dir.join(DATABASE_FILE), &[14u8; 32]).unwrap();
+        for table in ["ai_conversations", "ai_actions"] {
+            assert!(column_names(&conn, "main", table).unwrap().contains(&"origin".to_string()), "{table}");
+        }
+        assistant_origin_columns(&conn).unwrap();
+        assistant_origin_columns(&conn).unwrap();
     }
 
     /// Migration 6 repairs a database that ran an early build's migration 4
