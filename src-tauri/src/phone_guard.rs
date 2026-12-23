@@ -6,6 +6,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+/// Shared with the phone app: what it matches and reads from the QR code.
+pub use phone_protocol::pairing::{key_fingerprint, same_username, QR_PREFIX, QR_SECRET_BYTES};
+
 use crate::secure;
 
 /// Wrong phone passwords in a row for one account before phone logins lock for it.
@@ -28,27 +31,9 @@ pub const QR_REQUESTS_PER_WINDOW: usize = 3;
 const QR_REQUEST_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// After «انصراف» on the computer, no new request for this long.
 const QR_CANCEL_PAUSE: Duration = Duration::from_secs(60);
-/// The random part of a QR code: 128 bits from the OS generator.
-pub const QR_SECRET_BYTES: usize = 16;
-/// What the scanned text starts with: the phone reads the version, the secret and the fingerprint.
-const QR_PREFIX: &str = "DQR1";
-
-/// Whether the account typed on the phone is the one this certificate was signed for (RC-1):
-/// case-insensitive, as the server's `lower(username)` login index. A certificate without a
-/// signed username (old server or desktop) never matches.
-pub fn same_username(typed: &str, signed: &str) -> bool {
-    !signed.is_empty() && typed.trim().to_lowercase() == signed.to_lowercase()
-}
-
 /// Constant-time equality of two secrets of the same length.
 pub fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |difference, (x, y)| difference | (x ^ y)) == 0
-}
-
-/// The fingerprint of a certificate key the QR code carries, so the phone refuses a code shown by
-/// another computer: the first 16 bytes of its SHA-256, in hex.
-pub fn key_fingerprint(public_key: &[u8]) -> String {
-    hex::encode(&secure::sha256(public_key)[..16])
 }
 
 /// The phone password counter of this computer (FR-9).

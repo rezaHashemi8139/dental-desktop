@@ -3,27 +3,15 @@
 //! (vault.rs), and the server's certificate of it (PeerCertificate in crypto.proto),
 //! issued with every offline grant and expiring with it.
 
-use prost::Message as _;
+use phone_protocol::channel::ComputerIdentity;
+
+/// Shared with the phone app.
+pub use phone_protocol::certificate::{expires_at, open_certificate};
 
 use crate::proto::{PeerCertificate, SignedPeerCertificate};
 use crate::secure::{self, CryptoError, KeyPair, ProtectedSecret};
 
 const INVALID: CryptoError = CryptoError("invalid peer certificate");
-
-/// A certificate the server signed, decoded; its key is 32 bytes.
-pub fn open_certificate(signing_public_key: &[u8; 32], signed: &SignedPeerCertificate) -> secure::Result<PeerCertificate> {
-    secure::verify_peer_certificate(signing_public_key, signed).map_err(|_| INVALID)?;
-    let certificate = PeerCertificate::decode(signed.certificate.as_slice()).map_err(|_| INVALID)?;
-    if certificate.public_key.len() != 32 {
-        return Err(INVALID);
-    }
-    Ok(certificate)
-}
-
-/// Unix seconds; 0 when missing.
-pub fn expires_at(certificate: &PeerCertificate) -> i64 {
-    certificate.expires_at.as_ref().map(|t| t.seconds).unwrap_or(0)
-}
 
 /// The user's identity on the local network, kept by their session.
 #[derive(Clone)]
@@ -71,5 +59,16 @@ impl PeerIdentity {
         self.signed = signed;
         self.certificate = certificate;
         Ok(())
+    }
+}
+
+/// Lets this computer prove the user's identity to a phone (phone_channel.rs).
+impl ComputerIdentity for PeerIdentity {
+    fn signed(&self) -> &SignedPeerCertificate {
+        &self.signed
+    }
+
+    fn key_pair(&self) -> secure::Result<KeyPair> {
+        self.key_pair()
     }
 }

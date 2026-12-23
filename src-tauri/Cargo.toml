@@ -7,6 +7,9 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[workspace]
+members = ["crates/phone-protocol"]
+
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
@@ -20,6 +23,8 @@ protox = "0.10.0"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Keys, certificates, frames and handshake, shared with the phone app.
+phone-protocol = { path = "crates/phone-protocol" }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # Native Save/Open dialogs for database backups (backup.rs).
@@ -32,17 +37,14 @@ reqwest = { version = "0.13.5", default-features = false, features = ["native-tl
 rusqlite = { version = "0.40.1", features = ["bundled-sqlcipher-vendored-openssl"] }
 prost = "0.14.6"
 prost-types = "0.14.6"
-ed25519-dalek = "3.0.0"
 hkdf = "0.13.0"
 sha2 = "0.11.1"
 chacha20poly1305 = "0.11.0"
 argon2 = "0.6.0"
 zeroize = "1.9.1"
-getrandom = "0.4.3"
 sysinfo = "0.40.3"
 base64 = "0.23.1"
 hex = "0.4.3"
-x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 # Self-update: downloads, verifies (minisign) and installs new versions (update.rs).
 # native-tls like reqwest above, instead of its default rustls.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }
@@ -50,6 +52,11 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["n
 mdns-sd = "0.23.1"
 # The QR code a phone scans to connect, drawn as SVG (mobile spec FR-11). No image codecs.
 qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
+
+[dev-dependencies]
+phone-protocol = { path = "crates/phone-protocol", features = ["phone"] }
+ed25519-dalek = "3.0.0"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 
 [target."cfg(windows)".dependencies]
 # NetworkManagement + Networking: the network connectivity hint (connectivity.rs).

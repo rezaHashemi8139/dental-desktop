@@ -42,6 +42,8 @@ mod phone_guard;
 mod phone_link;
 mod profile;
 mod proto;
+#[cfg(test)]
+mod protocol_vectors;
 mod reminders;
 mod reports;
 mod roles;
