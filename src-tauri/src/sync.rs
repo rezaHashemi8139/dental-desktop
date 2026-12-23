@@ -1537,4 +1537,22 @@ mod tests {
         assert_eq!((listed(&db), state(&db, "suppliers")), (1, SYNC_CHANGED.to_owned()), "kept for its invoice");
         assert_eq!(outbox(&db).unwrap().request.suppliers[0].deleted_at, None);
     }
+
+    /// SQLite uses a partial index only when the query's condition matches the index's
+    /// (localdb migration 39), so the outbox must keep reading through the `_waiting` indexes.
+    #[test]
+    fn outbox_reads_waiting_indexes() {
+        let db = database("waiting-indexes");
+        for table in localdb::SYNCED_TABLES {
+            let order = if *table == "medical_alerts" { "recorded_at, id" } else { "updated_at" };
+            let plan: Vec<String> = db
+                .prepare(&format!("EXPLAIN QUERY PLAN SELECT id FROM {table} WHERE {WAITING} ORDER BY {order} LIMIT 1"))
+                .unwrap()
+                .query_map([], |row| row.get("detail"))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(plan.iter().any(|step| step.contains(&format!("{table}_waiting"))), "{table}: {plan:?}");
+        }
+    }
 }

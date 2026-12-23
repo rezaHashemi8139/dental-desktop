@@ -564,9 +564,22 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql("ALTER TABLE users ADD COLUMN lan_enabled INTEGER NOT NULL DEFAULT 1;"),
     // 37: a discount given with a patient's payment, taken off what they owe (payments.rs).
     Migration::Sql("ALTER TABLE patient_payments ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount; 0 for a refund"),
-    // 38, 39 once perf/local-indexes' migration 38 is merged before it: whether a patient's visit for an
-    // appointment was closed (appointment_status).
+    // 38: whether a patient's visit for an appointment was closed (appointment_status).
     Migration::Code(appointment_status),
+    // 39: indexes for reports by date (reports.rs, treatments_report.rs, expense_summary.rs), a patient's
+    // appointments (patients::list_patients), the current version of an alert (medical_alerts.rs), and the
+    // records waiting to be sent (sync.rs). The `_waiting` conditions must stay the same text as sync::WAITING,
+    // or SQLite will not use them. IF NOT EXISTS, for a test database that ran it as 38 (migrate).
+    Migration::Sql("CREATE INDEX IF NOT EXISTS treatments_performed ON treatments (performed_at);
+    CREATE INDEX IF NOT EXISTS patient_payments_paid ON patient_payments (paid_at);
+    CREATE INDEX IF NOT EXISTS invoice_payments_paid ON invoice_payments (paid_at);
+    CREATE INDEX IF NOT EXISTS appointments_patient ON appointments (patient_id, scheduled_at);
+    CREATE INDEX IF NOT EXISTS medical_alerts_replaces ON medical_alerts (replaces_id);
+    CREATE INDEX IF NOT EXISTS patients_waiting ON patients (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX IF NOT EXISTS treatments_waiting ON treatments (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX IF NOT EXISTS appointments_waiting ON appointments (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX IF NOT EXISTS suppliers_waiting ON suppliers (updated_at) WHERE sync_state IN ('new', 'changed');
+    CREATE INDEX IF NOT EXISTS medical_alerts_waiting ON medical_alerts (recorded_at, id) WHERE sync_state IN ('new', 'changed');"),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -588,8 +601,7 @@ fn roles_table(db: &Connection) -> rusqlite::Result<()> {
 
 /// The appointment status migration: whether a patient's visit for an appointment was closed (closeout.rs,
 /// appointments.rs), synced as Appointment.status. Existing appointments stay 'scheduled': nobody marked them.
-/// The column is added only if missing: a test database may have run this change under another migration
-/// number before the merge order with perf/local-indexes was settled (DBA review 2026-12-20, finding 1).
+/// The column is added only if missing: a test database may run it again (migrate).
 fn appointment_status(db: &Connection) -> rusqlite::Result<()> {
     if column_names(db, "main", "appointments")?.iter().any(|column| column == "status") {
         return Ok(());
@@ -1147,14 +1159,14 @@ mod tests {
         assert!(check_file(&path).is_err(), "empty");
     }
 
-    /// A database with every migration before the appointment status one (the last), as of an older app.
+    /// A database with every migration before the appointment status one (38), as of an older app.
     fn database_before_appointment_status(name: &str) -> Connection {
         let dir = std::env::temp_dir().join(format!("dental-localdb-{name}-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let conn = Connection::open(dir.join(DATABASE_FILE)).unwrap();
         apply_key(&conn, &[13u8; 32]).unwrap();
-        let before = MIGRATIONS.len() - 1;
+        let before = 37;
         for migration in &MIGRATIONS[..before] {
             match migration {
                 Migration::Sql(sql) => conn.execute_batch(sql).unwrap(),
@@ -1180,7 +1192,7 @@ mod tests {
     }
 
     /// The appointment status migration gives every existing appointment the status "scheduled": nobody marked
-    /// them done. It is written against the last position, so it holds as 38 or as 39.
+    /// them done.
     #[test]
     fn appointment_status_migration_keeps_appointments_scheduled() {
         let conn = database_before_appointment_status("appointment-status");
