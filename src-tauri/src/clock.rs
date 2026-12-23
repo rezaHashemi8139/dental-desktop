@@ -88,7 +88,8 @@ pub fn system_activity_time() -> i64 {
         .unwrap_or(0)
 }
 
-const REGISTRY_PATH: &str = r"Software\DentalSmartManagementBase";
+/// The build of the local AI trial has a place of its own, set at build time (SEC-F-042).
+const REGISTRY_PATH: &str = match option_env!("DENTAL_REGISTRY_PATH") { Some(path) => path, None => r"Software\DentalSmartManagementBase" };
 const REGISTRY_VALUE: &str = "LastSeen";
 
 /// Latest time saved in the registry (0 if none).

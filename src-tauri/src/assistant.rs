@@ -8,6 +8,7 @@
 //! `Step::NeedsSync`, and shows the drained `Event`s.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
@@ -17,12 +18,14 @@ use crate::assistant_dates::{self as dates, Calendar};
 use crate::assistant_history::{self as history, CardRow, NewMessage};
 use crate::assistant_run::{self as run, Action, Card, Decided, Env, Freshness, Outcome, PendingAction, TurnFacts};
 use crate::assistant_server::{
-    ClientContext, ContextCalendar, ContextMessage, ContextRole, Request, ResultStatus, ServerError, StartTurn, ToolCall,
-    ToolResult, ToolResults, TurnReply, TurnStatus,
+    ClientContext, ContextCalendar, ContextMessage, ContextRole, Request, ResultStatus, ServerError, ToolCall, ToolResult,
+    TurnReply, TurnStatus, REQUEST_TIMEOUT,
 };
 use crate::assistant_tools::{self as tools, Handles, Kind, Tool};
 use crate::message::Message;
+use crate::proto;
 use crate::roles;
+use crate::{api, update};
 
 /// Desktop caps per turn (FR-45).
 pub const MAX_CALLS: u32 = 8;
@@ -48,26 +51,50 @@ const SKIPPED: &str = "skipped";
 /// A second write in one turn (AC-21).
 const ONE_CHANGE: &str = "one_change_per_message";
 const CONVERSATION_EXPIRED: &str = "ai_conversation_expired";
+const CONVERSATION_MISMATCH: &str = "ai_conversation_mismatch";
 const TURN_EXPIRED: &str = "ai_turn_expired";
-/// Server reasons with their own text (FR-47); any other shows `REASON_UNKNOWN`.
+const TURN_NOT_FOUND: &str = "ai_turn_not_found";
+const RATE_LIMITED: &str = "ai_rate_limited";
+/// Server reasons with their own text (FR-47): every `ai_` code of the contract the desktop can
+/// get. Any other shows `REASON_UNKNOWN`.
 const KNOWN_REASONS: &[&str] = &[
     "ai_disabled",
     "ai_clinic_not_enabled",
+    "ai_voice_not_enabled",
     "ai_no_subscription",
     "ai_clinic_not_covered",
     "ai_payment_overdue",
     "ai_budget_reached",
     "ai_daily_cap_reached",
-    "ai_rate_limited",
+    RATE_LIMITED,
     "ai_no_model",
+    "ai_unavailable",
     "ai_tool_catalog_outdated",
+    "ai_unknown_tool",
     "ai_turn_limit",
     CONVERSATION_EXPIRED,
+    CONVERSATION_MISMATCH,
     TURN_EXPIRED,
+    TURN_NOT_FOUND,
+    "ai_turn_id_conflict",
+    "ai_step_mismatch",
+    "ai_tool_results_mismatch",
+    "ai_invalid_tool_result",
+    "ai_context_too_large",
+    "ai_unsupported_media_type",
+    "ai_attachment_too_large",
+    "ai_too_many_attachments",
+    "ai_audio_format_unsupported",
+    "ai_invalid_model_output",
+    "ai_content_rejected",
+    "ai_disclosure_outdated",
 ];
 const REASON_UNKNOWN: &str = "assistant.reasons.unavailable";
 
-fn reason_key(reason: &str) -> String {
+pub fn reason_key(reason: &str) -> String {
+    if reason == api::UPDATE_REQUIRED {
+        return update::REQUIRED_ERROR.to_owned();
+    }
     match KNOWN_REASONS.iter().find(|known| **known == reason) {
         Some(known) => format!("assistant.reasons.{known}"),
         None => REASON_UNKNOWN.to_owned(),
@@ -100,8 +127,8 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Send(Request),
-    /// Sync now (5 s budget), then `resume` with the freshness.
-    NeedsSync,
+    /// Sync now (5 s budget), then `resume` this turn with the freshness.
+    NeedsSync([u8; 16]),
     /// A card waits for a click.
     Hold,
     /// The turn is over.
@@ -120,8 +147,22 @@ struct Holding {
     since: i64,
 }
 
+/// What a turn goes on with; nothing else moves it (SEC-F-023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// The server's answer to the last request.
+    Reply,
+    /// A sync, before the next call runs.
+    Sync,
+    /// A click on the waiting card.
+    Click,
+    /// The colleague's retry, since then: the server could not be reached.
+    Retry { since: i64 },
+}
+
 struct Turn {
     id: [u8; 16],
+    waits: Waits,
     text: String,
     plain_input: bool,
     started_at: i64,
@@ -137,7 +178,7 @@ struct Turn {
     results: Vec<ToolResult>,
     stopped: bool,
     holding: Option<Holding>,
-    /// Time spent waiting for the colleague's click, which the turn limit does not count (N-1).
+    /// Time spent waiting for the colleague, on a card (N-1) or a retry, which the turn limit does not count.
     waited: i64,
     /// The server's `expires_at` from its latest reply (server time, unix milliseconds).
     expires_at: i64,
@@ -145,8 +186,6 @@ struct Turn {
     last_request: Option<Request>,
     /// Where the colleague sent it from: one of `history::ORIGINS`.
     origin: &'static str,
-    /// The server could not be reached: nothing runs until the colleague retries.
-    awaiting_retry: bool,
     /// The phone it was sent from let go of the conversation (mobile FR-29b): it runs on, but a
     /// card it would raise is dropped, since nobody it was for can answer it (D-100).
     phone_left: bool,
@@ -158,6 +197,17 @@ impl Turn {
         if let Some(holding) = self.holding.take() {
             self.waited += now - holding.since;
         }
+    }
+
+    /// Whether a reply to `request` is what this turn waits for: not one of another turn, of an
+    /// earlier step, or a second answer to the same request (SEC-F-023, FR-51).
+    fn awaits(&self, request: &Request) -> bool {
+        self.waits == Waits::Reply && request.turn_id() == self.id && request.step() == self.step
+    }
+
+    /// How long it has run, without the time it waited for the colleague.
+    fn running_ms(&self, now: i64) -> i64 {
+        now - self.started_at - self.waited
     }
 }
 
@@ -231,7 +281,7 @@ impl Conversation {
         let own = messages
             .into_iter()
             .filter(|m| m.kind == history::KIND_USER && !m.text.is_empty())
-            .map(|m| ContextMessage { role: ContextRole::User, text: m.text })
+            .map(|m| ContextMessage { role: ContextRole::User.into(), text: m.text })
             .collect();
         Ok(Self::live(stored_id, own, env.now))
     }
@@ -321,24 +371,24 @@ impl Conversation {
         }
         history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::User { text, images: 0, voice_notes: 0 }, env.now)?;
         self.events.push(Event::Sent { text: text.to_owned() });
-        let request = StartTurn {
-            turn_id: random_id(),
-            conversation_id: self.server_id,
+        let id = random_id();
+        let request = Request::StartTurn(proto::StartTurnRequest {
+            turn_id: id.to_vec(),
+            conversation_id: self.server_id.to_vec(),
             text: text.to_owned(),
+            attachments: Vec::new(),
             context: trimmed(&self.context),
             allowed_tools: offered.iter().map(|name| (*name).to_owned()).collect(),
             tool_catalog_version: tools::CATALOG_VERSION,
-            role_id: role_id.to_owned(),
-            client_context: client_context(env, language, time_zone),
-        };
-        self.context.push(ContextMessage { role: ContextRole::User, text: text.to_owned() });
+            // No role name: the clinic writes it, so it can hold a person's name (SEC-008 R6).
+            role: Some(proto::AssistantRoleSnapshot { role_id: role_id.to_owned(), role_name: String::new() }),
+            client_context: Some(client_context(env, language, time_zone)),
+        });
+        self.context.push(ContextMessage { role: ContextRole::User.into(), text: text.to_owned() });
         self.last_turn_at = env.now;
-        let request = Request::StartTurn(request);
         self.turn = Some(Turn {
-            id: match &request {
-                Request::StartTurn(start) => start.turn_id,
-                _ => unreachable!(),
-            },
+            id,
+            waits: Waits::Reply,
             text: text.to_owned(),
             plain_input,
             started_at: env.now,
@@ -358,17 +408,38 @@ impl Conversation {
             expires_at: i64::MAX,
             last_request: Some(request.clone()),
             origin: env.origin,
-            awaiting_retry: false,
             phone_left: false,
         });
         Ok(Step::Send(request))
     }
 
-    /// The same request again, with the same turn id (FR-46, AC-62).
-    pub fn retry(&mut self) -> Option<Request> {
+    /// The same request again, with the same turn id (FR-46, AC-62), if the turn waits for that:
+    /// a second click sends nothing.
+    pub fn retry(&mut self, now: i64) -> Option<Request> {
         let turn = self.turn.as_mut()?;
-        turn.awaiting_retry = false;
+        let Waits::Retry { since } = turn.waits else { return None };
+        turn.waited += now - since;
+        turn.waits = Waits::Reply;
         turn.last_request.clone()
+    }
+
+    /// Drops a turn that waits for a retry, when the colleague writes something else instead.
+    /// Returns its id, to cancel it on the server.
+    pub fn drop_unanswered(&mut self) -> Option<[u8; 16]> {
+        self.turn.take_if(|turn| matches!(turn.waits, Waits::Retry { .. })).map(|turn| turn.id)
+    }
+
+    /// The turn that runs or waits, if any.
+    pub fn open_turn(&self) -> Option<[u8; 16]> {
+        self.turn.as_ref().map(|turn| turn.id)
+    }
+
+    /// How long `request` may take: never past the turn's own limit (AC-87). None once its turn is
+    /// over: it is not sent.
+    pub fn time_left(&self, request: &Request, now: i64) -> Option<Duration> {
+        let turn = self.turn.as_ref().filter(|turn| turn.awaits(request))?;
+        let left = u64::try_from(TURN_TIMEOUT_MS - turn.running_ms(now)).unwrap_or(0);
+        Some(REQUEST_TIMEOUT.min(Duration::from_millis(left)))
     }
 
     /// The colleague pressed «توقف» (FR-44): the turn is over; a write already done stays.
@@ -383,6 +454,13 @@ impl Conversation {
         Step::Finished
     }
 
+    /// Keeps the turn as it is until the colleague retries.
+    fn hold_for_retry(&mut self, key: &str, now: i64) -> Step {
+        self.notice(key, true);
+        self.turn.as_mut().expect("a turn runs").waits = Waits::Retry { since: now };
+        Step::Hold
+    }
+
     fn abort(&mut self, key: &str) -> Step {
         let Some(turn) = self.turn.take() else {
             return Step::Finished;
@@ -391,45 +469,60 @@ impl Conversation {
         Step::Abort(turn.id)
     }
 
-    /// The server's answer to the last request.
-    pub fn on_reply(&mut self, env: &Env, reply: Result<TurnReply, ServerError>) -> Result<Step, Message> {
-        let Some(turn) = self.turn.as_ref() else {
-            // Stopped meanwhile: a late reply runs nothing (AC-68).
+    /// The server's answer to `request`. It runs something only if the current turn waits for exactly
+    /// that answer (SEC-F-023, FR-51); a late one, after a stop or in a newer turn, runs nothing (AC-68).
+    pub fn on_reply(&mut self, env: &Env, request: &Request, reply: Result<TurnReply, ServerError>) -> Result<Step, Message> {
+        let Some(turn) = self.turn.as_ref().filter(|turn| turn.awaits(request)) else {
+            eprintln!("Assistant reply ignored: no turn waits for it");
             return Ok(Step::Finished);
         };
-        let (wrote, phone_left) = (turn.wrote, turn.phone_left);
+        let (id, wrote, phone_left) = (turn.id, turn.wrote, turn.phone_left);
+        let too_long = turn.running_ms(env.now) >= TURN_TIMEOUT_MS;
         if self.phone_use_removed(env)? {
             return Ok(self.abort("assistant.status.stopped"));
         }
         let reply = match reply {
+            Ok(_) | Err(ServerError::Unreachable | ServerError::SessionRejected) if too_long => {
+                return Ok(self.abort("assistant.reasons.ai_turn_limit"));
+            }
             Ok(reply) => reply,
-            Err(ServerError::Unreachable) if phone_left => {
-                // Nobody is left to retry it.
-                self.notice("assistant.reasons.unreachable", false);
-                return Ok(self.finish());
+            // Nobody is left to retry it.
+            Err(ServerError::Unreachable | ServerError::SessionRejected) if phone_left => {
+                return Ok(self.abort("assistant.reasons.unreachable"));
             }
-            Err(ServerError::Unreachable) => {
-                self.notice("assistant.reasons.unreachable", true);
-                self.turn.as_mut().expect("checked above").awaiting_retry = true;
-                return Ok(Step::Hold);
+            Err(ServerError::Unreachable | ServerError::SessionRejected) => {
+                return Ok(self.hold_for_retry("assistant.reasons.unreachable", env.now));
             }
-            Err(ServerError::Refused(reason)) => return Ok(self.refused(&reason, wrote)),
+            // Refused before any model call: the same request may be sent again a little later.
+            Err(ServerError::Refused(reason)) if reason == RATE_LIMITED && !phone_left => {
+                return Ok(self.hold_for_retry(&reason_key(&reason), env.now));
+            }
+            Err(ServerError::Refused(reason)) => {
+                self.refused(&reason, wrote);
+                // Refused results leave the turn open on the server, unless it is gone there.
+                let open = request.step() > 0 && reason != TURN_EXPIRED && reason != TURN_NOT_FOUND;
+                return Ok(if open { Step::Abort(id) } else { Step::Finished });
+            }
         };
-        let turn = self.turn.as_ref().expect("checked above");
-        if env.now - turn.started_at - turn.waited > TURN_TIMEOUT_MS {
-            return Ok(self.abort("assistant.reasons.ai_turn_limit"));
+        if !answers(&reply, request) {
+            eprintln!("Assistant reply refused: it names another turn or step");
+            self.refused("", wrote);
+            return Ok(Step::Abort(id));
         }
         match reply.status {
             TurnStatus::Completed => {
                 let shown = self.handles.substitute(&reply.assistant_message, |target| run::display_name(env.db, target, env.zone));
                 if !shown.trim().is_empty() {
                     history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::Assistant { text: &shown }, env.now)?;
-                    self.context.push(ContextMessage { role: ContextRole::Assistant, text: reply.assistant_message });
+                    self.context.push(ContextMessage { role: ContextRole::Assistant.into(), text: reply.assistant_message });
                     self.events.push(Event::Text { text: shown });
                 }
                 Ok(self.finish())
             }
-            TurnStatus::Failed => Ok(self.refused(&reply.failure_reason, wrote)),
+            TurnStatus::Failed => {
+                self.refused(&reply.failure_reason, wrote);
+                Ok(Step::Finished)
+            }
             TurnStatus::Cancelled => Ok(self.finish()),
             TurnStatus::ToolCallsRequired => {
                 let turn = self.turn.as_mut().expect("checked above");
@@ -447,8 +540,9 @@ impl Conversation {
         }
     }
 
-    fn refused(&mut self, reason: &str, wrote: bool) -> Step {
-        if reason == CONVERSATION_EXPIRED {
+    /// Ends the turn with the server's reason.
+    fn refused(&mut self, reason: &str, wrote: bool) {
+        if reason == CONVERSATION_EXPIRED || reason == CONVERSATION_MISMATCH {
             self.end();
         }
         self.notice(reason_key(reason), false);
@@ -456,13 +550,14 @@ impl Conversation {
             // FR-46: the card already shows the change, read back from the database.
             self.notice("assistant.reasons.replyLostAfterChange", false);
         }
-        self.finish()
+        self.turn = None;
     }
 
-    /// Runs the step's calls in order until it needs a sync, a click, or is done.
-    pub fn resume(&mut self, env: &Env, freshness: Freshness) -> Result<Step, Message> {
-        if self.turn.as_ref().is_some_and(|turn| turn.holding.is_some()) {
-            return Err(internal("a card is waiting"));
+    /// Runs the step's calls of turn `id` in order, after a sync, until it needs another sync, a
+    /// click, or is done. Nothing if that turn no longer waits for a sync (SEC-F-023).
+    pub fn resume(&mut self, env: &Env, id: [u8; 16], freshness: Freshness) -> Result<Step, Message> {
+        if !self.turn.as_ref().is_some_and(|turn| turn.id == id && turn.waits == Waits::Sync) {
+            return Ok(Step::Finished);
         }
         if self.phone_use_removed(env)? {
             return Ok(self.abort("assistant.status.stopped"));
@@ -476,11 +571,12 @@ impl Conversation {
                 return Ok(Step::Finished);
             };
             let Some(call) = turn.queue.front().cloned() else {
-                let request = Request::SubmitToolResults(ToolResults {
-                    turn_id: turn.id,
+                let request = Request::SubmitToolResults(proto::SubmitToolResultsRequest {
+                    turn_id: turn.id.to_vec(),
                     step: turn.step,
                     results: std::mem::take(&mut turn.results),
                 });
+                turn.waits = Waits::Reply;
                 turn.last_request = Some(request.clone());
                 return Ok(Step::Send(request));
             };
@@ -519,7 +615,7 @@ impl Conversation {
                 turn.queue.pop_front();
                 turn.results.push(ToolResult {
                     call_id: call.call_id.clone(),
-                    status: ResultStatus::Denied,
+                    status: ResultStatus::Denied.into(),
                     result_json: String::new(),
                     error_code: ONE_CHANGE.to_owned(),
                 });
@@ -542,7 +638,8 @@ impl Conversation {
                 // Undo the counting: the call runs again after the sync.
                 turn.calls -= 1;
                 turn.seen.remove(&(call.name.clone(), call.arguments_json.clone()));
-                return Ok(Step::NeedsSync);
+                turn.waits = Waits::Sync;
+                return Ok(Step::NeedsSync(turn.id));
             }
             turn.queue.pop_front();
             if spec.kind == Kind::Write && Self::turn_expired(env, turn) {
@@ -565,7 +662,7 @@ impl Conversation {
             self.auto_bookings = auto_bookings;
             match outcome {
                 Outcome::Result { result, cards, stops_step } => {
-                    let stop = stops_step || result.status != ResultStatus::Succeeded;
+                    let stop = stops_step || result.status() != ResultStatus::Succeeded;
                     self.turn.as_mut().expect("running").results.push(result);
                     for card in cards {
                         let card = self.with_undo(env, card)?;
@@ -585,6 +682,7 @@ impl Conversation {
                         continue;
                     }
                     turn.holding = Some(Holding { call_id: call.call_id.clone(), tool: spec.tool, actions, issued_at: env.now, since: env.now });
+                    turn.waits = Waits::Click;
                     self.show(env, &call.call_id, spec.name, card)?;
                     return Ok(Step::Hold);
                 }
@@ -681,7 +779,7 @@ impl Conversation {
                 return self.advance(env, None);
             }
             (_, true) => match run::confirm(env, &mut self.handles, turn.id, &call_id, spec, &action, freshness)? {
-                Decided::NeedsSync => return Ok(Step::NeedsSync),
+                Decided::NeedsSync => return Ok(Step::NeedsSync(turn.id)),
                 Decided::Changed { card, action, token } => {
                     // Every other token of the card (the chooser's other rows) is void now (T6.2).
                     let holding = turn.holding.as_mut().expect("checked above");
@@ -691,7 +789,7 @@ impl Conversation {
                     return Ok(Step::Hold);
                 }
                 Decided::Ended { result, card } => {
-                    let succeeded = result.status == ResultStatus::Succeeded;
+                    let succeeded = result.status() == ResultStatus::Succeeded;
                     turn.wrote |= succeeded;
                     turn.release(env.now);
                     turn.stopped |= !succeeded;
@@ -712,11 +810,12 @@ impl Conversation {
     /// the card again with the checks read now and a new token (design, DESIGN-043).
     pub fn recheck(&mut self, env: &Env, token: &str, freshness: Option<Freshness>) -> Result<Step, Message> {
         let (call_id, tool, action, issued_at) = self.held(token)?;
-        if env.now - issued_at > CONFIRMATION_TTL_MS || Self::turn_expired(env, self.turn.as_ref().expect("a card waits")) {
+        let turn = self.turn.as_ref().expect("a card waits");
+        if env.now - issued_at > CONFIRMATION_TTL_MS || Self::turn_expired(env, turn) {
             return self.expire_card(env, &call_id, tool);
         }
         let Some(freshness) = freshness else {
-            return Ok(Step::NeedsSync);
+            return Ok(Step::NeedsSync(turn.id));
         };
         let (card, action, token) = run::confirmation(env, action, freshness, None, false)?;
         let holding = self.turn.as_mut().and_then(|turn| turn.holding.as_mut()).expect("checked above");
@@ -748,22 +847,29 @@ fn record_expired_card(db: &rusqlite::Connection, conversation: &[u8; 16], user_
     history::add_message(db, conversation, user_id, &NewMessage::Card(&expired), now)
 }
 
+/// Whether `reply` belongs to `request`: its turn, and for a new model reply the step after the one
+/// it answers (contract: 1 for a start, one more for each reply). An end without a reply has no new step.
+fn answers(reply: &TurnReply, request: &Request) -> bool {
+    let ended = matches!(reply.status, TurnStatus::Failed | TurnStatus::Cancelled);
+    reply.turn_id == request.turn_id() && (ended || reply.step == request.step() + 1)
+}
+
 fn skipped(call_id: &str) -> ToolResult {
     cancelled(call_id, SKIPPED)
 }
 
 fn cancelled(call_id: &str, code: &str) -> ToolResult {
-    ToolResult { call_id: call_id.to_owned(), status: ResultStatus::Cancelled, result_json: String::new(), error_code: code.to_owned() }
+    ToolResult { call_id: call_id.to_owned(), status: ResultStatus::Cancelled.into(), result_json: String::new(), error_code: code.to_owned() }
 }
 
 fn failed(call_id: &str, code: &str) -> ToolResult {
-    ToolResult { call_id: call_id.to_owned(), status: ResultStatus::Failed, result_json: String::new(), error_code: code.to_owned() }
+    ToolResult { call_id: call_id.to_owned(), status: ResultStatus::Failed.into(), result_json: String::new(), error_code: code.to_owned() }
 }
 
 fn chosen(call_id: &str, handle: &str) -> ToolResult {
     ToolResult {
         call_id: call_id.to_owned(),
-        status: ResultStatus::Succeeded,
+        status: ResultStatus::Succeeded.into(),
         result_json: json!({ "handle": handle }).to_string(),
         error_code: String::new(),
     }
@@ -794,7 +900,7 @@ fn client_context(env: &Env, language: &str, time_zone: &str) -> ClientContext {
         utc_offset_minutes: dates::utc_offset_minutes(env.zone, env.now) as i32,
         time_zone: zone_name(time_zone),
         iso_weekday,
-        calendar,
+        calendar: calendar.into(),
         calendar_date,
         language: language.chars().take(8).collect(),
     }
@@ -826,40 +932,46 @@ impl Live {
     /// Voids what conversation `id` was waiting for when it moves between the phone and the desktop
     /// (mobile FR-28, FR-29b, D-100): its undo tokens, and a card or a retry nobody answered, whose turn
     /// is dropped with nothing written. The history then reads "expired" for that card. A phone's
-    /// turn still running goes on without raising cards.
-    pub fn void_buttons(&mut self, db: &rusqlite::Connection, id: &[u8; 16], user_id: &str, now: i64) -> Result<(), Message> {
-        let Some(conversation) = self.conversations.get_mut(id) else { return Ok(()) };
+    /// turn still running goes on without raising cards. Returns the dropped turn, to cancel it on
+    /// the server (N-7).
+    pub fn void_buttons(
+        &mut self,
+        db: &rusqlite::Connection,
+        id: &[u8; 16],
+        user_id: &str,
+        now: i64,
+    ) -> Result<Option<[u8; 16]>, Message> {
+        let Some(conversation) = self.conversations.get_mut(id) else { return Ok(None) };
         conversation.undo.clear();
-        let Some(turn) = &mut conversation.turn else { return Ok(()) };
+        let Some(turn) = &mut conversation.turn else { return Ok(None) };
+        let turn_id = turn.id;
         if let Some(holding) = &turn.holding {
             let tool = holding.tool;
             self.conversations.remove(id);
-            return record_expired_card(db, id, user_id, tool, now);
+            record_expired_card(db, id, user_id, tool, now)?;
+            return Ok(Some(turn_id));
         }
         if turn.origin == history::ORIGIN_PHONE {
             turn.phone_left = true;
-            if turn.awaiting_retry {
-                conversation.turn = None;
-            }
+            return Ok(conversation.drop_unanswered());
         }
-        Ok(())
+        Ok(None)
     }
 
-    pub fn clear(&mut self) {
-        self.conversations.clear();
+    /// Drops everything. Returns the turns that were open, to cancel them on the server.
+    pub fn clear(&mut self) -> Vec<[u8; 16]> {
         self.owner = None;
+        self.conversations.drain().filter_map(|(_, conversation)| conversation.open_turn()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
-
     use rusqlite::{params, Connection};
 
     use crate::assistant_dates::{FixedZone, LocalDateTime, LocalZone};
+    use crate::assistant_server::loopback::{Answer, Loopback};
     use crate::assistant_server::{AssistantServer, ScriptedReply, ScriptedServer, ScriptedTurn};
     use crate::localdb;
     use crate::patients::{self, PatientInput};
@@ -940,12 +1052,12 @@ mod tests {
 
     fn reply(status: TurnStatus, step: u32, text: &str, tool_calls: Vec<ToolCall>) -> ScriptedReply {
         ScriptedReply::Reply(TurnReply {
+            turn_id: Vec::new(),
             status,
             step,
             assistant_message: text.into(),
             tool_calls,
             failure_reason: String::new(),
-            transcript: String::new(),
             expires_at: i64::MAX,
         })
     }
@@ -958,22 +1070,16 @@ mod tests {
         reply(TurnStatus::Completed, 9, text, Vec::new())
     }
 
-    fn ready<T>(mut future: std::pin::Pin<Box<dyn Future<Output = T> + Send + '_>>) -> T {
-        match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(value) => value,
-            Poll::Pending => panic!("the scripted server answers at once"),
-        }
+    fn ask(server: &dyn AssistantServer, request: &Request) -> Result<TurnReply, ServerError> {
+        tauri::async_runtime::block_on(server.send("token", request, REQUEST_TIMEOUT))
     }
 
     /// The caller's loop (lib.rs) with a fake server and a fake sync that always succeeds.
-    fn drive(conversation: &mut Conversation, env: &Env, server: &ScriptedServer, mut step: Step) -> Step {
+    fn drive(conversation: &mut Conversation, env: &Env, server: &dyn AssistantServer, mut step: Step) -> Step {
         loop {
             step = match step {
-                Step::Send(Request::StartTurn(request)) => conversation.on_reply(env, ready(server.start_turn(&request))).unwrap(),
-                Step::Send(Request::SubmitToolResults(results)) => {
-                    conversation.on_reply(env, ready(server.submit_tool_results(&results))).unwrap()
-                }
-                Step::NeedsSync => conversation.resume(env, Freshness::Fresh).unwrap(),
+                Step::Send(request) => conversation.on_reply(env, &request, ask(server, &request)).unwrap(),
+                Step::NeedsSync(turn) => conversation.resume(env, turn, Freshness::Fresh).unwrap(),
                 other => return other,
             };
         }
@@ -1055,7 +1161,7 @@ mod tests {
             assert!(!sent.contains(private), "{private} reached the server");
         }
         assert!(sent.contains("booked"));
-        assert!(conversation.retry().is_none(), "the turn is over");
+        assert!(conversation.retry(env.now).is_none(), "the turn is over");
     }
 
     /// FR-28: the colleague's own booking can be undone once, within 5 minutes.
@@ -1103,7 +1209,7 @@ mod tests {
         assert_eq!(reasons, vec!["noAutoPermission"]);
         assert_eq!(appointments(&db), 0, "nothing before the click");
         assert!(conversation.decide(&env, "not-a-token", true, Some(Freshness::Fresh)).is_err());
-        assert_eq!(conversation.decide(&env, &token, true, None).unwrap(), Step::NeedsSync, "a fresh sync first");
+        assert_eq!(conversation.decide(&env, &token, true, None).unwrap(), Step::NeedsSync(conversation.open_turn().unwrap()), "a fresh sync first");
 
         let step = conversation.decide(&env, &token, true, Some(Freshness::Fresh)).unwrap();
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
@@ -1128,7 +1234,7 @@ mod tests {
         let step = conversation.decide(&late, &token, true, Some(Freshness::Fresh)).unwrap();
         drive(&mut conversation, &late, &server, step);
         assert_eq!(appointments(&db), 0);
-        assert_eq!(submitted(&server).pop().unwrap().status, ResultStatus::Cancelled);
+        assert_eq!(submitted(&server).pop().unwrap().status(), ResultStatus::Cancelled);
     }
 
     /// Mobile FR-28, FR-29b, AC-36: when the phone lets go, a waiting card is dropped with nothing
@@ -1143,10 +1249,11 @@ mod tests {
         let mut conversation = Conversation::new(&env).unwrap();
         let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Hold);
-        let id = conversation.stored_id;
+        let (id, turn) = (conversation.stored_id, conversation.open_turn());
         let mut live = Live::default();
         live.of(&user, 1).insert(id, conversation);
-        live.void_buttons(&db, &id, &user, env.now).unwrap();
+        // N-7: the dropped turn is given back, to cancel it on the server.
+        assert_eq!(live.void_buttons(&db, &id, &user, env.now).unwrap(), turn);
         assert!(live.of(&user, 1).is_empty() && !live.is_over(&id, env.now));
         assert_eq!(appointments(&db), 0);
         let last = history::open(&db, &hex::encode(id), &user).unwrap().pop().unwrap();
@@ -1274,7 +1381,7 @@ mod tests {
             let stored = history::open(&db, &hex::encode(id), &user).unwrap();
             assert_eq!(stored.iter().any(|m| m.outcome == "expired" && m.tool == "create_appointment"), !waits, "{origin}");
             if !waits {
-                assert_eq!(submitted(&server).pop().unwrap().status, ResultStatus::Cancelled);
+                assert_eq!(submitted(&server).pop().unwrap().status(), ResultStatus::Cancelled);
             }
         }
         assert_eq!(appointments(&db), 0);
@@ -1304,7 +1411,10 @@ mod tests {
         let mut conversation = Conversation::new(&env).unwrap();
         conversation.send(&env, "سلام", true, "manager", "fa", "").unwrap();
         let env = Env { user_id: &user, ..env };
-        assert!(matches!(conversation.resume(&env, Freshness::Fresh).unwrap(), Step::Abort(_)), "after a sync");
+        let turn = conversation.turn.as_mut().unwrap();
+        turn.waits = Waits::Sync;
+        let id = turn.id;
+        assert_eq!(conversation.resume(&env, id, Freshness::Fresh).unwrap(), Step::Abort(id), "after a sync");
     }
 
     /// D-100: a turn waiting for a retry goes with the phone, so the conversation is free again.
@@ -1315,16 +1425,19 @@ mod tests {
         let env = Env { origin: history::ORIGIN_PHONE, ..env(&db, &user, now()) };
         for leaves_first in [false, true] {
             let mut conversation = Conversation::new(&env).unwrap();
-            conversation.send(&env, "سلام", true, "manager", "fa", "").unwrap();
+            let Step::Send(request) = conversation.send(&env, "سلام", true, "manager", "fa", "").unwrap() else { panic!("a start") };
+            let turn = conversation.open_turn().unwrap();
             let id = conversation.stored_id;
             let mut live = Live::default();
             live.of(&user, 1).insert(id, conversation);
             if leaves_first {
-                live.void_buttons(&db, &id, &user, env.now).unwrap();
+                assert_eq!(live.void_buttons(&db, &id, &user, env.now).unwrap(), None, "it runs on");
             }
-            let step = live.of(&user, 1).get_mut(&id).unwrap().on_reply(&env, Err(ServerError::Unreachable)).unwrap();
-            assert_eq!(step, if leaves_first { Step::Finished } else { Step::Hold });
-            live.void_buttons(&db, &id, &user, env.now).unwrap();
+            let step = live.of(&user, 1).get_mut(&id).unwrap().on_reply(&env, &request, Err(ServerError::Unreachable)).unwrap();
+            // N-7: either way the server is told to drop the turn.
+            assert_eq!(step, if leaves_first { Step::Abort(turn) } else { Step::Hold });
+            let dropped = live.void_buttons(&db, &id, &user, env.now).unwrap();
+            assert_eq!(dropped, (!leaves_first).then_some(turn));
             assert!(live.of(&user, 1)[&id].turn.is_none(), "leaves first: {leaves_first}");
         }
     }
@@ -1345,7 +1458,7 @@ mod tests {
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
         assert_eq!(appointments(&db), 0);
         let last = submitted(&server).pop().unwrap();
-        assert_eq!((last.status, last.error_code.as_str()), (ResultStatus::Cancelled, ""));
+        assert_eq!((last.status(), last.error_code.as_str()), (ResultStatus::Cancelled, ""));
         let logged = history::list_actions(&db, 0, false).unwrap();
         assert_eq!(logged.iter().map(|a| a.outcome.as_str()).collect::<Vec<_>>(), vec!["cancelled"]);
     }
@@ -1367,7 +1480,7 @@ mod tests {
         drive(&mut conversation, &env, &server, step);
         assert_eq!(appointments(&db), 0);
         let last = submitted(&server).pop().unwrap();
-        assert_eq!((last.status, last.error_code.as_str()), (ResultStatus::Denied, roles::AI_USE));
+        assert_eq!((last.status(), last.error_code.as_str()), (ResultStatus::Denied, roles::AI_USE));
     }
 
     /// FR-45, AC-65: caps end the turn, and nothing beyond them runs.
@@ -1414,8 +1527,8 @@ mod tests {
             let step = conversation.send(&env, "کاری بکن", true, "front", "fa", "").unwrap();
             assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
             let results = submitted(&server);
-            assert_eq!((results[0].status, results[0].error_code.as_str()), (ResultStatus::Failed, code));
-            assert_eq!((results[1].status, results[1].error_code.as_str()), (ResultStatus::Cancelled, SKIPPED));
+            assert_eq!((results[0].status(), results[0].error_code.as_str()), (ResultStatus::Failed, code));
+            assert_eq!((results[1].status(), results[1].error_code.as_str()), (ResultStatus::Cancelled, SKIPPED));
         }
     }
 
@@ -1439,9 +1552,10 @@ mod tests {
         let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Hold, "unreachable: waits for a retry");
         assert!(notices(&mut conversation).contains(&"assistant.reasons.unreachable".to_owned()));
-        let again = conversation.retry().expect("the same request");
-        let Request::SubmitToolResults(results) = &again else { panic!("results") };
-        let turn_id = results.turn_id;
+        let again = conversation.retry(env.now).expect("the same request");
+        assert_eq!(conversation.retry(env.now), None, "a second click sends nothing");
+        assert!(matches!(&again, Request::SubmitToolResults(_)));
+        let turn_id = again.turn_id().to_vec();
         assert_eq!(drive(&mut conversation, &env, &server, Step::Send(again)), Step::Finished);
         let sent = server.requests();
         assert_eq!(sent[sent.len() - 1], sent[sent.len() - 2], "the retry is the same request");
@@ -1471,10 +1585,12 @@ mod tests {
         let mut conversation = Conversation::new(&env0).unwrap();
         let step = conversation.send(&env0, "سلام", true, "manager", "fa", "Asia/Tehran").unwrap();
         let Step::Send(Request::StartTurn(first)) = &step else { panic!("start") };
-        assert_eq!(first.client_context.calendar_date, "1405-09-28");
-        assert_eq!(first.client_context.iso_weekday, 6, "Saturday");
-        assert_eq!(first.client_context.utc_offset_minutes, 210);
-        assert_eq!(first.role_id, "manager");
+        let context = first.client_context.as_ref().unwrap();
+        assert_eq!((context.calendar(), context.calendar_date.as_str()), (ContextCalendar::Persian, "1405-09-28"));
+        assert_eq!(context.iso_weekday, 6, "Saturday");
+        assert_eq!(context.utc_offset_minutes, 210);
+        let role = first.role.as_ref().unwrap();
+        assert_eq!((role.role_id.as_str(), role.role_name.as_str()), ("manager", ""));
         drive(&mut conversation, &env0, &server, step);
         assert!(conversation.send(&env0, " ", true, "manager", "fa", "").is_err());
 
@@ -1489,8 +1605,8 @@ mod tests {
         let Step::Send(Request::StartTurn(next)) = reopened.send(&later, "دوباره", true, "manager", "fa", "").unwrap() else {
             panic!("start")
         };
-        assert_eq!(next.context, vec![ContextMessage { role: ContextRole::User, text: "سلام".into() }], "own texts only");
-        let long: Vec<_> = (0..10).map(|i| ContextMessage { role: ContextRole::User, text: format!("{i}{}", "x".repeat(900)) }).collect();
+        assert_eq!(next.context, vec![ContextMessage { role: ContextRole::User.into(), text: "سلام".into() }], "own texts only");
+        let long: Vec<_> = (0..10).map(|i| ContextMessage { role: ContextRole::User.into(), text: format!("{i}{}", "x".repeat(900)) }).collect();
         let kept = trimmed(&long);
         assert_eq!(kept.len(), 4, "about 4,000 characters");
         assert!(kept.last().unwrap().text.starts_with('9'), "the newest kept");
@@ -1516,10 +1632,7 @@ mod tests {
         let mut step = conversation.send(env, "برای سارا فردا ساعت ۱۰ صبح نوبت بزن", true, "manager", "fa", "").unwrap();
         loop {
             step = match step {
-                Step::Send(Request::StartTurn(request)) => conversation.on_reply(env, ready(server.start_turn(&request))).unwrap(),
-                Step::Send(Request::SubmitToolResults(results)) => {
-                    conversation.on_reply(env, ready(server.submit_tool_results(&results))).unwrap()
-                }
+                Step::Send(request) => conversation.on_reply(env, &request, ask(server, &request)).unwrap(),
                 Step::Hold => break,
                 other => panic!("no sync or other step before a click: {other:?}"),
             };
@@ -1555,7 +1668,7 @@ mod tests {
         assert_eq!(appointments(&db), 0);
 
         let (token, _) = &rows[0];
-        assert_eq!(conversation.decide(&env, token, true, None).unwrap(), Step::NeedsSync, "the sync runs after the click");
+        assert_eq!(conversation.decide(&env, token, true, None).unwrap(), Step::NeedsSync(conversation.open_turn().unwrap()), "the sync runs after the click");
         let step = conversation.decide(&env, token, true, Some(Freshness::Fresh)).unwrap();
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
         let booked: Vec<Vec<u8>> = db
@@ -1610,7 +1723,7 @@ mod tests {
         drive(&mut conversation, &env, &server, step);
         assert_eq!(appointments(&db), 0);
         let chooser = submitted(&server).into_iter().find(|r| r.call_id == "c2").unwrap();
-        assert_eq!((chooser.status, chooser.error_code.as_str()), (ResultStatus::Cancelled, "expired"));
+        assert_eq!((chooser.status(), chooser.error_code.as_str()), (ResultStatus::Cancelled, "expired"));
     }
 
     /// N-3: a chooser row's token sent without confirming cancels the choice; it is never a pick.
@@ -1632,7 +1745,7 @@ mod tests {
         let step = conversation.decide(&env, &rows[0].0, false, None).unwrap();
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
         let chooser = submitted(&server).into_iter().find(|r| r.call_id == "c2").unwrap();
-        assert_eq!((chooser.status, chooser.result_json.as_str()), (ResultStatus::Cancelled, ""));
+        assert_eq!((chooser.status(), chooser.result_json.as_str()), (ResultStatus::Cancelled, ""));
     }
 
     /// N-1: the time a card waits for the click does not count toward the 120 s turn limit.
@@ -1766,7 +1879,7 @@ mod tests {
         store_role(&db, &roles::all());
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
         let result = submitted(&server).into_iter().find(|r| r.call_id == "c1").unwrap();
-        assert_eq!((result.status, result.error_code.as_str()), (ResultStatus::Failed, "not_offered"));
+        assert_eq!((result.status(), result.error_code.as_str()), (ResultStatus::Failed, "not_offered"));
     }
 
     /// AC-2: a tool the role lacks is not run, and a card names the missing permission.
@@ -1873,9 +1986,9 @@ mod tests {
         let token = confirm_token(&mut conversation);
         store_role(&db, &[]);
         let step = conversation.decide(&env1, &token, true, None).unwrap();
-        assert_ne!(step, Step::NeedsSync);
+        assert!(!matches!(step, Step::NeedsSync(_)));
         drive(&mut conversation, &env1, &server, step);
-        assert_eq!(submitted(&server).pop().unwrap().status, ResultStatus::Denied);
+        assert_eq!(submitted(&server).pop().unwrap().status(), ResultStatus::Denied);
 
         let db = database("order-auto");
         patient(&db, "0012345679", "سارا", "نمونه");
@@ -1883,18 +1996,18 @@ mod tests {
         let env2 = env(&db, &user, now());
         let server = ScriptedServer::new(search_then_book());
         let mut conversation = Conversation::new(&env2).unwrap();
-        let Step::Send(Request::StartTurn(start)) = conversation.send(&env2, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap() else {
+        let Step::Send(start) = conversation.send(&env2, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap() else {
             panic!("a new turn")
         };
-        let Step::Send(Request::SubmitToolResults(searched)) = conversation.on_reply(&env2, ready(server.start_turn(&start))).unwrap() else {
+        let Step::Send(searched) = conversation.on_reply(&env2, &start, ask(&server, &start)).unwrap() else {
             panic!("the search's results")
         };
         store_role(&db, &[]);
-        let step = conversation.on_reply(&env2, ready(server.submit_tool_results(&searched))).unwrap();
+        let step = conversation.on_reply(&env2, &searched, ask(&server, &searched)).unwrap();
         assert!(matches!(step, Step::Send(Request::SubmitToolResults(_))), "no sync: {step:?}");
         drive(&mut conversation, &env2, &server, step);
         assert_eq!(appointments(&db), 0);
-        assert_eq!(submitted(&server).into_iter().find(|r| r.call_id == "c2").unwrap().status, ResultStatus::Denied);
+        assert_eq!(submitted(&server).into_iter().find(|r| r.call_id == "c2").unwrap().status(), ResultStatus::Denied);
     }
 
     /// TC-115, FR-13: after a turn the history tables hold no handle, token, raw payload or
@@ -1964,7 +2077,7 @@ mod tests {
         assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
         assert_eq!(appointments(&db), 1);
         let second = submitted(&server).into_iter().find(|r| r.call_id == "c3").unwrap();
-        assert_eq!((second.status, second.error_code.as_str()), (ResultStatus::Denied, ONE_CHANGE));
+        assert_eq!((second.status(), second.error_code.as_str()), (ResultStatus::Denied, ONE_CHANGE));
         let events = conversation.drain_events();
         assert!(events.iter().any(|e| matches!(e, Event::Card { card: Card::Failed { key }, .. } if key == "assistant.errors.oneChangePerMessage")));
         assert!(events.iter().any(|e| matches!(e, Event::Text { text } if text == "یکی ثبت شد")), "the turn goes on");
@@ -2018,5 +2131,357 @@ mod tests {
         assert!(live.of(&user, 1).is_empty(), "dropped, not kept aside");
         live.of(&user, 1).insert([5; 16], Conversation::new(&env).unwrap());
         assert!(live.of(&user, 2).is_empty(), "a restored database");
+    }
+
+    // --- The real connection, against a stand-in server on loopback ---
+
+    fn turn_state(request: &Request, status: proto::AssistantTurnStatus) -> proto::AssistantTurn {
+        proto::AssistantTurn {
+            turn_id: request.turn_id().to_vec(),
+            status: status.into(),
+            step: request.step() + 1,
+            expires_at: Some(prost_types::Timestamp { seconds: now() / 1000 + 1800, nanos: 0 }),
+            ..Default::default()
+        }
+    }
+
+    fn asks_for(request: &Request, call: ToolCall) -> Answer {
+        Answer::Turn(proto::AssistantTurn {
+            tool_calls: vec![call],
+            ..turn_state(request, proto::AssistantTurnStatus::ToolCallsRequired)
+        })
+    }
+
+    fn started(conversation: &mut Conversation, env: &Env, text: &str) -> Request {
+        match conversation.send(env, text, true, "manager", "fa", "Asia/Tehran").unwrap() {
+            Step::Send(request) => request,
+            other => panic!("a new turn: {other:?}"),
+        }
+    }
+
+    /// The next request after `server` answered `request`.
+    fn next_request(conversation: &mut Conversation, env: &Env, server: &dyn AssistantServer, request: &Request) -> Request {
+        let mut step = conversation.on_reply(env, request, ask(server, request)).unwrap();
+        if let Step::NeedsSync(turn) = step {
+            step = conversation.resume(env, turn, Freshness::Fresh).unwrap();
+        }
+        match step {
+            Step::Send(request) => request,
+            other => panic!("another request: {other:?}"),
+        }
+    }
+
+    /// A whole booking over the connection. FR-42, FR-43: what is sent holds only what the
+    /// colleague typed, handles, counts, times and statuses: nothing of the patient or the users.
+    #[test]
+    fn a_booking_over_the_connection_sends_no_patient_data() {
+        let db = database("wire");
+        let sara = patient(&db, "0012345679", "سارا", "نمونه");
+        let number: i64 = db.query_row("SELECT file_number FROM patients WHERE id = ?1", [sara], |row| row.get(0)).unwrap();
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let fake = Loopback::new(Vec::new());
+        let server = fake.server();
+        let mut conversation = Conversation::new(&env).unwrap();
+
+        let start = started(&mut conversation, &env, "برای این پرونده فردا ساعت ۱۰ صبح نوبت بزن");
+        fake.push(asks_for(&start, call("c1", "search_patients", json!({ "fileNumber": number }))));
+        let searched = next_request(&mut conversation, &env, &server, &start);
+        let Request::SubmitToolResults(results) = &searched else { panic!("results") };
+        let found: serde_json::Value = serde_json::from_str(&results.results[0].result_json).unwrap();
+        let handle = found["candidates"][0]["handle"].as_str().unwrap().to_owned();
+
+        let book = json!({ "patient": handle, "date": { "relativeDays": 1 }, "time": "10:00" });
+        fake.push(asks_for(&searched, call("c2", "create_appointment", book)));
+        let booked = next_request(&mut conversation, &env, &server, &searched);
+        assert_eq!(appointments(&db), 1);
+        fake.push(Answer::Turn(proto::AssistantTurn {
+            assistant_message: format!("نوبت {handle} ثبت شد"),
+            ..turn_state(&booked, proto::AssistantTurnStatus::Completed)
+        }));
+        assert_eq!(conversation.on_reply(&env, &booked, ask(&server, &booked)).unwrap(), Step::Finished);
+        let said = conversation.drain_events().into_iter().find_map(|e| match e {
+            Event::Text { text } => Some(text),
+            _ => None,
+        });
+        assert!(said.unwrap().contains("سارا"), "the name is put in here, on this computer");
+
+        // The next turn's context keeps the server's own text, with the handle.
+        let next = started(&mut conversation, &env, "ممنون");
+        fake.push(Answer::Turn(turn_state(&next, proto::AssistantTurnStatus::Completed)));
+        assert_eq!(conversation.on_reply(&env, &next, ask(&server, &next)).unwrap(), Step::Finished);
+
+        let received = fake.received();
+        assert_eq!(received.iter().map(|r| r.method.as_str()).collect::<Vec<_>>(), ["StartTurn", "SubmitToolResults", "SubmitToolResults", "StartTurn"]);
+        assert!(received.iter().all(|r| r.authorization == "Bearer token"));
+        let private = ["سارا", "نمونه", "0012345679", "09120001234", "1234", "boss", &hex::encode(sara), &user, &hex::encode(DOCTOR)];
+        for request in &received {
+            let holds = |bytes: &[u8]| request.body.windows(bytes.len()).any(|window| window == bytes);
+            for text in private {
+                assert!(!holds(text.as_bytes()), "{text} in {}", request.method);
+            }
+            for id in [sara, BOSS, DOCTOR] {
+                assert!(!holds(&id), "a raw id in {}", request.method);
+            }
+        }
+        let last = <proto::StartTurnRequest as prost::Message>::decode(received[3].body.as_slice()).unwrap();
+        assert!(last.context.iter().any(|message| message.text.contains(&handle)));
+        assert!(last.attachments.is_empty());
+    }
+
+    /// AC-62, AC-64: the reply is lost on the way. The retry sends the same bytes, the server answers
+    /// from its store, and the booking is not made again.
+    #[test]
+    fn a_lost_reply_is_fetched_again_with_the_same_turn() {
+        let db = database("lost");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let fake = Loopback::new(Vec::new());
+        let server = fake.server();
+        let mut conversation = Conversation::new(&env).unwrap();
+        let start = started(&mut conversation, &env, "سلام");
+        fake.push(Answer::LoseReply(proto::AssistantTurn {
+            assistant_message: "سلام، بفرمایید".into(),
+            ..turn_state(&start, proto::AssistantTurnStatus::Completed)
+        }));
+        assert_eq!(conversation.on_reply(&env, &start, ask(&server, &start)).unwrap(), Step::Hold);
+        let again = conversation.retry(env.now).unwrap();
+        assert_eq!(conversation.on_reply(&env, &again, ask(&server, &again)).unwrap(), Step::Finished);
+        assert!(conversation.drain_events().contains(&Event::Text { text: "سلام، بفرمایید".into() }));
+        let received = fake.received();
+        assert_eq!((received.len(), &received[0].body), (2, &received[1].body));
+
+        // Other content under the same id is refused by the server, and ends the turn here.
+        let Request::StartTurn(mut other) = start else { panic!("a start") };
+        other.text = "چیز دیگر".into();
+        assert_eq!(ask(&server, &Request::StartTurn(other)), Err(ServerError::Refused("ai_turn_id_conflict".into())));
+    }
+
+    /// Every `ai_` code of the contract (1.3) a desktop can get; `ai_value_out_of_range` is the panel's.
+    const CONTRACT_REASONS: &[(&str, &str)] = &[
+        ("failed_precondition", "ai_disabled"),
+        ("failed_precondition", "ai_clinic_not_enabled"),
+        ("failed_precondition", "ai_voice_not_enabled"),
+        ("failed_precondition", "ai_conversation_mismatch"),
+        ("failed_precondition", "ai_conversation_expired"),
+        ("failed_precondition", "ai_no_subscription"),
+        ("failed_precondition", "ai_clinic_not_covered"),
+        ("failed_precondition", "ai_payment_overdue"),
+        ("resource_exhausted", "ai_rate_limited"),
+        ("resource_exhausted", "ai_budget_reached"),
+        ("resource_exhausted", "ai_daily_cap_reached"),
+        ("invalid_argument", "ai_unsupported_media_type"),
+        ("invalid_argument", "ai_attachment_too_large"),
+        ("invalid_argument", "ai_too_many_attachments"),
+        ("invalid_argument", "ai_context_too_large"),
+        ("invalid_argument", "ai_unknown_tool"),
+        ("failed_precondition", "ai_tool_catalog_outdated"),
+        ("already_exists", "ai_turn_id_conflict"),
+        ("not_found", "ai_turn_not_found"),
+        ("failed_precondition", "ai_turn_expired"),
+        ("failed_precondition", "ai_step_mismatch"),
+        ("invalid_argument", "ai_tool_results_mismatch"),
+        ("invalid_argument", "ai_invalid_tool_result"),
+        ("failed_precondition", "ai_disclosure_outdated"),
+        // Only as a failed turn's reason; the code is what an older or newer server might use.
+        ("unavailable", "ai_no_model"),
+        ("unavailable", "ai_audio_format_unsupported"),
+        ("unavailable", "ai_unavailable"),
+        ("unavailable", "ai_turn_limit"),
+        ("unavailable", "ai_invalid_model_output"),
+        ("unavailable", "ai_content_rejected"),
+    ];
+
+    /// FR-47, AC-63: every code shows its own text, as a refusal and as a failed turn, and runs nothing.
+    #[test]
+    fn every_reason_of_the_contract_has_its_text() {
+        let texts: serde_json::Value = serde_json::from_str(include_str!("../../src/locales/fa.json")).unwrap();
+        let db = database("reasons");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        assert_eq!(KNOWN_REASONS.len(), CONTRACT_REASONS.len());
+        for (code, reason) in CONTRACT_REASONS {
+            assert!(texts["assistant"]["reasons"][reason].is_string(), "{reason} has no text");
+            let key = format!("assistant.reasons.{reason}");
+            for failed in [false, true] {
+                let mut conversation = Conversation::new(&env).unwrap();
+                let start = started(&mut conversation, &env, "سلام");
+                let answer = if failed {
+                    let turn = turn_state(&start, proto::AssistantTurnStatus::Failed);
+                    Answer::Turn(proto::AssistantTurn { failure_reason: (*reason).into(), step: 0, ..turn })
+                } else {
+                    Answer::Error(code, (*reason).into())
+                };
+                let fake = Loopback::new(vec![answer]);
+                let step = conversation.on_reply(&env, &start, ask(&fake.server(), &start)).unwrap();
+                let waits = *reason == RATE_LIMITED && !failed;
+                assert_eq!(step, if waits { Step::Hold } else { Step::Finished }, "{reason}, failed: {failed}");
+                let events = conversation.drain_events();
+                assert!(events.contains(&Event::Notice { key: key.clone(), retry: waits }), "{reason}: {events:?}");
+                let over = [CONVERSATION_EXPIRED, CONVERSATION_MISMATCH].contains(reason);
+                assert_eq!(events.contains(&Event::Ended), over, "{reason}");
+            }
+        }
+    }
+
+    /// The server no longer accepts the session: the app logs in again and the same turn can go on.
+    #[test]
+    fn a_rejected_session_keeps_the_turn_for_a_retry() {
+        let db = database("rejected");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let start = started(&mut conversation, &env, "سلام");
+        let fake = Loopback::new(vec![Answer::Error("unauthenticated", api::UNAUTHENTICATED.into())]);
+        assert_eq!(conversation.on_reply(&env, &start, ask(&fake.server(), &start)).unwrap(), Step::Hold);
+        assert_eq!(conversation.retry(env.now), Some(start));
+        assert_eq!(reason_key(api::UPDATE_REQUIRED), update::REQUIRED_ERROR);
+    }
+
+    /// Results the server refuses leave the turn open there: it is cancelled. The booking stays, and
+    /// the notice says so. A turn already gone there needs no cancel.
+    #[test]
+    fn refused_results_end_the_turn_on_the_server_too() {
+        for (reason, cancels) in [("ai_invalid_tool_result", true), ("ai_step_mismatch", true), (TURN_EXPIRED, false), (TURN_NOT_FOUND, false)] {
+            let db = database(&format!("refused-{reason}"));
+            patient(&db, "0012345679", "سارا", "نمونه");
+            let user = hex::encode(BOSS);
+            let env = env(&db, &user, now());
+            let mut script = search_then_book();
+            script[0].replies[2] = ScriptedReply::Refuse(reason.into());
+            let server = ScriptedServer::new(script);
+            let mut conversation = Conversation::new(&env).unwrap();
+            let start = started(&mut conversation, &env, "سارا نمونه فردا ساعت ۱۰ صبح");
+            let turn = conversation.open_turn().unwrap();
+            let end = drive(&mut conversation, &env, &server, Step::Send(start));
+            assert_eq!(end, if cancels { Step::Abort(turn) } else { Step::Finished }, "{reason}");
+            assert_eq!(appointments(&db), 1);
+            assert!(notices(&mut conversation).contains(&"assistant.reasons.replyLostAfterChange".to_owned()));
+        }
+    }
+
+    /// SEC-F-023, FR-51: the reply of a stopped turn arrives while a newer turn runs. It runs none of
+    /// its calls, sends nothing, and leaves the newer turn as it was.
+    #[test]
+    fn a_stopped_turns_reply_does_nothing_to_the_next_turn() {
+        let db = database("late");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let first = started(&mut conversation, &env, "سارا نمونه فردا ساعت ۱۰ صبح");
+        let late = ask(&server, &first);
+        let stopped = conversation.stop().unwrap();
+        assert_eq!(first.turn_id(), stopped);
+        assert_eq!(conversation.on_reply(&env, &first, late.clone()).unwrap(), Step::Finished, "after the stop");
+
+        let second = started(&mut conversation, &env, "سلام");
+        let turn = conversation.open_turn();
+        conversation.drain_events();
+        assert_eq!(conversation.on_reply(&env, &first, late).unwrap(), Step::Finished, "in the next turn");
+        assert_eq!(conversation.resume(&env, stopped, Freshness::Fresh).unwrap(), Step::Finished, "after its sync");
+        assert!(conversation.drain_events().is_empty());
+        assert_eq!(conversation.open_turn(), turn);
+        assert_eq!(conversation.turn.as_ref().unwrap().calls, 0);
+        assert!(conversation.time_left(&first, env.now).is_none(), "nothing more is sent for it");
+        assert!(conversation.time_left(&second, env.now).is_some());
+        assert_eq!(appointments(&db), 0);
+    }
+
+    /// SEC-F-023: a reply that names another turn or step runs nothing and ends the turn; a second
+    /// answer to a request already answered is ignored.
+    #[test]
+    fn a_reply_must_name_its_turn_and_step() {
+        let db = database("binding");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let doctors = |request: &Request| TurnReply {
+            turn_id: request.turn_id().to_vec(),
+            status: TurnStatus::ToolCallsRequired,
+            step: request.step() + 1,
+            assistant_message: String::new(),
+            tool_calls: vec![call("c1", "list_doctors", json!({}))],
+            failure_reason: String::new(),
+            expires_at: i64::MAX,
+        };
+        type Change = fn(&mut TurnReply);
+        let changes: [Change; 4] = [
+            |reply| reply.turn_id = vec![9; 16],
+            |reply| reply.turn_id.clear(),
+            |reply| reply.step = 2,
+            |reply| (reply.status, reply.step) = (TurnStatus::Completed, 0),
+        ];
+        for change in changes {
+            let mut conversation = Conversation::new(&env).unwrap();
+            let start = started(&mut conversation, &env, "سلام");
+            let turn = conversation.open_turn().unwrap();
+            let mut reply = doctors(&start);
+            change(&mut reply);
+            conversation.drain_events();
+            assert_eq!(conversation.on_reply(&env, &start, Ok(reply)).unwrap(), Step::Abort(turn));
+            assert_eq!(conversation.drain_events(), vec![Event::Notice { key: REASON_UNKNOWN.into(), retry: false }]);
+            assert!(conversation.open_turn().is_none());
+        }
+
+        let mut conversation = Conversation::new(&env).unwrap();
+        let start = started(&mut conversation, &env, "سلام");
+        assert!(matches!(conversation.on_reply(&env, &start, Ok(doctors(&start))).unwrap(), Step::Send(_)));
+        assert_eq!(conversation.on_reply(&env, &start, Ok(doctors(&start))).unwrap(), Step::Finished, "answered already");
+        assert_eq!(conversation.turn.as_ref().unwrap().calls, 1);
+    }
+
+    /// AC-62, AC-87: a request waits at most as long as its turn has left. Waiting for the colleague's
+    /// retry does not use the turn up, but a turn past its limit ends.
+    #[test]
+    fn the_turn_limit_covers_the_wait_for_the_server() {
+        let db = database("limit");
+        let user = hex::encode(BOSS);
+        let at = |seconds: i64| env(&db, &user, now() + seconds * 1000);
+        let mut conversation = Conversation::new(&at(0)).unwrap();
+        let start = started(&mut conversation, &at(0), "سلام");
+        assert_eq!(conversation.time_left(&start, at(0).now), Some(REQUEST_TIMEOUT));
+        assert_eq!(conversation.time_left(&start, at(100).now), Some(Duration::from_secs(20)));
+        assert_eq!(conversation.on_reply(&at(115), &start, Err(ServerError::Unreachable)).unwrap(), Step::Hold);
+        assert!(conversation.time_left(&start, at(115).now).is_none(), "nothing is sent before the retry");
+        // Ten minutes later: still 5 seconds left, enough for a stored reply.
+        assert_eq!(conversation.retry(at(715).now), Some(start.clone()));
+        assert_eq!(conversation.time_left(&start, at(715).now), Some(Duration::from_secs(5)));
+        let turn = conversation.open_turn().unwrap();
+        assert_eq!(conversation.on_reply(&at(720), &start, Err(ServerError::Unreachable)).unwrap(), Step::Abort(turn));
+        assert_eq!(notices(&mut conversation).pop().as_deref(), Some("assistant.reasons.ai_turn_limit"));
+    }
+
+    /// Something else written instead of a retry: the unanswered turn is given up, not in the way.
+    #[test]
+    fn a_new_message_replaces_an_unanswered_turn() {
+        let db = database("replace");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let start = started(&mut conversation, &env, "سلام");
+        assert_eq!(conversation.drop_unanswered(), None, "a running turn is not dropped");
+        conversation.on_reply(&env, &start, Err(ServerError::Unreachable)).unwrap();
+        assert_eq!(conversation.drop_unanswered().map(Vec::from).as_deref(), Some(start.turn_id()));
+        let next = started(&mut conversation, &env, "دوباره سلام");
+        assert_ne!(next.turn_id(), start.turn_id());
+    }
+
+    /// Lock and logout give back the open turns, to cancel them on the server.
+    #[test]
+    fn dropping_everything_returns_the_open_turns() {
+        let db = database("clear");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut live = Live::default();
+        let mut busy = Conversation::new(&env).unwrap();
+        started(&mut busy, &env, "سلام");
+        let turn = busy.open_turn().unwrap();
+        let idle = Conversation::new(&env).unwrap();
+        for conversation in [busy, idle] {
+            live.of(&user, 1).insert(conversation.stored_id, conversation);
+        }
+        assert_eq!(live.clear(), vec![turn]);
+        assert!(live.of(&user, 1).is_empty());
     }
 }

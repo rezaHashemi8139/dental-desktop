@@ -7,6 +7,7 @@ const DEFAULT_PROTO_DIR: &str = "../../dental-server/proto";
 const VENDOR_PROTO_DIR: &str = "proto-vendor/protovalidate";
 
 const PROTO_FILES: &[&str] = &[
+    "dental/v1/assistant.proto",
     "dental/v1/auth.proto",
     "dental/v1/billing.proto",
     "dental/v1/crypto.proto",
@@ -24,6 +25,19 @@ const PROTO_FILES: &[&str] = &[
 /// The certificate messages, which the phone app needs too: the app uses the crate's copy.
 const CRATE_PROTO: &str = "crates/phone-protocol/src/proto.rs";
 const CRATE_MESSAGES: &[&str] = &["PeerCertificate", "SignedPeerCertificate"];
+
+/// Messages the assistant's test server reads from its script and writes to its log as JSON (assistant_server.rs).
+const ASSISTANT_MESSAGES: &[&str] = &[
+    "StartTurnRequest",
+    "SubmitToolResultsRequest",
+    "CancelTurnRequest",
+    "AssistantAttachment",
+    "AssistantContextMessage",
+    "AssistantRoleSnapshot",
+    "AssistantClientContext",
+    "AssistantToolCall",
+    "AssistantToolResult",
+];
 
 fn main() {
     compile_protos();
@@ -54,6 +68,12 @@ fn compile_protos() {
     let mut config = prost_build::Config::new();
     for name in CRATE_MESSAGES {
         config.extern_path(format!(".dental.v1.{name}"), format!("::phone_protocol::proto::{name}"));
+    }
+    for message in ASSISTANT_MESSAGES {
+        config.type_attribute(
+            format!("dental.v1.{message}"),
+            "#[derive(serde::Serialize, serde::Deserialize)] #[serde(rename_all = \"camelCase\")]",
+        );
     }
     config.compile_fds(descriptors).expect("generating Rust code from protos failed");
 }

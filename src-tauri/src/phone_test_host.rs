@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::assistant_server::{AssistantServer, Request as Turn, ScriptedReply, ScriptedServer, ScriptedTurn, ToolCall, TurnReply, TurnStatus};
+use crate::assistant_server::{AssistantServer, ScriptedReply, ScriptedServer, ScriptedTurn, ToolCall, TurnReply, TurnStatus};
 use crate::lan_channel::tests::{identity, server_key, CLINIC};
 use crate::phone_bridge::tests::PASSWORD;
 use crate::phone_channel::{FromPhone, ToPhone};
@@ -110,7 +110,7 @@ impl Clinic {
             }
             FromPhone::Decide { token, confirm } => {
                 match self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, None))? {
-                    assistant::Step::NeedsSync => self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, Some(fresh)))?,
+                    assistant::Step::NeedsSync(_) => self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, Some(fresh)))?,
                     step => step,
                 }
             }
@@ -130,16 +130,12 @@ impl Clinic {
         loop {
             step = match step {
                 Step::Send(turn) => {
-                    let reply = tauri::async_runtime::block_on(async {
-                        match &turn {
-                            Turn::StartTurn(start) => server.start_turn(start).await,
-                            Turn::SubmitToolResults(results) => server.submit_tool_results(results).await,
-                            Turn::CancelTurn { turn_id } => server.cancel_turn(*turn_id).await,
-                        }
-                    });
-                    self.with_conversation(phone, Caller::Turn, key, |c, env| c.on_reply(env, reply))?
+                    let reply = tauri::async_runtime::block_on(server.send("", &turn, Duration::from_secs(1)));
+                    self.with_conversation(phone, Caller::Turn, key, |c, env| c.on_reply(env, &turn, reply))?
                 }
-                Step::NeedsSync => self.with_conversation(phone, Caller::Turn, key, |c, env| c.resume(env, assistant_run::Freshness::Fresh))?,
+                Step::NeedsSync(turn) => {
+                    self.with_conversation(phone, Caller::Turn, key, |c, env| c.resume(env, turn, assistant_run::Freshness::Fresh))?
+                }
                 _ => return Ok(()),
             };
         }
@@ -190,12 +186,12 @@ impl phone_bridge::Host for TestHost {
 fn script() -> ScriptedServer {
     let reply = |status, step, text: &str, tool_calls| {
         ScriptedReply::Reply(TurnReply {
+            turn_id: Vec::new(),
             status,
             step,
             assistant_message: text.into(),
             tool_calls,
             failure_reason: String::new(),
-            transcript: String::new(),
             expires_at: i64::MAX,
         })
     };
