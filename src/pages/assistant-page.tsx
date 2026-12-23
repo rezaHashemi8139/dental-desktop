@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   CheckIcon,
@@ -35,6 +35,7 @@ import {
   type ConversationItem,
   type LoggedAction,
 } from "@/lib/assistant";
+import { accessView, type AccessView } from "@/lib/assistant-access";
 import {
   applyEvent,
   EMPTY_CHAT,
@@ -51,7 +52,9 @@ import {
 } from "@/lib/assistant-chat";
 import { attachedConversation, onPhoneConversation } from "@/lib/mobile";
 import type { Patient } from "@/lib/patients";
+import { useAssistantAccess } from "@/lib/use-assistant-access";
 import { cn } from "@/lib/utils";
+import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -70,23 +73,71 @@ const AT_END_PX = 40;
 /** The tool name of a phone connection event in the log (src-tauri assistant_history.rs `PHONE_EVENT`). */
 const PHONE_EVENT = "phone";
 
+/** Whether the server can be reached with this login (AC-61); an offline login reaches it once it reconnected. */
+function useOffline(): boolean {
+  const connectivity = useConnectivity().status.state;
+  const session = useSession();
+  return connectivity === "offline" || connectivity === "serverUnavailable" || !session?.online;
+}
+
+/** Focuses the first of `elements` that is there and can take the focus. */
+function focusFirst(elements: (HTMLElement | null)[]) {
+  elements.find((element) => element?.isConnected && !element.matches(":disabled"))?.focus();
+}
+
 /**
  * /assistant: «دندان هوشمند». The colleague's own conversations, one conversation, and the message
  * box. Everything shown comes from Rust events; a card's button sends back only its token, and
  * only a click (or keyboard activation of that button) confirms: Enter in the box never does (FR-39).
+ * The clinic owner turns it on and off here (src/lib/assistant-access.ts).
  */
 export function AssistantPage() {
   const { t } = useTranslation();
   const session = useSession();
   const [view, setView] = useState<"chat" | "log">("chat");
   const audit = can(session, "ai.audit");
+  const { language } = useLanguage();
+  const offline = useOffline();
+  const access = useAssistantAccess(language.code, offline);
+  const shown = accessView(access.state, { isOwner: session?.isOwner ?? false, offline, tab: view });
+
+  const lineRef = useRef<HTMLParagraphElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const [textOpen, setTextOpen] = useState(false);
+  /** The button that opened the text, and whether the assistant was turned on since. */
+  const opened = useRef<{ by: HTMLElement | null; turnedOn: boolean }>({ by: null, turnedOn: false });
+  function openText() {
+    opened.current = { by: document.activeElement as HTMLElement | null, turnedOn: false };
+    setTextOpen(true);
+  }
+  const closeText = useCallback((turnedOn: boolean) => {
+    opened.current.turnedOn = turnedOn;
+    setTextOpen(false);
+  }, []);
+  function restoreFocus() {
+    const { by, turnedOn } = opened.current;
+    focusFirst(turnedOn ? [boxRef.current, lineRef.current] : [by, lineRef.current, boxRef.current]);
+  }
+
+  // The button that was clicked goes away with the state, so the line that says the result takes the focus.
+  const [turnOffs, setTurnOffs] = useState(0);
+  useEffect(() => {
+    if (turnOffs) lineRef.current?.focus();
+  }, [turnOffs]);
+  async function turnOff() {
+    await access.turnOff();
+    setTurnOffs((count) => count + 1);
+  }
 
   return (
-    // The chat fills the page and scrolls inside itself; the log scrolls with the page.
-    <div className="flex w-full max-w-5xl flex-col gap-3" data-page-align={view === "chat" ? "fill" : undefined}>
-      <div className="flex items-center gap-2">
-        <SparklesIcon className="size-5 text-primary" aria-hidden />
-        <h1 className="text-lg font-semibold">{t("assistant.title")}</h1>
+    // Both tabs fill the page and scroll inside themselves, so turning off stays in sight (AC-136).
+    <div className="flex w-full max-w-5xl flex-col gap-3" data-page-align="fill">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
+          <SparklesIcon className="size-5 text-primary" aria-hidden />
+          {t("assistant.title")}
+        </h1>
+        {shown.bar && <AccessBar bar={shown.bar} onRead={openText} onTurnOff={() => void turnOff()} />}
         {audit && (
           <div className="ms-auto flex gap-1">
             <Button size="sm" variant={view === "chat" ? "secondary" : "ghost"} onClick={() => setView("chat")}>
@@ -98,12 +149,22 @@ export function AssistantPage() {
           </div>
         )}
       </div>
-      {view === "chat" ? <Chat /> : <ActionLog />}
+      {shown.line && <AccessLineText line={shown.line} ref={lineRef} />}
+      {view === "chat" ? <Chat access={shown} offline={offline} onReadText={openText} boxRef={boxRef} /> : <ActionLog />}
+      <DisclosureDialog open={textOpen} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
     </div>
   );
 }
 
-function Chat() {
+interface ChatProps {
+  access: AccessView;
+  offline: boolean;
+  /** Opens the text the owner reads before turning the assistant on. */
+  onReadText: () => void;
+  boxRef: Ref<HTMLTextAreaElement>;
+}
+
+function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   const { t } = useTranslation();
   const { calendar } = useCalendar();
   const { language } = useLanguage();
@@ -119,9 +180,13 @@ function Chat() {
   const [text, setText] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<RustMessage | null>(null);
-  const connectivity = useConnectivity().status.state;
   // AC-61: offline, history stays readable and nothing can be sent or queued.
-  const offline = connectivity === "offline" || connectivity === "serverUnavailable";
+  const locked = access.locked || offline;
+  // Read after a wait: nothing is sent once the owner clicked "turn off".
+  const lockedRef = useRef(locked);
+  useLayoutEffect(() => {
+    lockedRef.current = locked;
+  }, [locked]);
 
   // The conversation the connected phone has open: read-only here (mobile FR-29d).
   const [attached, setAttachedState] = useState<string | null>(null);
@@ -249,9 +314,9 @@ function Chat() {
 
   async function send() {
     const message = text.trim();
-    if (!message || running || offline) return;
+    if (!message || running || locked) return;
     const id = current ?? (await newConversation().catch((e) => void setError(toRustMessage(e))));
-    if (!id) return;
+    if (!id || lockedRef.current) return;
     if (!current) {
       setCurrent(id);
       setChat(EMPTY_CHAT);
@@ -278,13 +343,21 @@ function Chat() {
           recheck: (token) => run(() => recheckCard(current, token, calendar)),
           say: (words) => run(() => sendMessage(current, words, calendar, language.code)),
           busy: running,
+          blocked: access.blocked,
         }
       : null;
+
+  const stop = running && current && (
+    <Button variant="outline" onClick={() => void stopTurn(current)}>
+      <SquareIcon />
+      {t("assistant.stop")}
+    </Button>
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
       <aside className="flex max-h-[30%] shrink-0 flex-col gap-2 md:max-h-none md:w-64" aria-label={t("assistant.conversations")}>
-        <Button variant="outline" onClick={() => void start()} disabled={running}>
+        <Button variant="outline" onClick={() => void start()} disabled={running || access.blocked}>
           <PlusIcon />
           {t("assistant.newConversation")}
         </Button>
@@ -365,7 +438,11 @@ function Chat() {
             <AlertDescription>{translateMessage(error)}</AlertDescription>
           </Alert>
         )}
-        {readOnly ? (
+        {access.foot === "off" || access.foot === "askOwner" ? (
+          <OffBand foot={access.foot} onRead={onReadText} stop={stop} />
+        ) : access.foot === "none" ? (
+          stop && <div>{stop}</div>
+        ) : readOnly ? (
           <div className="flex items-start gap-2 rounded-lg border bg-muted/60 p-3 text-sm" role="status">
             <SmartphoneIcon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
             <p>
@@ -376,7 +453,9 @@ function Chat() {
         ) : chat.ended ? (
           <div className="flex flex-col items-start gap-2 rounded-lg border p-3">
             <p className="text-sm">{t("assistant.ended")}</p>
-            <Button onClick={() => void start(text)}>{t("assistant.startNew")}</Button>
+            <Button onClick={() => void start(text)} disabled={access.blocked}>
+              {t("assistant.startNew")}
+            </Button>
           </div>
         ) : (
           <div className="flex flex-col gap-2">
@@ -387,27 +466,24 @@ function Chat() {
               </p>
             )}
             <Textarea
+              ref={boxRef}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={onKeyDown}
               placeholder={t("assistant.placeholder")}
               aria-label={t("assistant.placeholder")}
+              aria-describedby={locked && access.line ? ACCESS_LINE_ID : undefined}
               maxLength={2000}
               rows={3}
               className="max-h-[min(10rem,25svh)]"
-              disabled={offline}
+              disabled={locked}
             />
             <div className="flex gap-2">
-              <Button onClick={() => void send()} disabled={running || offline || !text.trim()}>
+              <Button onClick={() => void send()} disabled={running || locked || !text.trim()}>
                 {t("assistant.send")}
               </Button>
-              {running && current && (
-                <Button variant="outline" onClick={() => void stopTurn(current)}>
-                  <SquareIcon />
-                  {t("assistant.stop")}
-                </Button>
-              )}
-              {!running && !offline && current && retryOffered(chat) && (
+              {stop}
+              {!running && !locked && current && retryOffered(chat) && (
                 <Button variant="outline" onClick={() => void run(() => retryTurn(current, calendar))}>
                   <RotateCcwIcon />
                   {t("assistant.retry")}
@@ -416,7 +492,7 @@ function Chat() {
             </div>
           </div>
         )}
-        <p className="text-xs text-muted-foreground">{t("assistant.notice")}</p>
+        {access.foot === "chat" && <p className="text-xs text-muted-foreground">{t("assistant.notice")}</p>}
       </section>
     </div>
   );
@@ -430,6 +506,8 @@ interface CardActions {
   /** Sends a chosen date or time as the colleague's next message. */
   say: (words: string) => Promise<void>;
   busy: boolean;
+  /** The assistant is off or may be: only what sends nothing to the AI can be done (AC-133). */
+  blocked: boolean;
 }
 
 function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | null }) {
@@ -485,7 +563,7 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
   useEffect(() => {
     if (waits) ref.current?.focus({ preventScroll: true });
   }, [waits, card]);
-  const busy = !actions || actions.busy;
+  const busy = !actions || actions.busy || actions.blocked;
 
   const frame = (tone: "pending" | "danger" | "done" | "plain", children: ReactNode) => (
     <Card
@@ -656,7 +734,7 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
           <Patient patient={card.patient} />
           <Slot slot={card.slot} />
           {actions && card.undoToken && card.undoUntil !== null && (
-            <Undo until={card.undoUntil} busy={busy} onUndo={() => void actions?.undo(card.undoToken ?? "")} />
+            <Undo until={card.undoUntil} busy={actions.busy} onUndo={() => void actions.undo(card.undoToken ?? "")} />
           )}
           <PatientFile patientId={card.patient.id} />
         </>,
@@ -851,7 +929,11 @@ function ActionLog() {
   if (rows === null) return <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />;
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">{t("assistant.log.empty")}</p>;
   return (
-    <ul className="flex flex-col divide-y rounded-lg border text-sm">
+    <ul
+      className="flex min-h-0 flex-col divide-y overflow-y-auto rounded-lg border text-sm outline-none *:shrink-0 focus-visible:ring-2 focus-visible:ring-ring"
+      tabIndex={0}
+      aria-label={t("assistant.tabs.log")}
+    >
       {rows.map((row, index) => (
         <li key={index} className="flex flex-wrap gap-x-3 gap-y-1 p-3">
           <span className="text-muted-foreground">{formatDate(row.recordedAt, { dateStyle: "medium", ...TIME })}</span>
