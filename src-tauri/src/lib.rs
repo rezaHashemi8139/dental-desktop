@@ -1,6 +1,7 @@
 mod api;
 mod appointments;
 mod assistant;
+mod assistant_access;
 mod assistant_booking;
 mod assistant_dates;
 mod assistant_history;
@@ -57,6 +58,7 @@ mod update;
 mod vault;
 mod work_hours;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -100,6 +102,8 @@ struct AuthState {
     /// When the assistant history was last purged, for the daily purge (`purge_assistant_daily`).
     assistant_purged: Mutex<Option<std::time::Instant>>,
     assistant_server: Arc<dyn assistant_server::AssistantServer>,
+    /// The requests waiting for the assistant's server, by turn id: calling one stops the wait (`cancel_turns`).
+    assistant_requests: Mutex<HashMap<[u8; 16], Box<dyn FnOnce() + Send>>>,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
     /// Colleagues on the local network (lan.rs): runs as the session's user (`refresh_lan`).
@@ -1355,6 +1359,61 @@ async fn assistant_sync(app: &AppHandle) -> assistant_run::Freshness {
     assistant_run::Freshness::NotChecked { last_synced_at: state.syncer.status(&state.session).last_synced_at }
 }
 
+/// The token of the open session, if it is online.
+fn session_token(session: Option<&Session>) -> Option<Zeroizing<String>> {
+    session.and_then(Session::token).map(|token| Zeroizing::new(token.to_owned()))
+}
+
+/// Sends `request` in the session of `token` and waits for its answer, unless `cancel_turns` stops that.
+async fn ask_assistant(
+    state: &AuthState,
+    token: Option<&Zeroizing<String>>,
+    request: assistant_server::Request,
+    timeout: std::time::Duration,
+) -> Result<assistant_server::TurnReply, assistant_server::ServerError> {
+    use assistant_server::ServerError;
+    let (Some(token), Ok(turn)) = (token.cloned(), <[u8; 16]>::try_from(request.turn_id())) else {
+        return Err(ServerError::Unreachable);
+    };
+    let server = Arc::clone(&state.assistant_server);
+    let task = tauri::async_runtime::spawn(async move { server.send(&token, &request, timeout).await });
+    let task_abort = task.inner().abort_handle();
+    state.assistant_requests.lock().unwrap().insert(turn, Box::new(move || task_abort.abort()));
+    let reply = task.await.unwrap_or(Err(ServerError::Unreachable));
+    state.assistant_requests.lock().unwrap().remove(&turn);
+    reply
+}
+
+/// Ends turns this app dropped: stops waiting for their answers and, in the background, tells the
+/// server to end them too (N-7), so none of their content stays there. Without a `token` the
+/// server ends them by itself.
+fn cancel_turns(state: &AuthState, token: Option<Zeroizing<String>>, turns: impl IntoIterator<Item = [u8; 16]>) {
+    for turn in turns {
+        if let Some(stop_waiting) = state.assistant_requests.lock().unwrap().remove(&turn) {
+            stop_waiting();
+        }
+        if let Some(token) = token.clone() {
+            let server = Arc::clone(&state.assistant_server);
+            tauri::async_runtime::spawn(async move { assistant_server::cancel_turn(&*server, &token, turn).await });
+        }
+    }
+}
+
+/// `cancel_turns` in the open session.
+fn cancel_open_turns(state: &AuthState, turns: impl IntoIterator<Item = [u8; 16]>) {
+    let token = session_token(state.session.lock().unwrap().as_ref());
+    cancel_turns(state, token, turns);
+}
+
+/// Acts on a refusal of the assistant's server that concerns the whole app, as `sync_failed` does.
+fn assistant_refused(app: &AppHandle, state: &AuthState, token: &str, error: &assistant_server::ServerError) {
+    match error {
+        assistant_server::ServerError::SessionRejected => end_rejected_session(app, state, token),
+        assistant_server::ServerError::Refused(reason) if reason == api::UPDATE_REQUIRED => update_required_by_server(app, state),
+        _ => {}
+    }
+}
+
 /// Carries a turn on until it waits for the colleague or ends (assistant.rs).
 async fn assistant_drive(
     app: &AppHandle,
@@ -1363,25 +1422,29 @@ async fn assistant_drive(
     mut step: assistant::Step,
 ) -> Result<(), Message> {
     use assistant::Step;
-    use assistant_server::Request;
     let state = app.state::<AuthState>();
-    let server = Arc::clone(&state.assistant_server);
     loop {
         step = match step {
             Step::Send(request) => {
-                let reply = match &request {
-                    Request::StartTurn(start) => server.start_turn(start).await,
-                    Request::SubmitToolResults(results) => server.submit_tool_results(results).await,
-                    Request::CancelTurn { turn_id } => server.cancel_turn(*turn_id).await,
-                };
-                with_conversation(app, Caller::Turn, id, calendar, |c, env| c.on_reply(env, reply))?
+                let timeout = with_conversation(app, Caller::Turn, id, calendar, |c, env| Ok(c.time_left(&request, env.now)))?;
+                // Stopped or replaced meanwhile: nothing is sent.
+                let Some(timeout) = timeout else { return Ok(()) };
+                let token = session_token(state.session.lock().unwrap().as_ref());
+                let reply = ask_assistant(&state, token.as_ref(), request.clone(), timeout).await;
+                let error = reply.as_ref().err().cloned();
+                let next = with_conversation(app, Caller::Turn, id, calendar, |c, env| c.on_reply(env, &request, reply));
+                // Last: it may end the session the turn just used.
+                if let (Some(error), Some(token)) = (error, token) {
+                    assistant_refused(app, &state, &token, &error);
+                }
+                next?
             }
-            Step::NeedsSync => {
+            Step::NeedsSync(turn) => {
                 let freshness = assistant_sync(app).await;
-                with_conversation(app, Caller::Turn, id, calendar, |c, env| c.resume(env, freshness))?
+                with_conversation(app, Caller::Turn, id, calendar, |c, env| c.resume(env, turn, freshness))?
             }
-            Step::Abort(turn_id) => {
-                let _ = server.cancel_turn(turn_id).await;
+            Step::Abort(turn) => {
+                cancel_open_turns(&state, [turn]);
                 return Ok(());
             }
             Step::Hold | Step::Finished => return Ok(()),
@@ -1440,8 +1503,12 @@ async fn send_turn(
     time_zone: &str,
 ) -> Result<(), Message> {
     let role = with_session(&app.state::<AuthState>(), |session| Ok(session.info.role.clone()))?;
-    let step = with_conversation(app, caller, conversation, calendar, |c, env| c.send(env, text, true, &role, language, time_zone))?;
-    assistant_drive(app, conversation, calendar, step).await
+    let (step, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
+        let unanswered = c.drop_unanswered();
+        Ok((c.send(env, text, true, &role, language, time_zone), unanswered))
+    })?;
+    cancel_open_turns(&app.state::<AuthState>(), unanswered);
+    assistant_drive(app, conversation, calendar, step?).await
 }
 
 /// A click on a card's button (`confirm`) or on «انصراف».
@@ -1465,7 +1532,7 @@ async fn decide_card(
     calendar: assistant_dates::Calendar,
 ) -> Result<(), Message> {
     let mut step = with_conversation(app, caller, conversation, calendar, |c, env| c.decide(env, token, confirm, None))?;
-    if step == assistant::Step::NeedsSync {
+    if matches!(step, assistant::Step::NeedsSync(_)) {
         let freshness = assistant_sync(app).await;
         step = with_conversation(app, caller, conversation, calendar, |c, env| c.decide(env, token, confirm, Some(freshness)))?;
     }
@@ -1491,7 +1558,7 @@ async fn recheck_card(
     calendar: assistant_dates::Calendar,
 ) -> Result<(), Message> {
     let mut step = with_conversation(app, caller, conversation, calendar, |c, env| c.recheck(env, token, None))?;
-    if step == assistant::Step::NeedsSync {
+    if matches!(step, assistant::Step::NeedsSync(_)) {
         let freshness = assistant_sync(app).await;
         step = with_conversation(app, caller, conversation, calendar, |c, env| c.recheck(env, token, Some(freshness)))?;
     }
@@ -1505,7 +1572,7 @@ async fn assistant_retry(app: AppHandle, conversation: String, calendar: assista
 }
 
 async fn retry_turn(app: &AppHandle, caller: Caller<'_>, conversation: &str, calendar: assistant_dates::Calendar) -> Result<(), Message> {
-    let request = with_conversation(app, caller, conversation, calendar, |c, _| Ok(c.retry()))?;
+    let request = with_conversation(app, caller, conversation, calendar, |c, env| Ok(c.retry(env.now)))?;
     match request {
         Some(request) => assistant_drive(app, conversation, calendar, assistant::Step::Send(request)).await,
         None => Ok(()),
@@ -1514,15 +1581,13 @@ async fn retry_turn(app: &AppHandle, caller: Caller<'_>, conversation: &str, cal
 
 /// «توقف»: ends the running turn (FR-44).
 #[tauri::command]
-async fn assistant_stop(app: AppHandle, conversation: String) -> Result<(), Message> {
-    stop_turn(&app, Caller::Desktop, &conversation).await
+fn assistant_stop(app: AppHandle, conversation: String) -> Result<(), Message> {
+    stop_turn(&app, Caller::Desktop, &conversation)
 }
 
-async fn stop_turn(app: &AppHandle, caller: Caller<'_>, conversation: &str) -> Result<(), Message> {
+fn stop_turn(app: &AppHandle, caller: Caller<'_>, conversation: &str) -> Result<(), Message> {
     let turn = with_conversation(app, caller, conversation, assistant_dates::Calendar::Persian, |c, _| Ok(c.stop()))?;
-    if let Some(turn_id) = turn {
-        let _ = Arc::clone(&app.state::<AuthState>().assistant_server).cancel_turn(turn_id).await;
-    }
+    cancel_open_turns(&app.state::<AuthState>(), turn);
     Ok(())
 }
 
@@ -1536,6 +1601,43 @@ fn undo_booking(app: &AppHandle, caller: Caller, conversation: &str, token: &str
     with_conversation(app, caller, conversation, assistant_dates::Calendar::Persian, |c, env| c.undo(env, token))?;
     request_sync(app);
     Ok(())
+}
+
+/// The token for a call about the clinic's use of the assistant: a full, unlocked, online session whose
+/// role has `ai.use`, and with `owner_only` the clinic owner's. The server checks the owner again.
+fn assistant_access_token(session: &Session, owner_only: bool) -> Result<Zeroizing<String>, Message> {
+    require_fresh(session, roles::AI_USE)?;
+    if owner_only && !session.info.is_owner {
+        return Err(Message::new(assistant_access::OWNER_ONLY));
+    }
+    session_token(Some(session)).ok_or_else(|| Message::new("assistant.offline"))
+}
+
+/// Whether the clinic can use the assistant now and, if not, why; for the owner also the text to
+/// show before turning it on.
+#[tauri::command]
+async fn assistant_access(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    language: String,
+) -> Result<assistant_access::AssistantAccess, Message> {
+    let token = with_session(&state, |session| assistant_access_token(session, false))?;
+    assistant_access::get(&state.ctx, &token, &language).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// Turns the assistant on for the clinic, with the disclosure the owner read, or off without one.
+/// Returns whether it is on now.
+#[tauri::command]
+async fn assistant_set_enabled(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    enabled: bool,
+    disclosure: Option<assistant_access::AcceptedDisclosure>,
+) -> Result<bool, Message> {
+    let token = with_session(&state, |session| assistant_access_token(session, true))?;
+    assistant_access::set_enabled(&state.ctx, &token, enabled, disclosure)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
 /// Drops assistant history past its keeping time (db-design: at login, after a restore, daily).
@@ -1585,13 +1687,14 @@ fn assistant_messages(state: State<'_, AuthState>, conversation: String) -> Resu
 #[tauri::command]
 fn assistant_delete_conversation(state: State<'_, AuthState>, conversation: String) -> Result<(), Message> {
     let key = conversation_id(&conversation)?;
-    with_session(&state, |session| {
+    let deleted = with_session(&state, |session| {
         Caller::Desktop.check_conversation(&key, attached_phone(&state, &key).as_ref())?;
         require_fresh(session, roles::AI_USE)?;
         assistant_history::delete(&session.db, &conversation, &session.info.user_id)?;
-        state.assistant.lock().unwrap().of(&session.info.user_id, session.data_epoch()).remove(&key);
-        Ok(())
-    })
+        Ok(state.assistant.lock().unwrap().of(&session.info.user_id, session.data_epoch()).remove(&key))
+    })?;
+    cancel_open_turns(&state, deleted.and_then(|conversation| conversation.open_turn()));
+    Ok(())
 }
 
 /// The assistant's action log (FR-53): `ai.audit`; patient names only with `patients.view`.
@@ -2062,7 +2165,7 @@ fn take_session(state: &AuthState) -> Option<Session> {
 /// `take_session`, if `ends` says so of the open session. Every way a login ends goes through here.
 fn take_session_if(state: &AuthState, ends: impl Fn(&Session) -> bool) -> Option<Session> {
     let session = take_after_phone(&state.session, || end_phone(state), ends)?;
-    forget_assistant(state);
+    forget_assistant(state, session_token(Some(&session)));
     Some(session)
 }
 
@@ -2081,9 +2184,11 @@ fn take_after_phone(
     session.lock().unwrap().take_if(|session| ends(session))
 }
 
-/// Drops every live assistant conversation: handles, tokens, undo entries and turn state.
-fn forget_assistant(state: &AuthState) {
-    state.assistant.lock().unwrap().clear();
+/// Drops every live assistant conversation: handles, tokens, undo entries and turn state. The server
+/// is told to drop their open turns too, in the session of `token`.
+fn forget_assistant(state: &AuthState, token: Option<Zeroizing<String>>) {
+    let turns = state.assistant.lock().unwrap().clear();
+    cancel_turns(state, token, turns);
 }
 
 /// Locks the open login: the lock screen shows, and clinic data stays closed
@@ -2091,16 +2196,16 @@ fn forget_assistant(state: &AuthState) {
 /// goes on; the kept password is wiped (`Session::lock`). Only a full session can be locked.
 #[tauri::command]
 fn lock_session(state: State<'_, AuthState>) -> Result<SessionInfo, Message> {
-    let info = {
+    let (info, token) = {
         let mut guard = state.session.lock().unwrap();
         let session = guard.as_mut().ok_or_else(|| Message::new("errors.notLoggedIn"))?;
         session.lock();
-        session.info.clone()
+        (session.info.clone(), session_token(Some(session)))
     };
     // Before its waiting card is forgotten, so that is marked expired (mobile FR-17, FR-29b).
     end_phone(&state);
     // Open cards and turns are dropped (AC-68).
-    forget_assistant(&state);
+    forget_assistant(&state, token);
     refresh_lan(&state);
     Ok(info)
 }
@@ -2461,6 +2566,7 @@ impl phone_bridge::Host for BridgeHost {
 
     fn connected(&self, phone: &phone_bridge::Phone) -> Option<phone_channel::Conversation> {
         let state = self.0.state::<AuthState>();
+        let mut dropped = None;
         // FR-22: the colleague's latest phone conversation, if still open (desktop FR-16, 60 min idle).
         let found = with_session(&state, |session| {
             require_fresh(session, roles::AI_USE)?;
@@ -2478,13 +2584,14 @@ impl phone_bridge::Host for BridgeHost {
                         return Ok(None);
                     }
                     // A card of it may wait on this computer, which is read-only from now on.
-                    live.void_buttons(&session.db, &id, user_id, now)?;
+                    dropped = live.void_buttons(&session.db, &id, user_id, now)?;
                     id
                 }
             };
             let messages = assistant_history::open(&session.db, &hex::encode(id), user_id)?;
             Ok(Some((id, phone_channel::Conversation::newest(hex::encode(id), messages))))
         });
+        cancel_open_turns(&state, dropped);
         let (id, conversation) = found.inspect_err(|e| eprintln!("Phone conversation not opened: {}", e.key)).ok().flatten()?;
         phone.attach(id);
         self.conversation_changed(id);
@@ -2544,12 +2651,16 @@ impl phone_bridge::Host for BridgeHost {
     fn detached(&self, conversation: [u8; 16]) {
         let state = self.0.state::<AuthState>();
         // Also while the session is locking: not `with_session`.
+        let mut dropped = None;
         if let Some(session) = state.session.lock().unwrap().as_ref() {
             let mut live = state.assistant.lock().unwrap();
-            if let Err(e) = live.void_buttons(&session.db, &conversation, &session.info.user_id, clock::now_millis()) {
-                eprintln!("Waiting phone card not marked expired: {}", e.key);
-            }
+            dropped = live
+                .void_buttons(&session.db, &conversation, &session.info.user_id, clock::now_millis())
+                .inspect_err(|e| eprintln!("Waiting phone card not marked expired: {}", e.key))
+                .ok()
+                .flatten();
         }
+        cancel_open_turns(&state, dropped);
         self.conversation_changed(conversation);
     }
 }
@@ -2598,7 +2709,7 @@ async fn phone_request(app: &AppHandle, phone: &phone_bridge::Phone, request: ph
         FromPhone::Decide { token, confirm } => decide_card(app, caller, &conversation, &token, confirm, calendar).await,
         FromPhone::Recheck { token } => recheck_card(app, caller, &conversation, &token, calendar).await,
         FromPhone::Retry => retry_turn(app, caller, &conversation, calendar).await,
-        FromPhone::Stop => stop_turn(app, caller, &conversation).await,
+        FromPhone::Stop => stop_turn(app, caller, &conversation),
         FromPhone::Undo { token } => undo_booking(app, caller, &conversation, &token),
         _ => Ok(()),
     }
@@ -2962,6 +3073,7 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let api = api::Api::new(settings::server_url(&data_dir));
             let watcher = Watcher::new(api.clone());
+            let assistant_server = assistant_server::server(&api);
             let ctx = Context::new(data_dir.clone(), api);
             let handle = app.handle().clone();
             let lan = lan::Lan::new(data_dir.clone(), ctx.signing_public_key, move |colleagues| {
@@ -2978,7 +3090,8 @@ pub fn run() {
                 syncer: sync::Syncer::new(),
                 assistant: Mutex::new(assistant::Live::default()),
                 assistant_purged: Mutex::new(None),
-                assistant_server: assistant_server::server(),
+                assistant_server,
+                assistant_requests: Mutex::new(HashMap::new()),
                 phone: std::sync::OnceLock::new(),
             });
             let handle = app.handle().clone();
@@ -3051,6 +3164,8 @@ pub fn run() {
             list_appointments,
             save_appointment,
             delete_appointment,
+            assistant_access,
+            assistant_set_enabled,
             assistant_new_conversation,
             assistant_send,
             assistant_decide,

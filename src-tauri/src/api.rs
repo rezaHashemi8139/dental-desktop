@@ -390,6 +390,53 @@ impl Api {
         self.call("BillingService", "CancelPayment", &proto::CancelPaymentRequest { id }, Some(token)).await
     }
 
+    // --- The assistant (assistant_server.rs, assistant_access.rs) ---
+
+    pub async fn start_turn(
+        &self,
+        token: &str,
+        request: &proto::StartTurnRequest,
+        timeout: Duration,
+    ) -> Result<proto::StartTurnResponse, ApiError> {
+        self.call_with_timeout("AssistantService", "StartTurn", request, Some(token), timeout).await
+    }
+
+    pub async fn submit_tool_results(
+        &self,
+        token: &str,
+        request: &proto::SubmitToolResultsRequest,
+        timeout: Duration,
+    ) -> Result<proto::SubmitToolResultsResponse, ApiError> {
+        self.call_with_timeout("AssistantService", "SubmitToolResults", request, Some(token), timeout).await
+    }
+
+    pub async fn cancel_turn(
+        &self,
+        token: &str,
+        request: &proto::CancelTurnRequest,
+        timeout: Duration,
+    ) -> Result<proto::CancelTurnResponse, ApiError> {
+        self.call_with_timeout("AssistantService", "CancelTurn", request, Some(token), timeout).await
+    }
+
+    /// Whether the session's clinic can use the assistant now. Any member may call it.
+    pub async fn get_assistant_access(
+        &self,
+        token: &str,
+        request: &proto::GetAssistantAccessRequest,
+    ) -> Result<proto::GetAssistantAccessResponse, ApiError> {
+        self.call("AssistantService", "GetAssistantAccess", request, Some(token)).await
+    }
+
+    /// Turns the assistant on or off for the session's clinic. The clinic owner only.
+    pub async fn set_clinic_ai_enabled(
+        &self,
+        token: &str,
+        request: &proto::SetClinicAiEnabledRequest,
+    ) -> Result<proto::SetClinicAiEnabledResponse, ApiError> {
+        self.call("AssistantService", "SetClinicAiEnabled", request, Some(token)).await
+    }
+
     pub async fn get_language(&self, code: &str) -> Result<proto::GetLanguageResponse, ApiError> {
         let request = proto::GetLanguageRequest { code: code.to_owned() };
         self.call("LanguageService", "GetLanguage", &request, None).await

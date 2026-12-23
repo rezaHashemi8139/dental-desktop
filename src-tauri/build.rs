@@ -7,6 +7,7 @@ const DEFAULT_PROTO_DIR: &str = "../../dental-server/proto";
 const VENDOR_PROTO_DIR: &str = "proto-vendor/protovalidate";
 
 const PROTO_FILES: &[&str] = &[
+    "dental/v1/assistant.proto",
     "dental/v1/auth.proto",
     "dental/v1/billing.proto",
     "dental/v1/crypto.proto",
@@ -19,6 +20,19 @@ const PROTO_FILES: &[&str] = &[
     "dental/v1/subscription.proto",
     "dental/v1/supplier.proto",
     "dental/v1/sync.proto",
+];
+
+/// Messages the assistant's test server reads from its script and writes to its log as JSON (assistant_server.rs).
+const ASSISTANT_MESSAGES: &[&str] = &[
+    "StartTurnRequest",
+    "SubmitToolResultsRequest",
+    "CancelTurnRequest",
+    "AssistantAttachment",
+    "AssistantContextMessage",
+    "AssistantRoleSnapshot",
+    "AssistantClientContext",
+    "AssistantToolCall",
+    "AssistantToolResult",
 ];
 
 fn main() {
@@ -36,7 +50,14 @@ fn compile_protos() {
     let descriptors = protox::compile(PROTO_FILES, [proto_dir.as_path(), VENDOR_PROTO_DIR.as_ref()]).unwrap_or_else(|e| {
         panic!("compiling protos from {} failed (set DENTAL_PROTO_DIR?): {e:?}", proto_dir.display())
     });
-    prost_build::Config::new()
+    let mut config = prost_build::Config::new();
+    for message in ASSISTANT_MESSAGES {
+        config.type_attribute(
+            format!("dental.v1.{message}"),
+            "#[derive(serde::Serialize, serde::Deserialize)] #[serde(rename_all = \"camelCase\")]",
+        );
+    }
+    config
         .compile_fds(descriptors)
         .expect("generating Rust code from protos failed");
 }

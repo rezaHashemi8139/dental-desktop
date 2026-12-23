@@ -1,74 +1,43 @@
-//! The desktop's side of the assistant's turn contract with the server
-//! (`AssistantService`: StartTurn, SubmitToolResults, CancelTurn; contract draft rev. 3 in
-//! company/projects/dental-server/ai-gateway/proto-contract-draft.md).
+//! The desktop's side of the assistant's turn contract with the server (`AssistantService` in
+//! dental-server's `assistant.proto`: StartTurn, SubmitToolResults, CancelTurn).
 //!
-//! The gateway is not built yet and its proto is not in dental-server, so the types here
-//! mirror the draft by hand and every call goes through `AssistantServer`. Tests and dev
-//! builds use `ScriptedServer`, which release builds do not contain; the real client
-//! (api.rs, prost types) replaces `NoServer` in `server()` when the proto lands.
+//! Requests are the generated messages. A reply is checked here before the turn engine
+//! (assistant.rs) sees it, as a `TurnReply`. Every call goes through `AssistantServer`: `Gateway`
+//! is the real server, over the app's own connection (api.rs). Tests and dev builds can use
+//! `ScriptedServer`, which release builds do not contain.
 
 #[cfg(any(test, debug_assertions))]
 use std::collections::{HashMap, VecDeque};
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 #[cfg(any(test, debug_assertions))]
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ContextRole {
-    User,
-    Assistant,
-}
+use crate::api::{Api, ApiError, UNAUTHENTICATED};
+use crate::auth;
+use crate::proto;
 
-/// A recent message of the conversation, text only, assistant text in handle form (FR-43).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContextMessage {
-    pub role: ContextRole,
-    pub text: String,
-}
+pub use crate::proto::{
+    AssistantCalendar as ContextCalendar, AssistantClientContext as ClientContext, AssistantContextMessage as ContextMessage,
+    AssistantContextRole as ContextRole, AssistantToolCall as ToolCall, AssistantToolResult as ToolResult,
+    AssistantToolResultStatus as ResultStatus,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ContextCalendar {
-    Persian,
-    Gregorian,
-    Islamic,
-}
-
-/// The desktop's clock and calendar for the model; the server does no date logic with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientContext {
-    /// "YYYY-MM-DDTHH:MM", Gregorian, local.
-    pub local_date_time: String,
-    pub utc_offset_minutes: i32,
-    /// IANA name from the web view, a hint only; may be empty.
-    pub time_zone: String,
-    /// 1 Monday .. 7 Sunday.
-    pub iso_weekday: u32,
-    pub calendar: ContextCalendar,
-    /// Today in `calendar`, "YYYY-MM-DD".
-    pub calendar_date: String,
-    pub language: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StartTurn {
-    pub turn_id: [u8; 16],
-    pub conversation_id: [u8; 16],
-    pub text: String,
-    pub context: Vec<ContextMessage>,
-    pub allowed_tools: Vec<String>,
-    pub tool_catalog_version: u32,
-    /// "manager", "staff" or 32 hex digits; audit only. No role name (SEC-008 R6).
-    pub role_id: String,
-    pub client_context: ClientContext,
-}
+/// The longest wait for one answer: the server ends a step after 110 s, plus the trip. A request
+/// never outlasts what is left of its turn (`Conversation::time_left`).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(115);
+/// Cancelling is best effort: the server drops a turn nobody continues by itself.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Contract limits of one step: calls, and the length of a call id.
+const MAX_STEP_CALLS: usize = 5;
+const MAX_CALL_ID_CHARS: usize = 64;
+/// What a server answer that breaks the contract counts as; no text of its own.
+const INVALID_REPLY: &str = "invalid_reply";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,19 +48,15 @@ pub enum TurnStatus {
     Cancelled,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolCall {
-    pub call_id: String,
-    pub name: String,
-    pub arguments_json: String,
-}
-
-/// The state of a turn after its latest step.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The state of a turn after its latest step, checked (`TryFrom<proto::AssistantTurn>`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnReply {
+    /// The turn the server says this is about; the engine compares it with the one it asked for.
+    #[serde(skip)]
+    pub turn_id: Vec<u8>,
     pub status: TurnStatus,
+    #[serde(default)]
     pub step: u32,
     #[serde(default)]
     pub assistant_message: String,
@@ -99,91 +64,164 @@ pub struct TurnReply {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default)]
     pub failure_reason: String,
-    #[serde(default)]
-    pub transcript: String,
     /// Unix milliseconds, server time: no confirmed write after this, minus a margin.
     pub expires_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ResultStatus {
-    Succeeded,
-    Denied,
-    ConfirmationRequired,
-    Cancelled,
-    Failed,
-}
+impl TryFrom<proto::AssistantTurn> for TurnReply {
+    type Error = ServerError;
 
-/// One call's result: no patient field, ever (contract 1.5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolResult {
-    pub call_id: String,
-    pub status: ResultStatus,
-    /// Only for `Succeeded`: a JSON object of the tool's result schema.
-    pub result_json: String,
-    /// A permission key for `Denied`, "skipped", "unknown_handle", ...
-    pub error_code: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolResults {
-    pub turn_id: [u8; 16],
-    pub step: u32,
-    pub results: Vec<ToolResult>,
+    fn try_from(turn: proto::AssistantTurn) -> Result<Self, ServerError> {
+        let invalid = || ServerError::Refused(INVALID_REPLY.into());
+        let status = match turn.status() {
+            proto::AssistantTurnStatus::Completed => TurnStatus::Completed,
+            proto::AssistantTurnStatus::ToolCallsRequired => TurnStatus::ToolCallsRequired,
+            proto::AssistantTurnStatus::Failed => TurnStatus::Failed,
+            proto::AssistantTurnStatus::Cancelled => TurnStatus::Cancelled,
+            proto::AssistantTurnStatus::Unspecified => return Err(invalid()),
+        };
+        // Results and the action log are kept per call id, so each must be usable and its own.
+        let mut ids = HashSet::new();
+        let calls_valid = turn.tool_calls.len() <= MAX_STEP_CALLS
+            && turn.tool_calls.iter().all(|c| (1..=MAX_CALL_ID_CHARS).contains(&c.call_id.chars().count()) && ids.insert(&c.call_id));
+        if !calls_valid {
+            return Err(invalid());
+        }
+        Ok(Self {
+            turn_id: turn.turn_id,
+            status,
+            step: turn.step,
+            assistant_message: turn.assistant_message,
+            tool_calls: turn.tool_calls,
+            failure_reason: turn.failure_reason,
+            // Missing: already over, so no write runs on it.
+            expires_at: turn.expires_at.map_or(0, |t| t.seconds.saturating_mul(1000).saturating_add(i64::from(t.nanos) / 1_000_000)),
+        })
+    }
 }
 
 /// Why a call to the server gave no turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerError {
-    /// No connection, or no answer in time: the same request may be sent again.
+    /// No connection, no answer in time, or the server is failing: the same request may be sent again.
     Unreachable,
-    /// A refusal with the server's stable reason ("ai_turn_expired", "subscription_required", ...).
+    /// The server no longer accepts the session's token. The app logs in again by itself if it can
+    /// (`end_rejected_session`); a turn belongs to the user and computer, so the same request may
+    /// then be sent again.
+    SessionRejected,
+    /// A refusal with the server's stable reason ("ai_turn_expired", ...).
     Refused(String),
+}
+
+impl From<ApiError> for ServerError {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::Network(_) => ServerError::Unreachable,
+            ApiError::Server { reason, .. } if reason == UNAUTHENTICATED => ServerError::SessionRejected,
+            ApiError::Server { code, reason } if auth::server_unavailable(&code) && !reason.starts_with("ai_") => {
+                ServerError::Unreachable
+            }
+            ApiError::Server { reason, .. } => ServerError::Refused(reason),
+        }
+    }
+}
+
+/// A request to the server: what the caller sends next, and what tests and the dev log record.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "rpc", rename_all = "camelCase")]
+pub enum Request {
+    StartTurn(proto::StartTurnRequest),
+    SubmitToolResults(proto::SubmitToolResultsRequest),
+    CancelTurn(proto::CancelTurnRequest),
+}
+
+impl Request {
+    pub fn cancel(turn_id: [u8; 16]) -> Self {
+        Request::CancelTurn(proto::CancelTurnRequest { turn_id: turn_id.to_vec() })
+    }
+
+    /// The turn it is about.
+    pub fn turn_id(&self) -> &[u8] {
+        match self {
+            Request::StartTurn(start) => &start.turn_id,
+            Request::SubmitToolResults(results) => &results.turn_id,
+            Request::CancelTurn(cancel) => &cancel.turn_id,
+        }
+    }
+
+    /// The step it answers; 0 for a start. The model's next reply is one step further.
+    pub fn step(&self) -> u32 {
+        match self {
+            Request::SubmitToolResults(results) => results.step,
+            Request::StartTurn(_) | Request::CancelTurn(_) => 0,
+        }
+    }
 }
 
 pub type Reply<'a> = Pin<Box<dyn Future<Output = Result<TurnReply, ServerError>> + Send + 'a>>;
 
-/// The server's `AssistantService` as the desktop uses it.
+/// The server's turns as the desktop uses them.
 pub trait AssistantServer: Send + Sync {
-    fn start_turn<'a>(&'a self, request: &'a StartTurn) -> Reply<'a>;
-    fn submit_tool_results<'a>(&'a self, request: &'a ToolResults) -> Reply<'a>;
-    fn cancel_turn<'a>(&'a self, turn_id: [u8; 16]) -> Reply<'a>;
+    /// Sends `request` in the session of `token` and waits for the turn's state, at most `timeout`.
+    fn send<'a>(&'a self, token: &'a str, request: &'a Request, timeout: Duration) -> Reply<'a>;
 }
 
-/// A request to the server: what the caller sends next, and what tests and the dev log record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "rpc", rename_all = "camelCase")]
-pub enum Request {
-    StartTurn(StartTurn),
-    SubmitToolResults(ToolResults),
-    CancelTurn { turn_id: [u8; 16] },
+/// Ends a turn on the server, so it makes no further model call and deletes the turn's content.
+/// Best effort: a turn it misses ends there by itself.
+pub async fn cancel_turn(server: &dyn AssistantServer, token: &str, turn_id: [u8; 16]) {
+    if let Err(e) = server.send(token, &Request::cancel(turn_id), CANCEL_TIMEOUT).await {
+        eprintln!("Assistant turn not cancelled on the server: {}", log_text(&e));
+    }
+}
+
+/// `error` for the log: a stable code only, since a refusal's text comes from outside.
+fn log_text(error: &ServerError) -> &str {
+    match error {
+        ServerError::Unreachable => "unreachable",
+        ServerError::SessionRejected => UNAUTHENTICATED,
+        ServerError::Refused(reason) if reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => reason,
+        ServerError::Refused(_) => "refused",
+    }
+}
+
+/// The real server.
+struct Gateway(Api);
+
+impl AssistantServer for Gateway {
+    fn send<'a>(&'a self, token: &'a str, request: &'a Request, timeout: Duration) -> Reply<'a> {
+        Box::pin(async move {
+            let turn = match request {
+                Request::StartTurn(start) => self.0.start_turn(token, start, timeout).await?.turn,
+                Request::SubmitToolResults(results) => self.0.submit_tool_results(token, results, timeout).await?.turn,
+                Request::CancelTurn(cancel) => self.0.cancel_turn(token, cancel, timeout).await?.turn,
+            };
+            turn.ok_or_else(|| ServerError::Refused(INVALID_REPLY.into()))?.try_into()
+        })
+    }
 }
 
 #[cfg(test)]
 pub use scripted::{ScriptedReply, ScriptedServer, ScriptedTurn};
 
-/// The server the app talks to: none until the gateway exists. In dev builds only,
-/// `DENTAL_AI_FAKE_SCRIPT` names a script (a JSON list of `ScriptedTurn`) and
-/// `DENTAL_AI_FAKE_LOG` a file that gets every request as one JSON line (QA H-1, Q-4).
-pub fn server() -> Arc<dyn AssistantServer> {
+/// The server the app talks to. In dev builds only, `DENTAL_AI_FAKE_SCRIPT` names a script (a JSON
+/// list of `ScriptedTurn`) that answers instead, and `DENTAL_AI_FAKE_LOG` a file that gets every
+/// request as one JSON line (QA H-1, Q-4).
+pub fn server(api: &Api) -> Arc<dyn AssistantServer> {
     #[cfg(debug_assertions)]
     if let Some(fake) = scripted::from_env() {
         return Arc::new(fake);
     }
-    Arc::new(NoServer)
+    Arc::new(Gateway(api.clone()))
 }
 
 #[cfg(any(test, debug_assertions))]
 mod scripted {
     use super::*;
-    use std::time::Duration;
 
     /// One scripted turn: its replies in order (the first answers StartTurn). Arguments may
     /// name `{{h0}}`, `{{h1}}`, ...: the handles in the order they first appeared in this
-    /// conversation's results, since handles are random.
+    /// conversation's results, since handles are random. Turn ids and steps are filled in as
+    /// the real server does.
     #[derive(Debug, Clone, Default, Deserialize)]
     pub struct ScriptedTurn {
         pub replies: Vec<ScriptedReply>,
@@ -226,7 +264,7 @@ mod scripted {
         }
 
         #[cfg(test)]
-    pub fn requests(&self) -> Vec<Request> {
+        pub fn requests(&self) -> Vec<Request> {
             self.state.lock().unwrap().requests.clone()
         }
 
@@ -245,20 +283,24 @@ mod scripted {
         }
 
         /// The reply to `request`, and how long the script holds it back.
-        fn answer(&self, request: Request, first: bool) -> (Duration, Result<TurnReply, ServerError>) {
+        fn answer(&self, request: &Request) -> (Duration, Result<TurnReply, ServerError>) {
             let mut state = self.state.lock().unwrap();
-            let key = serde_json::to_string(&request).unwrap_or_default();
+            let key = serde_json::to_string(request).unwrap_or_default();
             self.record(&mut state, request.clone());
             if let Some(earlier) = state.answered.get(&key) {
                 return (Duration::ZERO, earlier.clone());
             }
-            if let Request::SubmitToolResults(results) = &request {
-                for result in &results.results {
-                    collect_handles(&result.result_json, &mut state.handles);
+            match request {
+                Request::StartTurn(_) => state.current = state.turns.pop_front().unwrap_or_default().replies.into(),
+                Request::SubmitToolResults(results) => {
+                    for result in &results.results {
+                        collect_handles(&result.result_json, &mut state.handles);
+                    }
                 }
-            }
-            if first {
-                state.current = state.turns.pop_front().unwrap_or_default().replies.into();
+                Request::CancelTurn(_) => {
+                    state.current.clear();
+                    return (Duration::ZERO, Ok(cancelled(request)));
+                }
             }
             let mut delay = Duration::ZERO;
             while let Some(ScriptedReply::DelayMs(ms)) = state.current.front() {
@@ -272,6 +314,8 @@ mod scripted {
                             call.arguments_json = call.arguments_json.replace(&format!("{{{{h{index}}}}}"), handle);
                         }
                     }
+                    reply.turn_id = request.turn_id().to_vec();
+                    reply.step = request.step() + 1;
                     Ok(reply)
                 }
                 Some(ScriptedReply::Refuse(reason)) => Err(ServerError::Refused(reason)),
@@ -284,9 +328,15 @@ mod scripted {
         }
     }
 
-    async fn wait(delay: Duration) {
-        if !delay.is_zero() {
-            let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(delay)).await;
+    fn cancelled(request: &Request) -> TurnReply {
+        TurnReply {
+            turn_id: request.turn_id().to_vec(),
+            status: TurnStatus::Cancelled,
+            step: 0,
+            assistant_message: String::new(),
+            tool_calls: Vec::new(),
+            failure_reason: String::new(),
+            expires_at: 0,
         }
     }
 
@@ -299,36 +349,14 @@ mod scripted {
     }
 
     impl AssistantServer for ScriptedServer {
-        fn start_turn<'a>(&'a self, request: &'a StartTurn) -> Reply<'a> {
-            let (delay, reply) = self.answer(Request::StartTurn(request.clone()), true);
+        fn send<'a>(&'a self, _: &'a str, request: &'a Request, _: Duration) -> Reply<'a> {
+            let (delay, reply) = self.answer(request);
             Box::pin(async move {
-                wait(delay).await;
+                if !delay.is_zero() {
+                    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(delay)).await;
+                }
                 reply
             })
-        }
-
-        fn submit_tool_results<'a>(&'a self, request: &'a ToolResults) -> Reply<'a> {
-            let (delay, reply) = self.answer(Request::SubmitToolResults(request.clone()), false);
-            Box::pin(async move {
-                wait(delay).await;
-                reply
-            })
-        }
-
-        fn cancel_turn<'a>(&'a self, turn_id: [u8; 16]) -> Reply<'a> {
-            let mut state = self.state.lock().unwrap();
-            self.record(&mut state, Request::CancelTurn { turn_id });
-            state.current.clear();
-            let reply = TurnReply {
-                status: TurnStatus::Cancelled,
-                step: 0,
-                assistant_message: String::new(),
-                tool_calls: Vec::new(),
-                failure_reason: String::new(),
-                transcript: String::new(),
-                expires_at: 0,
-            };
-            Box::pin(async move { Ok(reply) })
         }
     }
 
@@ -341,7 +369,7 @@ mod scripted {
         fn a_delay_holds_back_the_next_reply() {
             let script = r#"[{"replies":[{"delayMs":1500},{"delayMs":500},{"refuse":"ai_disabled"}]}]"#;
             let server = ScriptedServer::new(serde_json::from_str(script).unwrap());
-            let (delay, reply) = server.answer(Request::CancelTurn { turn_id: [1; 16] }, true);
+            let (delay, reply) = server.answer(&Request::StartTurn(proto::StartTurnRequest::default()));
             assert_eq!(delay, Duration::from_millis(2000));
             assert!(matches!(reply, Err(ServerError::Refused(reason)) if reason == "ai_disabled"));
         }
@@ -364,20 +392,244 @@ mod scripted {
     }
 }
 
-/// No server: what a build gets until the gateway exists. Every turn says the assistant is
-/// not available, as the real server does for a clinic it is not enabled for.
-pub struct NoServer;
+/// A stand-in for dental-server on loopback, for the tests of what really goes over the connection.
+/// It keeps the contract's rule for repeats: the same request again gets the stored reply, other
+/// content under the same turn id and step is refused.
+#[cfg(test)]
+pub mod loopback {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
 
-impl AssistantServer for NoServer {
-    fn start_turn<'a>(&'a self, _: &'a StartTurn) -> Reply<'a> {
-        Box::pin(async { Err(ServerError::Refused("ai_disabled".into())) })
+    use prost::Message as _;
+
+    #[derive(Clone)]
+    pub enum Answer {
+        Turn(proto::AssistantTurn),
+        /// A Connect error: its code and reason.
+        Error(&'static str, String),
+        /// The connection closes without an answer, before the server took the request.
+        Drop,
+        /// The server took the request and stored its reply, but the answer is lost on the way.
+        LoseReply(proto::AssistantTurn),
+        /// Any other message, for calls outside a turn.
+        Message(Vec<u8>),
+        /// The connection stays open without an answer.
+        Silence,
     }
 
-    fn submit_tool_results<'a>(&'a self, _: &'a ToolResults) -> Reply<'a> {
-        Box::pin(async { Err(ServerError::Refused("ai_disabled".into())) })
+    pub struct Received {
+        pub method: String,
+        pub authorization: String,
+        pub body: Vec<u8>,
     }
 
-    fn cancel_turn<'a>(&'a self, _: [u8; 16]) -> Reply<'a> {
-        Box::pin(async { Err(ServerError::Refused("ai_turn_not_found".into())) })
+    #[derive(Default)]
+    struct State {
+        script: VecDeque<Answer>,
+        received: Vec<Received>,
+        /// Request body and reply per method, turn id and step.
+        stored: HashMap<(String, Vec<u8>, u32), (Vec<u8>, proto::AssistantTurn)>,
+        /// Connections left open without an answer.
+        silent: Vec<TcpStream>,
+    }
+
+    pub struct Loopback {
+        pub api: Api,
+        state: Arc<Mutex<State>>,
+    }
+
+    impl Loopback {
+        pub fn new(script: Vec<Answer>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let api = Api::new(format!("http://{}", listener.local_addr().unwrap()));
+            let state = Arc::new(Mutex::new(State { script: script.into(), ..State::default() }));
+            let shared = Arc::clone(&state);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    serve(stream.unwrap(), &shared);
+                }
+            });
+            Self { api, state }
+        }
+
+        pub fn server(&self) -> impl AssistantServer {
+            Gateway(self.api.clone())
+        }
+
+        /// Adds the next answer of the script.
+        pub fn push(&self, answer: Answer) {
+            self.state.lock().unwrap().script.push_back(answer);
+        }
+
+        /// What arrived so far, oldest first.
+        pub fn received(&self) -> Vec<Received> {
+            std::mem::take(&mut self.state.lock().unwrap().received)
+        }
+
+        /// How many answers of the script are left: a repeat takes none.
+        pub fn left(&self) -> usize {
+            self.state.lock().unwrap().script.len()
+        }
+    }
+
+    fn serve(mut stream: TcpStream, state: &Mutex<State>) {
+        let request = read_request(&stream);
+        let key = key_of(&request);
+        let body = request.body.clone();
+        let mut state = state.lock().unwrap();
+        state.received.push(request);
+        let known = key.as_ref().and_then(|key| state.stored.get(key)).cloned();
+        let answer = match known {
+            Some((earlier, turn)) if earlier == body => Answer::Turn(turn),
+            Some(_) => Answer::Error("already_exists", "ai_turn_id_conflict".into()),
+            None => state.script.pop_front().unwrap_or(Answer::Error("unavailable", "unavailable".into())),
+        };
+        if let (Answer::Turn(turn) | Answer::LoseReply(turn), Some(key)) = (&answer, key) {
+            state.stored.insert(key, (body, turn.clone()));
+        }
+        match answer {
+            // The three responses have the turn as field 1, so one message encodes them all.
+            Answer::Turn(turn) => respond(&mut stream, "200 OK", "application/proto", &proto::StartTurnResponse { turn: Some(turn) }.encode_to_vec()),
+            Answer::Message(bytes) => respond(&mut stream, "200 OK", "application/proto", &bytes),
+            Answer::Error(code, reason) => {
+                let body = serde_json::json!({ "code": code, "message": reason }).to_string();
+                respond(&mut stream, "400 Bad Request", "application/json", body.as_bytes());
+            }
+            Answer::Drop | Answer::LoseReply(_) => {}
+            Answer::Silence => state.silent.push(stream),
+        }
+    }
+
+    fn key_of(request: &Received) -> Option<(String, Vec<u8>, u32)> {
+        let (turn_id, step) = match request.method.as_str() {
+            "StartTurn" => (proto::StartTurnRequest::decode(request.body.as_slice()).unwrap().turn_id, 0),
+            "SubmitToolResults" => {
+                let results = proto::SubmitToolResultsRequest::decode(request.body.as_slice()).unwrap();
+                (results.turn_id, results.step)
+            }
+            _ => return None,
+        };
+        Some((request.method.clone(), turn_id, step))
+    }
+
+    fn read_request(stream: &TcpStream) -> Received {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let method = line.split_whitespace().nth(1).and_then(|path| path.strip_prefix("/dental.v1.AssistantService/")).unwrap().to_owned();
+        let (mut length, mut authorization) = (0, String::new());
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            let Some((name, value)) = header.trim_end().split_once(": ") else { break };
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" => length = value.parse().unwrap(),
+                "authorization" => authorization = value.to_owned(),
+                _ => {}
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        Received { method, authorization, body }
+    }
+
+    fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+        let head = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        // The app may have stopped waiting.
+        let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loopback::{Answer, Loopback};
+    use super::*;
+    use std::time::Instant;
+
+    const TOKEN: &str = "session-token";
+    const TURN: [u8; 16] = [7; 16];
+
+    fn ask(server: &dyn AssistantServer, request: &Request, timeout: Duration) -> Result<TurnReply, ServerError> {
+        tauri::async_runtime::block_on(server.send(TOKEN, request, timeout))
+    }
+
+    fn turn(status: proto::AssistantTurnStatus) -> proto::AssistantTurn {
+        proto::AssistantTurn { turn_id: TURN.to_vec(), status: status.into(), step: 1, ..Default::default() }
+    }
+
+    fn call(call_id: &str) -> ToolCall {
+        ToolCall { call_id: call_id.into(), name: "list_doctors".into(), arguments_json: "{}".into() }
+    }
+
+    /// N-7: a cancel names its turn, in the session's name, and never waits long.
+    #[test]
+    fn a_cancel_reaches_the_server_and_gives_up_soon() {
+        let fake = Loopback::new(vec![Answer::Turn(turn(proto::AssistantTurnStatus::Cancelled)), Answer::Silence]);
+        let server = fake.server();
+        tauri::async_runtime::block_on(cancel_turn(&server, TOKEN, TURN));
+        let received = fake.received();
+        assert_eq!((received.len(), received[0].method.as_str()), (1, "CancelTurn"));
+        assert_eq!(received[0].authorization, format!("Bearer {TOKEN}"));
+        let sent = <proto::CancelTurnRequest as prost::Message>::decode(received[0].body.as_slice()).unwrap();
+        assert_eq!(sent.turn_id, TURN);
+
+        let started = Instant::now();
+        tauri::async_runtime::block_on(cancel_turn(&server, TOKEN, TURN));
+        assert!(started.elapsed() < CANCEL_TIMEOUT * 2);
+    }
+
+    /// AC-62: no answer in time, a closed connection and a failing server all allow a retry.
+    #[test]
+    fn no_answer_is_unreachable() {
+        let failing = |code| Answer::Error(code, "internal".into());
+        let fake = Loopback::new(vec![Answer::Silence, Answer::Drop, failing("internal"), failing("unavailable"), failing("deadline_exceeded")]);
+        let server = fake.server();
+        for _ in 0..5 {
+            assert_eq!(ask(&server, &Request::cancel(TURN), Duration::from_millis(500)), Err(ServerError::Unreachable));
+        }
+        assert_eq!(fake.left(), 0);
+        let nobody = Gateway(Api::new("http://127.0.0.1:9"));
+        assert_eq!(ask(&nobody, &Request::cancel(TURN), Duration::from_secs(5)), Err(ServerError::Unreachable));
+    }
+
+    #[test]
+    fn refusals_keep_their_reason() {
+        let cases = [
+            ("resource_exhausted", "ai_budget_reached", ServerError::Refused("ai_budget_reached".into())),
+            ("failed_precondition", "ai_disabled", ServerError::Refused("ai_disabled".into())),
+            ("unauthenticated", UNAUTHENTICATED, ServerError::SessionRejected),
+        ];
+        for (code, reason, expected) in cases {
+            let fake = Loopback::new(vec![Answer::Error(code, reason.into())]);
+            assert_eq!(ask(&fake.server(), &Request::cancel(TURN), REQUEST_TIMEOUT), Err(expected), "{reason}");
+        }
+    }
+
+    /// A reply that breaks the contract runs nothing.
+    #[test]
+    fn replies_are_checked() {
+        let calls = |tool_calls| proto::AssistantTurn { tool_calls, ..turn(proto::AssistantTurnStatus::ToolCallsRequired) };
+        let bad = [
+            turn(proto::AssistantTurnStatus::Unspecified),
+            proto::AssistantTurn { status: 99, ..turn(proto::AssistantTurnStatus::Completed) },
+            calls(vec![call("a"), call("a")]),
+            calls(vec![call("")]),
+            calls(vec![call(&"x".repeat(MAX_CALL_ID_CHARS + 1))]),
+            calls((0..=MAX_STEP_CALLS).map(|i| call(&i.to_string())).collect()),
+        ];
+        for turn in bad {
+            assert_eq!(TurnReply::try_from(turn), Err(ServerError::Refused(INVALID_REPLY.into())));
+        }
+        let mut good = calls(vec![call("a"), call("b")]);
+        assert_eq!(TurnReply::try_from(good.clone()).unwrap().expires_at, 0, "no expiry: no write");
+        good.expires_at = Some(prost_types::Timestamp { seconds: 12, nanos: 345_000_000 });
+        assert_eq!(TurnReply::try_from(good).unwrap().expires_at, 12_345);
+    }
+
+    #[test]
+    fn the_log_gets_codes_only() {
+        assert_eq!(log_text(&ServerError::Refused("ai_turn_not_found".into())), "ai_turn_not_found");
+        assert_eq!(log_text(&ServerError::Refused("text: «سارا» is too long".into())), "refused");
     }
 }

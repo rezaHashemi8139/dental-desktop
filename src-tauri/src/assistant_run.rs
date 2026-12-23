@@ -25,6 +25,8 @@ const MAX_DOCTORS: usize = 10;
 /// Rows of one day's list (T1); one more tells "too many".
 const MAX_DAY_ROWS: usize = 30;
 /// The medical alerts a patient card shows (FR-23).
+/// The largest count a result may hold (contract 1.5); more than that is "too many" all the same.
+const MAX_COUNT: usize = 1000;
 const SHOWN_ALERTS: &[&str] = &["critical", "warning"];
 /// Automatic bookings one conversation may make (FR-26.9, SEC-AS-13).
 pub const MAX_AUTO_BOOKINGS: u32 = 3;
@@ -212,7 +214,7 @@ pub enum Outcome {
 fn result(call_id: &str, status: ResultStatus, body: Option<serde_json::Value>, code: &str) -> ToolResult {
     ToolResult {
         call_id: call_id.to_owned(),
-        status,
+        status: status.into(),
         result_json: body.map(|b| b.to_string()).unwrap_or_default(),
         error_code: code.to_owned(),
     }
@@ -571,7 +573,7 @@ fn search_patients(
         ));
     }
     if found.len() > MAX_CANDIDATES {
-        return Ok(succeeded(call_id, json!({ "matches": found.len(), "candidates": [], "tooMany": true }), vec![Card::TooMany]));
+        return Ok(succeeded(call_id, json!({ "matches": found.len().min(MAX_COUNT), "candidates": [], "tooMany": true }), vec![Card::TooMany]));
     }
     let targets: Vec<Target> = found.iter().map(|(id, _)| Target::Patient(*id)).collect();
     if !handles.has_room_for(&targets) {
