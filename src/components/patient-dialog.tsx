@@ -83,18 +83,23 @@ export function PatientDialog({
   open,
   onOpenChange,
   patient,
+  initialName,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   patient?: Patient;
+  /** For a new patient: names to start with (the assistant's not-found card, FR-30). */
+  initialName?: { firstName: string; lastName: string };
   onSaved: (patient: Patient) => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg">
         {/* A new form each time the dialog opens. */}
-        {open && <PatientForm patient={patient} onSaved={onSaved} onCancel={() => onOpenChange(false)} />}
+        {open && (
+          <PatientForm patient={patient} initialName={initialName} onSaved={onSaved} onCancel={() => onOpenChange(false)} />
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -102,10 +107,12 @@ export function PatientDialog({
 
 function PatientForm({
   patient,
+  initialName,
   onSaved,
   onCancel,
 }: {
   patient?: Patient;
+  initialName?: { firstName: string; lastName: string };
   onSaved: (patient: Patient) => void;
   onCancel: () => void;
 }) {
@@ -126,8 +133,8 @@ function PatientForm({
     resolver: zodResolver(patientSchema),
     defaultValues: {
       identityCode: patient?.identity ?? "",
-      firstName: patient?.firstName ?? "",
-      lastName: patient?.lastName ?? "",
+      firstName: patient?.firstName ?? initialName?.firstName ?? "",
+      lastName: patient?.lastName ?? initialName?.lastName ?? "",
       fatherName: patient?.fatherName ?? "",
       birthDate: patient?.birthDate ?? "",
       gender: patient?.gender ?? "",

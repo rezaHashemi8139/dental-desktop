@@ -43,6 +43,14 @@ export type Permission =
   | "workHours.viewAll"
   | "workHours.manageAll"
   | "messages.use"
+  | "ai.use"
+  | "ai.patients.search"
+  | "ai.appointments.view"
+  | "ai.appointments.create"
+  | "ai.appointments.autoCreate"
+  | "ai.appointments.edit"
+  | "ai.appointments.cancel"
+  | "ai.audit"
   | "employees.view"
   | "employees.employment"
   | "employees.add"
@@ -74,6 +82,11 @@ export interface PermissionInfo {
   key: Permission;
   /** The permissions it is no use without: a role that has it has these too. */
   requires: Permission[];
+  /**
+   * For an assistant permission: the app permission it works with. It is never granted
+   * with it; the role page only offers the assistant permission while this one is on.
+   */
+  paired?: Permission;
 }
 
 /** Ready-made permissions to start a role from (roles::TEMPLATES). */
@@ -158,21 +171,32 @@ export function permissionGroups(catalog: PermissionCatalog): { group: Permissio
   return [...groups].map(([group, permissions]) => ({ group, permissions }));
 }
 
-/** `selected` with `added` and everything they need. */
+/** Whether `info` can be on next to `selected`: an assistant permission only with its app permission. */
+export function isOffered(info: PermissionInfo, selected: Permission[]): boolean {
+  return !info.paired || selected.includes(info.paired);
+}
+
+/** `selected` with `added` and everything they need, except assistant permissions whose app permission is off. */
 export function grant(catalog: PermissionCatalog, selected: Permission[], added: Permission[]): Permission[] {
   const chosen = new Set([...selected, ...added]);
   // Requirements only point to earlier permissions (checked in roles.rs).
   for (const info of [...catalog.permissions].reverse()) {
     if (chosen.has(info.key)) info.requires.forEach((required) => chosen.add(required));
   }
-  return catalog.permissions.map((info) => info.key).filter((key) => chosen.has(key));
+  const granted = catalog.permissions.map((info) => info.key).filter((key) => chosen.has(key));
+  return revoke(
+    catalog,
+    granted,
+    catalog.permissions.filter((info) => !isOffered(info, granted)).map((info) => info.key),
+  );
 }
 
-/** `selected` without `removed` and everything that needs them. */
+/** `selected` without `removed`, everything that needs them, and the assistant permissions paired with them. */
 export function revoke(catalog: PermissionCatalog, selected: Permission[], removed: Permission[]): Permission[] {
   const dropped = new Set(removed);
   for (const info of catalog.permissions) {
-    if (info.requires.some((required) => dropped.has(required))) dropped.add(info.key);
+    const paired = info.paired !== undefined && dropped.has(info.paired);
+    if (paired || info.requires.some((required) => dropped.has(required))) dropped.add(info.key);
   }
   return selected.filter((key) => !dropped.has(key));
 }

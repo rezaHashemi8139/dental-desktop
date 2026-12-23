@@ -18,6 +18,7 @@ import {
 import { ExpensesSection } from "@/components/expense-parts";
 import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
+import { AssistantPage } from "@/pages/assistant-page";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
 import { CloseVisitPage, type CloseVisitSearch } from "@/pages/close-visit-page";
 import { ColleaguePaymentsPage } from "@/pages/colleague-payments-page";
@@ -57,6 +58,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
  * /messages   │ colleagues online on the clinic's local network
+ * /assistant  │ «دندان هوشمند»: the colleague's own conversations with the AI assistant, and its action log
  * /reports     │ the financial summary (this computer only): income, expenses, profit, activity, by month or year
  * /reports/treatments │ the treatments of a period (this computer only): patients, fees and what was received
  * /expenses    │ the clinic's expenses (this computer only): what was paid in a month, and what is owed
@@ -232,6 +234,13 @@ const messagesRoute = createRoute({
   component: MessagesPage,
 });
 
+const assistantRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "assistant",
+  beforeLoad: requireAny("ai.use"),
+  component: AssistantPage,
+});
+
 const reportsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "reports",
@@ -335,6 +344,7 @@ const routeTree = rootRoute.addChildren([
     closeVisitRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
     messagesRoute,
+    assistantRoute,
     reportsRoute,
     treatmentsReportRoute,
     expensesSectionRoute.addChildren([

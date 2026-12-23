@@ -20,6 +20,7 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import { fieldError } from "@/lib/form";
 import {
   grant,
+  isOffered,
   permissionGroups,
   revoke,
   ROLE_DESCRIPTION_MAX,
@@ -27,6 +28,7 @@ import {
   saveRole,
   type Permission,
   type PermissionCatalog,
+  type PermissionGroup,
   type PermissionInfo,
   type RoleTemplate,
 } from "@/lib/roles";
@@ -51,6 +53,9 @@ export interface RoleDraft {
 
 /** What the editor opens with: a draft, or `NEW_ROLE` to first pick what a new role starts from. */
 export const NEW_ROLE = "new";
+
+/** DESIGN-043: each AI permission is granted on its own, so its group has no all-switch. */
+const GROUP_WITHOUT_SWITCH: PermissionGroup = "ai";
 
 const TEMPLATE_ICONS: Record<RoleTemplate["key"], LucideIcon> = {
   doctor: StethoscopeIcon,
@@ -341,12 +346,14 @@ function RoleForm({
                 <h4 className="text-sm font-medium">{title}</h4>
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span className="tabular-nums">{t("roles.editor.groupCount", { count: on, total: items.length })}</span>
-                  <Switch
-                    checked={on === items.length}
-                    disabled={!items.some(({ key }) => mine(key))}
-                    onCheckedChange={(checked) => toggle(items, checked)}
-                    aria-label={t("roles.editor.toggleGroup", { group: title })}
-                  />
+                  {group !== GROUP_WITHOUT_SWITCH && (
+                    <Switch
+                      checked={on === items.length}
+                      disabled={!items.some(({ key }) => mine(key))}
+                      onCheckedChange={(checked) => toggle(items, checked)}
+                      aria-label={t("roles.editor.toggleGroup", { group: title })}
+                    />
+                  )}
                 </div>
               </div>
               <ul className="flex flex-col divide-y">
@@ -355,7 +362,8 @@ function RoleForm({
                     key={info.key}
                     info={info}
                     checked={permissions.includes(info.key)}
-                    disabled={!mine(info.key)}
+                    notYours={!mine(info.key)}
+                    offered={isOffered(info, permissions)}
                     onChange={(checked) => toggle([info], checked)}
                   />
                 ))}
@@ -382,20 +390,26 @@ function RoleForm({
 function PermissionRow({
   info,
   checked,
-  disabled,
+  notYours,
+  offered,
   onChange,
 }: {
   info: PermissionInfo;
   checked: boolean;
   /** The user does not have it, so cannot give it. */
-  disabled: boolean;
+  notYours: boolean;
+  /** False for an assistant permission while its app permission is off. */
+  offered: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const { t } = useTranslation();
   const id = `permission-${info.key}`;
-  const hint = disabled
+  const disabled = notYours || !offered;
+  const hint = notYours
     ? t("roles.editor.notYours")
-    : info.requires.length > 0
+    : !offered && info.paired
+      ? t("roles.editor.needsPaired", { name: t(`roles.permissions.${info.paired}`) })
+      : info.requires.length > 0
       ? t("roles.editor.requires", { names: info.requires.map((key) => t(`roles.permissions.${key}`)).join(t("roles.editor.listSeparator")) })
       : null;
   return (
