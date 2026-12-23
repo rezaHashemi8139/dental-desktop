@@ -40,6 +40,8 @@ mod peer_identity;
 mod person;
 mod phone_bridge;
 mod phone_channel;
+#[cfg(test)]
+mod phone_frames;
 mod phone_guard;
 mod phone_link;
 #[cfg(test)]

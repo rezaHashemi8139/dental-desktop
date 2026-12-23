@@ -1,0 +1,261 @@
+//! Every frame this computer can send opens on the phone, with nothing changed: the phone app's own types
+//! (`phone_protocol::to_phone`) read what the desktop's types write. A frame the phone cannot read ends
+//! its link.
+
+use std::collections::HashSet;
+
+use phone_protocol::to_phone as phone;
+use serde_json::{json, Value};
+
+use crate::assistant::Event;
+use crate::assistant_history::StoredMessage;
+use crate::assistant_run::{Action, AppointmentView, Card, ChooserRow, ClashView, PatientView, SlotView};
+use crate::medical_alerts::AlertRecord;
+use crate::message::Message;
+use crate::phone_channel::{Conversation, Numbered, Status, ToPhone};
+
+fn patient(filled: bool) -> PatientView {
+    PatientView {
+        id: "0a".into(),
+        first_name: "سارا".into(),
+        last_name: "نمونه".into(),
+        father_name: String::new(),
+        file_number: filled.then_some(12),
+        birth_date: String::new(),
+        masked_phone: "1234".into(),
+        next_appointment: filled.then_some(1_800_000_000_000),
+    }
+}
+
+fn slot(filled: bool) -> SlotView {
+    SlotView { at: 1_800_000_000_000, doctor_id: filled.then(|| "0b".into()), doctor_name: "دکتر نمونه".into() }
+}
+
+fn chooser_row(filled: bool) -> ChooserRow {
+    ChooserRow { token: "t".into(), patient: patient(filled), booking: filled.then(|| slot(true)), warnings: vec!["sameDay"] }
+}
+
+fn confirm(action: Action, filled: bool, clash: Option<ClashView>) -> Card {
+    Card::Confirm {
+        token: "t".into(),
+        action,
+        patient: patient(filled),
+        current: filled.then(|| slot(true)),
+        proposed: filled.then(|| slot(false)),
+        reasons: vec!["clash", "notChecked"],
+        clash,
+        last_synced_at: filled.then_some(1_800_000_000),
+        changed: filled,
+    }
+}
+
+fn done(action: Action, filled: bool) -> Card {
+    Card::Done {
+        action,
+        patient: patient(filled),
+        slot: slot(filled),
+        undo_token: filled.then(|| "t".into()),
+        undo_until: filled.then_some(1_800_000_000_000),
+        automatic: filled,
+        already: !filled,
+    }
+}
+
+/// Every card, with and without its optional values.
+fn cards() -> Vec<Card> {
+    let alert = AlertRecord {
+        entry_id: "0c".into(),
+        patient_id: "0a".into(),
+        category: "allergy".into(),
+        severity: "critical".into(),
+        title: "پنی‌سیلین".into(),
+        details: String::new(),
+        recorded_at: 1,
+        sync_state: "synced".into(),
+    };
+    let doctor_clash = |filled: bool| ClashView::Doctor {
+        slot: slot(filled),
+        patient_name: "سارا نمونه".into(),
+        file_number: filled.then_some(12),
+        taken: vec![1_800_000_000_000],
+    };
+    vec![
+        Card::Patient { patient: patient(true), alerts: vec![alert] },
+        Card::Appointments { rows: vec![AppointmentView { id: "0d".into(), patient: patient(false), slot: slot(true) }], too_many: true },
+        Card::NotFound { first_name: "سارا".into(), last_name: String::new() },
+        Card::TooMany,
+        Card::Chooser { rows: vec![chooser_row(true), chooser_row(false)], none_token: "n".into() },
+        confirm(Action::Create, true, Some(doctor_clash(true))),
+        confirm(Action::Move, true, Some(doctor_clash(false))),
+        confirm(Action::Create, false, Some(ClashView::Patient { slot: slot(false) })),
+        confirm(Action::Cancel, false, None),
+        done(Action::Create, true),
+        done(Action::Move, false),
+        Card::Cancelled { action: Action::Undo },
+        Card::Denied { permission: "appointments.create".into() },
+        Card::Failed { key: "assistant.errors.changed".into() },
+        Card::DateChoice { options: vec!["2026-12-24".into()] },
+        Card::TimeChoice { options: vec!["10:00".into(), "22:00".into()] },
+    ]
+}
+
+fn events() -> Vec<Event> {
+    let mut events = vec![
+        Event::Sent { text: "سلام".into() },
+        Event::Working { tool: "search_patients" },
+        Event::Text { text: "سلام".into() },
+        Event::Notice { key: "assistant.reasons.unreachable".into(), retry: true },
+        Event::Ended,
+    ];
+    events.extend(cards().into_iter().map(|card| Event::Card { call_id: "c1".into(), card }));
+    events
+}
+
+fn conversation(filled: bool) -> Conversation {
+    let message = StoredMessage {
+        kind: "card".into(),
+        text: String::new(),
+        images: 0,
+        voice_notes: 0,
+        tool: "create_appointment".into(),
+        outcome: "shown".into(),
+        patient_id: filled.then(|| "0a".into()),
+        appointment_id: filled.then(|| "0d".into()),
+        clash_warning: filled,
+        check_not_run: filled,
+        missing_permission: String::new(),
+        created_at: 1_800_000_000_000,
+    };
+    Conversation { id: "0e".into(), messages: vec![message] }
+}
+
+fn frames() -> Vec<ToPhone> {
+    let message = || Message::new("mobile.errors.tooManyAttempts").with("minutes", 15);
+    let connected = |filled: bool| ToPhone::Connected {
+        full_name: "User 10".into(),
+        computer: "DESKTOP-TEST".into(),
+        resume_secret: "00".into(),
+        resumed: filled,
+        status: Status { offline: filled, can_create_patients: filled },
+        conversation: filled.then(|| conversation(true)),
+    };
+    let mut frames = vec![
+        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true, accepts_media: false },
+        ToPhone::QrShown,
+        ToPhone::Refused { message: message() },
+        ToPhone::Refused { message: Message::new("mobile.errors.notOpen") },
+        connected(true),
+        connected(false),
+        ToPhone::Conversation(conversation(false)),
+        ToPhone::Done { request: 7 },
+        ToPhone::Failed { request: 7, message: message() },
+        ToPhone::Connectivity { offline: true },
+        ToPhone::Ended { message: Some(message()) },
+        ToPhone::Ended { message: None },
+        ToPhone::Pong,
+    ];
+    frames.extend(events().into_iter().map(|event| ToPhone::Assistant { conversation: "0e".into(), event }));
+    frames
+}
+
+/// A new variant does not compile here: add it, raise the count in the test, and add it to the lists above.
+fn frame_number(frame: &ToPhone) -> usize {
+    match frame {
+        ToPhone::Welcome { .. } => 0,
+        ToPhone::QrShown => 1,
+        ToPhone::Refused { .. } => 2,
+        ToPhone::Connected { .. } => 3,
+        ToPhone::Conversation(_) => 4,
+        ToPhone::Assistant { .. } => 5,
+        ToPhone::Done { .. } => 6,
+        ToPhone::Failed { .. } => 7,
+        ToPhone::Connectivity { .. } => 8,
+        ToPhone::Ended { .. } => 9,
+        ToPhone::Pong => 10,
+    }
+}
+
+fn event_number(event: &Event) -> usize {
+    match event {
+        Event::Sent { .. } => 0,
+        Event::Working { .. } => 1,
+        Event::Card { .. } => 2,
+        Event::Text { .. } => 3,
+        Event::Notice { .. } => 4,
+        Event::Ended => 5,
+    }
+}
+
+fn card_number(card: &Card) -> usize {
+    match card {
+        Card::Patient { .. } => 0,
+        Card::Appointments { .. } => 1,
+        Card::NotFound { .. } => 2,
+        Card::TooMany => 3,
+        Card::Chooser { .. } => 4,
+        Card::Confirm { .. } => 5,
+        Card::Done { .. } => 6,
+        Card::Cancelled { .. } => 7,
+        Card::Denied { .. } => 8,
+        Card::Failed { .. } => 9,
+        Card::DateChoice { .. } => 10,
+        Card::TimeChoice { .. } => 11,
+    }
+}
+
+fn numbers<T>(all: &[T], number: fn(&T) -> usize) -> usize {
+    all.iter().map(number).collect::<HashSet<_>>().len()
+}
+
+/// Whether everything in `read` is in `sent` with the same value: the phone leaves out what it does not need.
+fn is_part_of(read: &Value, sent: &Value) -> bool {
+    match (read, sent) {
+        (Value::Object(read), Value::Object(sent)) => {
+            read.iter().all(|(key, value)| sent.get(key).is_some_and(|sent| is_part_of(value, sent)))
+        }
+        (Value::Array(read), Value::Array(sent)) => read.len() == sent.len() && read.iter().zip(sent).all(|(read, sent)| is_part_of(read, sent)),
+        _ => read == sent,
+    }
+}
+
+/// What the phone read, for the parts of a frame that go on to its screens.
+fn shown(frame: phone::ToPhone) -> Value {
+    let message = |message: phone::Message| {
+        let mut shown = json!({ "key": message.key });
+        if !message.params.is_empty() {
+            shown["params"] = message.params.into();
+        }
+        shown
+    };
+    match frame {
+        phone::ToPhone::Welcome(welcome) => {
+            json!({ "type": "welcome", "computer": welcome.computer, "mobileAllowed": welcome.mobile_allowed, "acceptsMedia": welcome.accepts_media })
+        }
+        phone::ToPhone::QrShown => json!({ "type": "qrShown" }),
+        phone::ToPhone::Refused { message: refusal } => json!({ "type": "refused", "message": message(refusal) }),
+        phone::ToPhone::Connected(connected) => json!({
+            "type": "connected", "computer": connected.computer, "offline": connected.offline,
+            "canCreatePatients": connected.can_create_patients, "conversation": connected.conversation,
+        }),
+        phone::ToPhone::Conversation(conversation) => json!({ "type": "conversation", "id": conversation.id, "messages": conversation.messages }),
+        phone::ToPhone::Assistant { conversation, event } => json!({ "type": "assistant", "conversation": conversation, "event": event }),
+        phone::ToPhone::Done { request } => json!({ "type": "done", "request": request }),
+        phone::ToPhone::Failed { request, message: failure } => json!({ "type": "failed", "request": request, "message": message(failure) }),
+        phone::ToPhone::Connectivity { offline } => json!({ "type": "connectivity", "offline": offline }),
+        phone::ToPhone::Ended { message: reason } => json!({ "type": "ended", "message": reason.map(message) }),
+        phone::ToPhone::Pong => json!({ "type": "pong" }),
+    }
+}
+
+#[test]
+fn the_phone_reads_every_frame() {
+    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (11, 6, 12));
+    for (seq, frame) in (1..).zip(frames()) {
+        // Numbered or not, as the link sends it.
+        for sent in [serde_json::to_value(&frame).unwrap(), serde_json::to_value(Numbered { seq, frame: &frame }).unwrap()] {
+            let read = serde_json::from_slice::<phone::ToPhone>(&serde_json::to_vec(&sent).unwrap());
+            let read = shown(read.unwrap_or_else(|e| panic!("{e}: {sent}")));
+            assert!(is_part_of(&read, &sent), "sent {sent}\nread {read}");
+        }
+    }
+}
