@@ -58,9 +58,9 @@ export function HomePage() {
   // Live: an offline session that reconnects shows as online right away.
   const session = useSession();
   // Right after a first clinic started a free trial (src/pages/auth-layout.tsx).
-  const { trialPlan, trialEndsAt } = homeRoute.useSearch();
+  const { trialPlan, trialEndsAt, day } = homeRoute.useSearch();
   const formatDate = useFormatDate();
-  const home = useHomeCalendar();
+  const home = useHomeCalendar(day);
   const users = useLocalUsers(session?.userId);
   const isDoctor = users.some((user) => user.id === session?.userId && user.isDoctor);
   // The app layout leaves for /login when there is no session.

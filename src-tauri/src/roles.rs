@@ -202,6 +202,7 @@ pub const TEMPLATES: &[Template] = &[
             PATIENTS_CREATE,
             PATIENTS_EDIT,
             TREATMENTS_VIEW,
+            TREATMENTS_CREATE,
             APPOINTMENTS_VIEW,
             APPOINTMENTS_CREATE,
             APPOINTMENTS_EDIT,

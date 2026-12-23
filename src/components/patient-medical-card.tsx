@@ -356,13 +356,16 @@ function AlertChips({ alerts, hasNotes }: { alerts: MedicalAlert[]; hasNotes: bo
   );
 }
 
-/** One closed alert: its severity icon (the severity is never colour alone, AC-6), its title, and its markers. */
-function AlertChip({ alert, fitPart }: { alert: MedicalAlert; fitPart?: "kept" | "info" }) {
+/**
+ * One closed alert: its severity icon (the severity is never colour alone, AC-6), its title, and its markers.
+ * `full` never shortens the title (the close-visit page, AC-8).
+ */
+export function AlertChip({ alert, fitPart, full }: { alert: MedicalAlert; fitPart?: "kept" | "info"; full?: boolean }) {
   const { t } = useTranslation();
   const style = SEVERITY_STYLES[alert.severity];
   const separator = t("roles.editor.listSeparator");
   const severity = t(`patients.alerts.severities.${alert.severity}`);
-  const shortened = mayShortenTitle(alert.severity, alert.title);
+  const shortened = !full && mayShortenTitle(alert.severity, alert.title);
   const sync =
     alert.syncState === "rejected"
       ? t("patients.sync.rejected")

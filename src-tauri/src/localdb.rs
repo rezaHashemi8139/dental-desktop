@@ -564,6 +564,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql("ALTER TABLE users ADD COLUMN lan_enabled INTEGER NOT NULL DEFAULT 1;"),
     // 37: a discount given with a patient's payment, taken off what they owe (payments.rs).
     Migration::Sql("ALTER TABLE patient_payments ADD COLUMN discount REAL NOT NULL DEFAULT 0;  -- stored amount; 0 for a refund"),
+    // 38, 39 once perf/local-indexes' migration 38 is merged before it: whether a patient's visit for an
+    // appointment was closed (appointment_status).
+    Migration::Code(appointment_status),
 ];
 
 /// Migration 21: the roles table, with the built-in staff role that every user but
@@ -581,6 +584,17 @@ fn roles_table(db: &Connection) -> rusqlite::Result<()> {
         );",
     )?;
     crate::roles::insert_staff_role(db)
+}
+
+/// The appointment status migration: whether a patient's visit for an appointment was closed (closeout.rs,
+/// appointments.rs), synced as Appointment.status. Existing appointments stay 'scheduled': nobody marked them.
+/// The column is added only if missing: a test database may have run this change under another migration
+/// number before the merge order with perf/local-indexes was settled (DBA review 2026-12-20, finding 1).
+fn appointment_status(db: &Connection) -> rusqlite::Result<()> {
+    if column_names(db, "main", "appointments")?.iter().any(|column| column == "status") {
+        return Ok(());
+    }
+    db.execute_batch("ALTER TABLE appointments ADD COLUMN status TEXT NOT NULL DEFAULT 'scheduled';  -- one of appointments::STATUSES")
 }
 
 /// Migration 6: the users' notes per day of working hours. An early build's
@@ -1131,5 +1145,59 @@ mod tests {
 
         std::fs::write(&path, []).unwrap();
         assert!(check_file(&path).is_err(), "empty");
+    }
+
+    /// A database with every migration before the appointment status one (the last), as of an older app.
+    fn database_before_appointment_status(name: &str) -> Connection {
+        let dir = std::env::temp_dir().join(format!("dental-localdb-{name}-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join(DATABASE_FILE)).unwrap();
+        apply_key(&conn, &[13u8; 32]).unwrap();
+        let before = MIGRATIONS.len() - 1;
+        for migration in &MIGRATIONS[..before] {
+            match migration {
+                Migration::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Migration::Code(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.execute_batch(
+            "INSERT INTO appointments (id, patient_id, scheduled_at, created_at, updated_at, sync_state)
+                VALUES (x'01', x'02', 1, 1, 1, 'synced'), (x'03', x'02', 2, 1, 1, 'new');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", before as i64).unwrap();
+        conn
+    }
+
+    fn statuses(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT status FROM appointments ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// The appointment status migration gives every existing appointment the status "scheduled": nobody marked
+    /// them done. It is written against the last position, so it holds as 38 or as 39.
+    #[test]
+    fn appointment_status_migration_keeps_appointments_scheduled() {
+        let conn = database_before_appointment_status("appointment-status");
+        migrate(&conn).unwrap();
+        assert_eq!(statuses(&conn), ["scheduled", "scheduled"]);
+    }
+
+    /// A test database that already ran this change under another number (the column is there, with a "done")
+    /// still opens: the migration adds nothing and keeps the statuses.
+    #[test]
+    fn appointment_status_migration_tolerates_an_existing_column() {
+        let conn = database_before_appointment_status("appointment-status-again");
+        conn.execute_batch("ALTER TABLE appointments ADD COLUMN status TEXT NOT NULL DEFAULT 'scheduled';
+            UPDATE appointments SET status = 'done' WHERE id = x'01';")
+            .unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(statuses(&conn), ["done", "scheduled"]);
+        assert_eq!(schema_version(&conn, "main").unwrap(), latest_schema_version());
     }
 }

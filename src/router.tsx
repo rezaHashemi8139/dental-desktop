@@ -19,6 +19,7 @@ import { ExpensesSection } from "@/components/expense-parts";
 import { RootLayout } from "@/pages/root-layout";
 import { AppLayout } from "@/pages/app-layout";
 import { AuthLayout, CheckingConnection, LoginPage, RegisterPage } from "@/pages/auth-layout";
+import { CloseVisitPage, type CloseVisitSearch } from "@/pages/close-visit-page";
 import { ColleaguePaymentsPage } from "@/pages/colleague-payments-page";
 import { DatabasePage } from "@/pages/database-page";
 import { EmployeesPage } from "@/pages/employees-page";
@@ -52,6 +53,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /patients/$patientId │ one patient: details, alerts, recording treatments and payments
  * /patients/$patientId/treatments │ their treatment record: this clinic's and other clinics'
  * /patients/$patientId/finance │ their financial record (this computer only): debts, payments, refunds
+ * /patients/$patientId/close-visit │ closing a visit in one save: treatments, payment, next appointment, done mark
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
  * /messages   │ colleagues online on the clinic's local network
@@ -123,6 +125,10 @@ const registerRoute = createRoute({
 // --- Logged in --------------------------------------------------------------
 
 /** A guard that leaves for /home unless the user's role has one of `permissions`. */
+function isIsoDay(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
 function requireAny(...permissions: Permission[]) {
   return () => {
     if (!canAny(getSession(), permissions)) throw redirect({ to: "/home" });
@@ -144,11 +150,14 @@ const appRoute = createRoute({
 const homeRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "home",
-  // ?trialPlan=<name>&trialEndsAt=<unix seconds> right after a first clinic started a free trial.
-  validateSearch: (search: Record<string, unknown>): { trialPlan?: string; trialEndsAt?: number } =>
-    typeof search.trialPlan === "string" && typeof search.trialEndsAt === "number"
+  // ?trialPlan=<name>&trialEndsAt=<unix seconds> right after a first clinic started a free trial;
+  // ?day=<YYYY-MM-DD> back from closing a visit of that day.
+  validateSearch: (search: Record<string, unknown>): { trialPlan?: string; trialEndsAt?: number; day?: string } => ({
+    ...(typeof search.trialPlan === "string" && typeof search.trialEndsAt === "number"
       ? { trialPlan: search.trialPlan, trialEndsAt: search.trialEndsAt }
-      : {},
+      : {}),
+    ...(isIsoDay(search.day) ? { day: search.day } : {}),
+  }),
   component: HomePage,
 });
 
@@ -178,6 +187,23 @@ const patientFinanceRoute = createRoute({
   path: "patients/$patientId/finance",
   beforeLoad: requireAny("finance.view"),
   component: PatientFinancePage,
+});
+
+// Closing a visit: for roles that record any of its parts, and see patients.
+const closeVisitRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "patients/$patientId/close-visit",
+  // ?appointment=<id> the row's appointment; from=home|patient where to go back; day=<YYYY-MM-DD> the home day.
+  validateSearch: (search: Record<string, unknown>): CloseVisitSearch => ({
+    from: search.from === "home" ? "home" : "patient",
+    ...(typeof search.appointment === "string" ? { appointment: search.appointment } : {}),
+    ...(isIsoDay(search.day) ? { day: search.day } : {}),
+  }),
+  beforeLoad: () => {
+    requireAny("patients.view")();
+    requireAny("treatments.create", "finance.record", "appointments.create")();
+  },
+  component: CloseVisitPage,
 });
 
 // Working hours: for roles that record or see them.
@@ -306,6 +332,7 @@ const routeTree = rootRoute.addChildren([
     patientRoute,
     patientTreatmentsRoute,
     patientFinanceRoute,
+    closeVisitRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
     messagesRoute,
     reportsRoute,

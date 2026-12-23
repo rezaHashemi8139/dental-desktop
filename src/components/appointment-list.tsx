@@ -1,19 +1,21 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { CalendarXIcon, LoaderCircleIcon, PencilIcon } from "lucide-react";
+import { CalendarXIcon, ClipboardCheckIcon, LoaderCircleIcon, PencilIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { can, useSession } from "@/auth/store";
-import { useFormatDate } from "@/i18n/calendar";
+import { can, canAny, useSession } from "@/auth/store";
+import { localIsoDate, useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { deleteAppointment, type Appointment } from "@/lib/appointments";
 import type { LocalUser } from "@/lib/patients";
 import { AppointmentDialog } from "@/components/appointment-dialog";
+import { DoneBadge } from "@/components/appointment-fields";
 import { PatientHealthTooltip } from "@/components/patient-health-tooltip";
 import { userNameIn } from "@/components/patient-parts";
 import { SyncBadge } from "@/components/sync-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 /** What is open over the list. */
@@ -23,7 +25,8 @@ type Open = { kind: "edit" | "cancel"; appointment: Appointment };
  * Appointments, earliest first, to change or cancel as the role allows. "day": the appointments of
  * one day, by patient and time only, the patient's blood type and alerts in a
  * tooltip over their name (the home page); "patient": one patient's, by
- * date and time, each with its doctor and who booked it (the patient page).
+ * date and time, each with its doctor and who booked it (the patient page). A done appointment shows its
+ * marker; in the day view, today's and earlier appointments offer closing the visit (src/pages/close-visit-page.tsx).
  */
 export function AppointmentList({
   appointments,
@@ -45,8 +48,11 @@ export function AppointmentList({
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
   const patientName = (appointment: Appointment) => appointment.patientName || t("treatments.unknown");
+  // The day view is for one picked day: the time only.
   const when = (appointment: Appointment) =>
-    formatDate(appointment.scheduledAt, compact ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "full", timeStyle: "short" });
+    formatDate(appointment.scheduledAt, compact ? { timeStyle: "short" } : { dateStyle: "full", timeStyle: "short" });
+  const today = localIsoDate(Date.now());
+  const canCloseVisit = compact && canAny(session, ["treatments.create", "finance.record", "appointments.create"]);
 
   return (
     <>
@@ -71,12 +77,14 @@ export function AppointmentList({
                   </PatientHealthTooltip>
                   <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{when(appointment)}</span>
                   <SyncBadge state={appointment.syncState} />
+                  {appointment.status === "done" && <DoneBadge />}
                 </div>
               ) : (
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[13px]/5.5 font-medium tabular-nums">{when(appointment)}</span>
                     <SyncBadge state={appointment.syncState} />
+                    {appointment.status === "done" && <DoneBadge />}
                   </div>
                   <div className="text-xs/5 text-muted-foreground">
                     {t("appointments.doctor", {
@@ -88,6 +96,9 @@ export function AppointmentList({
                     })}
                   </div>
                 </div>
+              )}
+              {canCloseVisit && localIsoDate(appointment.scheduledAt) <= today && (
+                <CloseVisitButton appointment={appointment} patientName={patientName(appointment)} />
               )}
               {can(session, "appointments.edit") && (
                 <Button
@@ -132,6 +143,28 @@ export function AppointmentList({
         onClose={close}
       />
     </>
+  );
+}
+
+/** Opens the close-visit page from a home row, to come back to the same day (F5). */
+function CloseVisitButton({ appointment, patientName }: { appointment: Appointment; patientName: string }) {
+  const { t } = useTranslation();
+  const label = t("appointments.closeVisit", { name: patientName });
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button asChild variant="outline" size="icon-xs" aria-label={label}>
+          <Link
+            to="/patients/$patientId/close-visit"
+            params={{ patientId: appointment.patientId }}
+            search={{ appointment: appointment.id, from: "home", day: localIsoDate(appointment.scheduledAt) }}
+          >
+            <ClipboardCheckIcon />
+          </Link>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{t("visitCloseout.title")}</TooltipContent>
+    </Tooltip>
   );
 }
 

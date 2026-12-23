@@ -6,6 +6,7 @@ mod billing;
 mod calendar_events;
 mod caps_lock;
 mod clock;
+mod closeout;
 mod colleague_payments;
 mod connectivity;
 mod device;
@@ -1130,19 +1131,67 @@ fn list_appointments(
 }
 
 /// Books an appointment in this clinic (no `id`, booked by the user logged in) or
-/// changes one, and syncs it.
+/// changes one, and syncs it. `set_not_done` also sets a changed appointment marked done
+/// back to not done (a wrong "done"); a new appointment cannot take it.
 #[tauri::command]
 fn save_appointment(
     app: AppHandle,
     state: State<'_, AuthState>,
     id: Option<String>,
     appointment: appointments::AppointmentInput,
+    set_not_done: Option<bool>,
 ) -> Result<appointments::Appointment, Message> {
-    let permission = save_permission(id.as_deref(), roles::APPOINTMENTS_CREATE, roles::APPOINTMENTS_EDIT);
-    let saved = with_permission(&state, permission, |session| {
-        appointments::save(&session.db, id.as_deref(), &appointment, &session.info.user_id, clock::now_millis())
+    let saved = with_session(&state, |session| {
+        let set_not_done = set_not_done.unwrap_or(false);
+        appointments::save_as(&session.info, &session.db, id.as_deref(), &appointment, set_not_done, clock::now_millis())
     })?;
     request_sync(&app);
+    Ok(saved)
+}
+
+/// Opens the close-visit page of a patient, from their appointment `visit_appointment_id` if
+/// given (closeout.rs): returns the one-time token its save needs.
+#[tauri::command]
+fn begin_closeout(
+    state: State<'_, AuthState>,
+    patient_id: String,
+    visit_appointment_id: Option<String>,
+) -> Result<String, Message> {
+    with_session(&state, |session| {
+        closeout::begin(
+            &session.db,
+            &session.info,
+            &session.closeouts,
+            session.data_epoch(),
+            &patient_id,
+            visit_appointment_id.as_deref(),
+            clock::now_millis(),
+        )
+    })
+}
+
+/// Saves a close-visit page in one transaction (closeout.rs), then syncs once.
+#[tauri::command]
+fn save_closeout(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    closeout: closeout::CloseoutInput,
+) -> Result<closeout::CloseoutResult, Message> {
+    let computer_name = device::computer_name();
+    let saved = with_session(&state, |session| {
+        closeout::save(
+            &session.db,
+            &session.info,
+            &session.closeouts,
+            session.data_epoch(),
+            &closeout,
+            &computer_name,
+            clock::now_millis(),
+        )
+    })?;
+    if !saved.already_saved {
+        request_sync(&app);
+    }
     Ok(saved)
 }
 
@@ -2325,6 +2374,8 @@ pub fn run() {
             list_appointments,
             save_appointment,
             delete_appointment,
+            begin_closeout,
+            save_closeout,
             list_medical_alerts,
             save_medical_alert,
             remove_medical_alert,

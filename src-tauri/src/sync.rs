@@ -27,7 +27,7 @@ use crate::api::{Api, ApiError};
 use crate::auth::{self, Session};
 use crate::localdb::{SYNC_CHANGED, SYNC_NEW, SYNC_REJECTED, SYNC_SYNCED};
 use crate::message::Message;
-use crate::{clock, medical_alerts, member_queue, members, patients, proto, suppliers};
+use crate::{appointments, clock, medical_alerts, member_queue, members, patients, proto, suppliers};
 
 /// The event the frontend listens to; its payload is a `SyncStatus`.
 pub const EVENT: &str = "sync";
@@ -73,6 +73,23 @@ fn category_from_proto(value: i32) -> Option<&'static str> {
         Ok(proto::MedicalAlertCategory::Medication) => Some("medication"),
         Ok(proto::MedicalAlertCategory::Condition) => Some("condition"),
         Ok(proto::MedicalAlertCategory::Note) => Some("note"),
+        _ => None,
+    }
+}
+
+fn appointment_status_to_proto(status: &str) -> proto::AppointmentStatus {
+    match status {
+        appointments::STATUS_SCHEDULED => proto::AppointmentStatus::Scheduled,
+        appointments::STATUS_DONE => proto::AppointmentStatus::Done,
+        _ => proto::AppointmentStatus::Unspecified,
+    }
+}
+
+/// None for UNSPECIFIED and for a value this version does not know: the local status is kept.
+fn appointment_status_from_proto(value: i32) -> Option<&'static str> {
+    match proto::AppointmentStatus::try_from(value) {
+        Ok(proto::AppointmentStatus::Scheduled) => Some(appointments::STATUS_SCHEDULED),
+        Ok(proto::AppointmentStatus::Done) => Some(appointments::STATUS_DONE),
         _ => None,
     }
 }
@@ -179,6 +196,7 @@ fn appointment_to_proto(row: &Row) -> rusqlite::Result<(proto::Appointment, i64)
         deleted_at: row.get::<_, Option<i64>>(5)?.map(timestamp),
         // The server keeps the first one it receives.
         recorded_by: row.get::<_, Option<Vec<u8>>>(6)?.unwrap_or_default(),
+        status: appointment_status_to_proto(&row.get::<_, String>(7)?) as i32,
     };
     Ok((appointment, updated_at))
 }
@@ -265,7 +283,7 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
 
     if sent.len() < BATCH {
         let mut statement = db.prepare(&format!(
-            "SELECT id, patient_id, doctor_id, scheduled_at, updated_at, deleted_at, recorded_by
+            "SELECT id, patient_id, doctor_id, scheduled_at, updated_at, deleted_at, recorded_by, status
              FROM appointments WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
         ))?;
         for row in statement.query_map([(BATCH - sent.len()) as i64], appointment_to_proto)? {
@@ -482,13 +500,15 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
         tx.execute(
             &format!(
                 "INSERT INTO appointments (id, patient_id, doctor_id, scheduled_at, recorded_by, updated_at, deleted_at,
-                    created_at, sync_state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'synced')
+                    created_at, sync_state, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'synced', coalesce(?9, '{scheduled}'))
                  ON CONFLICT (id) DO UPDATE SET
                     patient_id = excluded.patient_id, doctor_id = excluded.doctor_id,
                     scheduled_at = excluded.scheduled_at, recorded_by = excluded.recorded_by,
-                    updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, sync_state = 'synced'
-                 WHERE NOT (appointments.{WAITING} AND appointments.updated_at > excluded.updated_at)"
+                    updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, sync_state = 'synced',
+                    status = coalesce(?9, appointments.status)
+                 WHERE NOT (appointments.{WAITING} AND appointments.updated_at > excluded.updated_at)",
+                scheduled = appointments::STATUS_SCHEDULED
             ),
             params![
                 appointment.id,
@@ -499,6 +519,7 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
                 millis(&appointment.updated_at).unwrap_or(0),
                 millis(&appointment.deleted_at),
                 now,
+                appointment_status_from_proto(appointment.status),
             ],
         )?;
     }
@@ -1321,6 +1342,7 @@ mod tests {
                 updated_at: Some(timestamp(updated_at)),
                 deleted_at: deleted.then(|| timestamp(updated_at)),
                 recorded_by: appointment.recorded_by.clone(),
+                status: proto::AppointmentStatus::Unspecified as i32,
             }],
             ..Default::default()
         };
@@ -1329,6 +1351,79 @@ mod tests {
         assert_eq!((shown[0].scheduled_at, shown[0].doctor_id.clone()), (12_000, Some(hex::encode([7; 16]))));
         apply_pull(&db, &pulled(12_000, 3000, true), 6).unwrap();
         assert!(appointments::list(&db, 0, 20_000, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn appointment_status_maps_both_ways() {
+        for status in appointments::STATUSES {
+            let value = appointment_status_to_proto(status) as i32;
+            assert_ne!(value, proto::AppointmentStatus::Unspecified as i32, "{status}");
+            assert_eq!(appointment_status_from_proto(value), Some(*status));
+        }
+        assert_eq!(appointment_status_from_proto(proto::AppointmentStatus::Unspecified as i32), None);
+        // A value of a later version (e.g. NO_SHOW = 3) keeps the local status.
+        assert_eq!(appointment_status_from_proto(3), None);
+    }
+
+    #[test]
+    fn appointment_status_goes_and_comes() {
+        let db = database("appointment-status");
+        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let patient = hex::decode(&saved.id).unwrap();
+        let input = appointments::AppointmentInput { patient_id: saved.id.clone(), doctor_id: None, scheduled_at: 9000 };
+        let booked = appointments::save(&db, None, &input, patients::TEST_RECORDER.user_id, 1000).unwrap();
+        let id = hex::decode(&booked.id).unwrap();
+        let status = || appointments::list(&db, 0, 20_000, None).unwrap()[0].status.clone();
+
+        // Sent as SCHEDULED, then as DONE once marked.
+        let sent = outbox(&db).unwrap();
+        assert_eq!(sent.request.appointments[0].status, proto::AppointmentStatus::Scheduled as i32);
+        after_push(&db, &sent, &accepted(&sent)).unwrap();
+        assert!(appointments::mark_done(&db, &id, &patient, 20_000).unwrap());
+        let sent = outbox(&db).unwrap();
+        assert_eq!(sent.request.appointments[0].status, proto::AppointmentStatus::Done as i32);
+        after_push(&db, &sent, &accepted(&sent)).unwrap();
+
+        let pulled = |updated_at: i64, status: i32| proto::PullResponse {
+            appointments: vec![proto::Appointment {
+                id: id.clone(),
+                patient_id: patient.clone(),
+                scheduled_at: Some(timestamp(9000)),
+                updated_at: Some(timestamp(updated_at)),
+                status,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // An older installation's change (no status) keeps "done"; so does a value this version does not know.
+        apply_pull(&db, &pulled(30_000, proto::AppointmentStatus::Unspecified as i32), 5).unwrap();
+        assert_eq!(status(), appointments::STATUS_DONE);
+        apply_pull(&db, &pulled(31_000, 3), 6).unwrap();
+        assert_eq!(status(), appointments::STATUS_DONE);
+        // Set back on another computer.
+        apply_pull(&db, &pulled(32_000, proto::AppointmentStatus::Scheduled as i32), 7).unwrap();
+        assert_eq!(status(), appointments::STATUS_SCHEDULED);
+
+        // A newer change waiting here wins over the pulled "done".
+        appointments::save(&db, Some(&booked.id), &input, patients::TEST_RECORDER.user_id, 40_000).unwrap();
+        apply_pull(&db, &pulled(35_000, proto::AppointmentStatus::Done as i32), 8).unwrap();
+        assert_eq!(status(), appointments::STATUS_SCHEDULED);
+
+        // A new appointment pulled without a status, or with an unknown one, is scheduled.
+        let other = proto::PullResponse {
+            appointments: vec![proto::Appointment {
+                id: vec![9; 16],
+                patient_id: patient.clone(),
+                scheduled_at: Some(timestamp(10_000)),
+                updated_at: Some(timestamp(1000)),
+                status: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        apply_pull(&db, &other, 9).unwrap();
+        let listed = appointments::list(&db, 10_000, 10_001, None).unwrap();
+        assert_eq!(listed[0].status, appointments::STATUS_SCHEDULED);
     }
 
     /// Suppliers go to the server; a refusal keeps why and which supplier it duplicates,

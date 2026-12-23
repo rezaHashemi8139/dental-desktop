@@ -13,7 +13,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { can, useSession } from "@/auth/store";
+import { can, canAny, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
@@ -43,6 +43,7 @@ import {
 import { PaymentDialog } from "@/components/payment-dialog";
 import { SyncBadge } from "@/components/sync-badge";
 import { TreatmentDialog } from "@/components/treatment-dialog";
+import { CloseVisitLink } from "@/pages/close-visit-page";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -198,6 +199,11 @@ export function PatientPage() {
         detailsOpen={view.detailsOpen}
         onDetailsToggle={() => update({ detailsOpen: !view.detailsOpen })}
         onEdit={can(session, "patients.edit") ? () => setOpen({ kind: "edit" }) : undefined}
+        closeVisit={
+          canAny(session, ["treatments.create", "finance.record", "appointments.create"]) ? (
+            <CloseVisitLink patientId={patient.id} primary={can(session, "treatments.create") && access.financeRecord} />
+          ) : undefined
+        }
       />
 
       <PatientMedicalCard
@@ -295,11 +301,14 @@ function PatientDetails({
   detailsOpen,
   onDetailsToggle,
   onEdit,
+  closeVisit,
 }: {
   patient: Patient;
   detailsOpen: boolean;
   onDetailsToggle: () => void;
   onEdit?: () => void;
+  /** The way into closing a visit, for roles that record any of its parts. */
+  closeVisit?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
@@ -336,12 +345,15 @@ function PatientDetails({
               ))}
             </dl>
           </div>
-          {onEdit && (
-            <Button variant="outline" onClick={onEdit}>
-              <PencilIcon data-icon="inline-start" />
-              {t("patients.edit")}
-            </Button>
-          )}
+          <div className="flex flex-wrap gap-2">
+            {closeVisit}
+            {onEdit && (
+              <Button variant="outline" onClick={onEdit}>
+                <PencilIcon data-icon="inline-start" />
+                {t("patients.edit")}
+              </Button>
+            )}
+          </div>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">

@@ -4,21 +4,22 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { appointmentSchema, type AppointmentValues } from "@/auth/schemas";
+import { can, useSession } from "@/auth/store";
 import { atLocalTime, localIsoDate, localTimeOfDay } from "@/i18n/calendar";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { saveAppointment, type Appointment } from "@/lib/appointments";
 import { fieldError } from "@/lib/form";
 import type { LocalUser } from "@/lib/patients";
+import { DoneBadge, NO_DOCTOR, useAppointmentDoctorOptions } from "@/components/appointment-fields";
 import { DateField } from "@/components/date-field";
 import { SelectField } from "@/components/select-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-/** The doctor option that leaves the appointment without one (a select item cannot be ""). */
-const NO_DOCTOR = "none";
 const HOUR_MS = 3_600_000;
 
 /**
@@ -85,7 +86,11 @@ function AppointmentForm({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const session = useSession();
   const [error, setError] = useState<RustMessage | null>(null);
+  // Undo of a wrong "done" (FR-35): applied with Save, discarded with Cancel. The dialog never sets "done".
+  const done = appointment?.status === "done";
+  const [setNotDone, setSetNotDone] = useState(false);
   const [nextHour] = useState(() => Math.ceil(Date.now() / HOUR_MS) * HOUR_MS);
   const scheduledAt = appointment?.scheduledAt ?? nextHour;
   const {
@@ -112,6 +117,7 @@ function AppointmentForm({
           scheduledAt: atLocalTime(values.scheduledOn!, values.scheduledTime),
         },
         appointment?.id,
+        done && setNotDone,
       );
       onSaved();
     } catch (e) {
@@ -119,15 +125,7 @@ function AppointmentForm({
     }
   }
 
-  // The doctors, plus whoever the appointment already names (no longer a doctor, or not known here).
-  const name = (user: LocalUser) => user.fullName || user.username;
-  const doctors = [{ value: NO_DOCTOR, label: t("appointments.noDoctor") }];
-  doctors.push(...users.filter((user) => user.isDoctor).map((user) => ({ value: user.id, label: name(user) })));
-  const named = appointment?.doctorId;
-  if (named && !doctors.some((doctor) => doctor.value === named)) {
-    const user = users.find((candidate) => candidate.id === named);
-    doctors.push({ value: named, label: user ? name(user) : t("treatments.performedByUnknown") });
-  }
+  const doctors = useAppointmentDoctorOptions(users, appointment?.doctorId);
 
   return (
     <form className="flex flex-col gap-4" onSubmit={handleSubmit(submit)} noValidate>
@@ -188,6 +186,26 @@ function AppointmentForm({
           )}
         />
       </div>
+
+      {done && (
+        <div className="flex flex-col gap-2 rounded-lg border p-3">
+          <DoneBadge />
+          {can(session, "appointments.edit") && (
+            <div className="flex items-start gap-2">
+              <Checkbox
+                id="appointment-set-not-done"
+                className="mt-0.5"
+                checked={setNotDone}
+                onCheckedChange={(checked) => setSetNotDone(checked === true)}
+              />
+              <Label htmlFor="appointment-set-not-done" className="flex flex-col items-start gap-1 leading-snug font-normal">
+                <span>{t("appointments.setNotDone")}</span>
+                <span className="text-xs text-muted-foreground">{t("appointments.setNotDoneHint")}</span>
+              </Label>
+            </div>
+          )}
+        </div>
+      )}
 
       {error && (
         <Alert variant="destructive">
