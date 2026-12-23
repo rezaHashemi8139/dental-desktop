@@ -1,6 +1,8 @@
 //! The sending side of a connected phone's link: frames queue here and one writer thread per link
 //! puts them on the network. No caller ever waits for the phone (SEC B-1): a phone that does not read
-//! fills the queue and loses its link, and ending a link takes at most `LAST_FRAME_TIME`.
+//! fills the queue and loses its link, and an ending link is shut after `LAST_FRAME_TIME` at the latest.
+//! On Windows that does not free a write already blocked on the socket: the writer thread and its one
+//! frame then stay until the write times out (10 s). Nothing waits for them, and nothing more is sent.
 
 use std::collections::VecDeque;
 use std::io;
@@ -40,7 +42,7 @@ struct Shared {
 #[derive(Clone)]
 pub struct Link {
     shared: Arc<Shared>,
-    /// Shuts the socket even while the writer is blocked on it.
+    /// Shuts the socket without waiting for the writer. A write already blocked may last until its timeout.
     socket: Arc<TcpStream>,
 }
 
