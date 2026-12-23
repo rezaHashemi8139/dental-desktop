@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { PersonIdentityInput } from "@/auth/setup";
 import { atLocalTime, localIsoDate } from "@/i18n/calendar";
 import { nextIsoDay } from "@/lib/reminders";
+import { useSyncStatus } from "@/lib/sync";
 import type { FeeInput } from "@/lib/treatment-fees";
 
 /**
@@ -208,7 +209,7 @@ export function deleteTreatment(id: string): Promise<void> {
   return invoke("delete_treatment", { id });
 }
 
-/** Someone who has logged in on this computer (see LocalUser in src-tauri/src/localdb.rs). */
+/** A member of the clinic known on this computer (see LocalUser in src-tauri/src/localdb.rs). */
 export interface LocalUser {
   id: string;
   username: string;
@@ -221,14 +222,15 @@ export interface LocalUser {
   role: string;
 }
 
-/** Everyone who has logged in on this computer: whose names treatments show, and the doctors among them. */
+/** The clinic's members known on this computer: whose names treatments show, and the doctors among them. */
 export function listLocalUsers(): Promise<LocalUser[]> {
   return invoke<LocalUser[]>("list_local_users");
 }
 
-/** This computer's copy of the staff, read again when the user `userId` changes; none while it is undefined. */
+/** This computer's copy of the staff, read again when the user `userId` changes and after each sync; none while it is undefined. */
 export function useLocalUsers(userId: string | undefined): LocalUser[] {
   const [users, setUsers] = useState<LocalUser[]>([]);
+  const { lastSyncedAt } = useSyncStatus();
   useEffect(() => {
     if (!userId) return;
     let current = true;
@@ -239,7 +241,7 @@ export function useLocalUsers(userId: string | undefined): LocalUser[] {
     return () => {
       current = false;
     };
-  }, [userId]);
+  }, [userId, lastSyncedAt]);
   return users;
 }
 

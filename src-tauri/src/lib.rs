@@ -325,7 +325,7 @@ fn save_treatment(
     Ok(saved)
 }
 
-/// Everyone who has logged in on this computer: who may have performed a treatment.
+/// The clinic's members known on this computer: who may have performed a treatment.
 #[tauri::command]
 fn list_local_users(state: State<'_, AuthState>) -> Result<Vec<localdb::LocalUser>, Message> {
     with_session(&state, |session| {

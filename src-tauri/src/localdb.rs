@@ -833,7 +833,7 @@ pub fn record_login(
         .map(|role| role.unwrap_or_else(|| default_role.to_owned()))
 }
 
-/// A user who has logged in on this installation, sent to the frontend.
+/// A member of the clinic known on this installation, sent to the frontend.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalUser {
@@ -874,9 +874,9 @@ pub fn add_user(
     Ok(())
 }
 
-/// Everyone who has logged in here (or was added from here), by name: whose
-/// names treatments show, and, among the doctors, who can be picked as having
-/// performed one.
+/// Everyone who has logged in here, was added from here or is a member of the
+/// clinic (`set_member_details`), by name: whose names treatments show, and, among
+/// the doctors, who can be picked as having performed one.
 pub fn list_users(conn: &Connection) -> rusqlite::Result<Vec<LocalUser>> {
     let mut statement =
         conn.prepare("SELECT id, username, full_name, birth_date, is_doctor, role FROM users ORDER BY full_name, username")?;
@@ -906,14 +906,28 @@ pub struct MemberDetails {
     pub is_doctor: bool,
 }
 
-/// Copies members' details from the server to the users already here; others are
-/// not added. Names follow the server, e.g. those a person typed when signing up
-/// for an account added here.
+/// Copies the current members' details from the server to the local users. Names
+/// follow the server, e.g. those a person typed when signing up for an account
+/// added here. A member not here yet is added as `add_user` does, so colleagues who
+/// never logged in on this computer can be picked too; that gives them no offline
+/// login (vault.rs holds those). A user already here keeps their role, and one who
+/// is not in `members` stays as they are.
 pub fn set_member_details(conn: &Connection, members: &[MemberDetails]) -> rusqlite::Result<()> {
-    let mut statement =
-        conn.prepare("UPDATE users SET username = ?2, full_name = ?3, birth_date = ?4, is_doctor = ?5 WHERE id = ?1")?;
+    let mut statement = conn.prepare(
+        "INSERT INTO users (id, username, full_name, role, birth_date, is_doctor, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (id) DO UPDATE SET username = ?2, full_name = ?3, birth_date = ?5, is_doctor = ?6",
+    )?;
+    let now = crate::clock::now_unix();
     for member in members {
-        statement.execute(params![member.user_id, member.username, member.full_name, member.birth_date, member.is_doctor])?;
+        statement.execute(params![
+            member.user_id,
+            member.username,
+            member.full_name,
+            ROLE_STAFF,
+            member.birth_date,
+            member.is_doctor,
+            now
+        ])?;
     }
     Ok(())
 }
@@ -956,16 +970,60 @@ mod tests {
         };
         assert_eq!(users, [doctor.clone()]);
 
-        // Members' details are copied only to users already here.
-        let details = |id: u8, birth_date: &str| MemberDetails {
-            user_id: vec![id; 16],
+        // The server's details are copied to a user already here; the role stays.
+        let details = MemberDetails {
+            user_id: vec![7; 16],
             username: "doctor".into(),
             full_name: "Dr. A".into(),
-            birth_date: birth_date.into(),
+            birth_date: "1985-07-31".into(),
             is_doctor: true,
         };
-        set_member_details(&conn, &[details(7, "1985-07-31"), details(8, "1990-01-01")]).unwrap();
+        set_member_details(&conn, &[details]).unwrap();
         assert_eq!(list_users(&conn).unwrap(), [LocalUser { birth_date: "1985-07-31".into(), is_doctor: true, ..doctor }]);
+    }
+
+    /// Colleagues who never logged in on this computer are known here too.
+    #[test]
+    fn members_are_added_from_the_server() {
+        let dir = std::env::temp_dir().join(format!("dental-localdb-members-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = create(&dir.join(DATABASE_FILE), &[3u8; 32]).unwrap();
+        let member = |id: u8, name: &str, is_doctor: bool| MemberDetails {
+            user_id: vec![id; 16],
+            username: name.to_lowercase(),
+            full_name: name.into(),
+            birth_date: "1990-05-17".into(),
+            is_doctor,
+        };
+        let known = |conn: &Connection| -> Vec<(String, bool, String)> {
+            list_users(conn).unwrap().into_iter().map(|u| (u.full_name, u.is_doctor, u.role)).collect()
+        };
+        let user = |name: &str, is_doctor: bool, role: &str| (name.to_owned(), is_doctor, role.to_owned());
+
+        // Only the first doctor logged in here; a former colleague is still here.
+        record_login(&conn, &[1; 16], "a", "A", ROLE_MANAGER, 100).unwrap();
+        record_login(&conn, &[9; 16], "gone", "Gone", ROLE_MANAGER, 100).unwrap();
+        let members = [member(1, "A", true), member(2, "B", true), member(3, "C", true), member(4, "Nurse", false)];
+        set_member_details(&conn, &members).unwrap();
+        let expected = [
+            user("A", true, ROLE_MANAGER), // keeps the role stored here
+            user("B", true, ROLE_STAFF),
+            user("C", true, ROLE_STAFF),
+            user("Gone", false, ROLE_MANAGER), // not on the server's list: untouched
+            user("Nurse", false, ROLE_STAFF),
+        ];
+        assert_eq!(known(&conn), expected);
+        assert_eq!(list_users(&conn).unwrap()[1].birth_date, "1990-05-17");
+
+        // Again, and with nothing read from the server (offline): nothing changes.
+        set_member_details(&conn, &members).unwrap();
+        set_member_details(&conn, &[]).unwrap();
+        assert_eq!(known(&conn), expected);
+
+        // A role given to an added member stays; the server's changes still come in.
+        set_role(&conn, &[2; 16], ROLE_MANAGER).unwrap();
+        set_member_details(&conn, &[member(2, "B2", false)]).unwrap();
+        assert_eq!(known(&conn)[1], user("B2", false, ROLE_MANAGER));
     }
 
     /// A user added here has no username until the server shows they signed up.

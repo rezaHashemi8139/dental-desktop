@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   CheckIcon,
@@ -65,6 +65,8 @@ type DynamicT = (key: string, options?: Record<string, unknown>) => string;
 
 const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 const MINUTE_MS = 60_000;
+/** How far (pixels) from the end of the messages still counts as being there. */
+const AT_END_PX = 40;
 /** The tool name of a phone connection event in the log (src-tauri assistant_history.rs `PHONE_EVENT`). */
 const PHONE_EVENT = "phone";
 
@@ -80,7 +82,8 @@ export function AssistantPage() {
   const audit = can(session, "ai.audit");
 
   return (
-    <div className="flex w-full max-w-5xl flex-col gap-3">
+    // The chat fills the page and scrolls inside itself; the log scrolls with the page.
+    <div className="flex w-full max-w-5xl flex-col gap-3" data-page-align={view === "chat" ? "fill" : undefined}>
       <div className="flex items-center gap-2">
         <SparklesIcon className="size-5 text-primary" aria-hidden />
         <h1 className="text-lg font-semibold">{t("assistant.title")}</h1>
@@ -129,6 +132,22 @@ function Chat() {
   }, []);
   const readOnly = current !== null && current === attached;
 
+  // The messages follow the newest one, unless the user scrolled up to read.
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  const followNewest = useCallback(() => {
+    const box = messagesRef.current;
+    if (box && atEnd.current) box.scrollTop = box.scrollHeight;
+  }, []);
+  useLayoutEffect(followNewest, [followNewest, chat, running]);
+  // The box also gets smaller when the input grows or the window shrinks.
+  useEffect(() => {
+    if (!messagesRef.current) return;
+    const observer = new ResizeObserver(followNewest);
+    observer.observe(messagesRef.current);
+    return () => observer.disconnect();
+  }, [followNewest]);
+
   const reload = useCallback(() => {
     listConversations(0).then(setConversations, (e) => setError(toRustMessage(e)));
   }, []);
@@ -171,7 +190,10 @@ function Chat() {
     onAssistantEvents((conversation, event) => {
       if (conversation !== currentRef.current) return;
       // The box empties once Rust took the text, so an ended conversation keeps it (AC-83).
-      if (event.kind === "sent") setText("");
+      if (event.kind === "sent") {
+        setText("");
+        atEnd.current = true;
+      }
       setChat((state) => applyEvent(state, event));
     }).then((stop) => {
       if (gone) stop();
@@ -204,6 +226,7 @@ function Chat() {
     setError(null);
     try {
       setChat(fromStored(await conversationMessages(id)));
+      atEnd.current = true;
       setCurrent(id);
     } catch (e) {
       setError(toRustMessage(e));
@@ -259,8 +282,8 @@ function Chat() {
       : null;
 
   return (
-    <div className="flex min-h-[60svh] flex-col gap-3 md:flex-row">
-      <aside className="flex shrink-0 flex-col gap-2 md:w-64" aria-label={t("assistant.conversations")}>
+    <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
+      <aside className="flex max-h-[30%] shrink-0 flex-col gap-2 md:max-h-none md:w-64" aria-label={t("assistant.conversations")}>
         <Button variant="outline" onClick={() => void start()} disabled={running}>
           <PlusIcon />
           {t("assistant.newConversation")}
@@ -270,7 +293,8 @@ function Chat() {
         ) : conversations.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t("assistant.noConversations")}</p>
         ) : (
-          <ul className="flex flex-col gap-1">
+          // The margin and padding leave room for the focus ring, which scrolling areas cut off.
+          <ul className="-m-1 flex min-h-0 flex-col gap-1 overflow-y-auto p-1">
             {conversations.map((c) => (
               <li key={c.id} className="flex items-center gap-1">
                 <Button
@@ -311,14 +335,21 @@ function Chat() {
         )}
       </aside>
 
-      <section className="flex min-w-0 max-w-[720px] flex-1 flex-col gap-3">
+      <section className="flex min-h-0 min-w-0 max-w-[720px] flex-1 flex-col gap-3">
         {readOnly && (
           <Badge variant="outline" className="self-start">
             <SmartphoneIcon aria-hidden />
             {t("mobile.readOnly.openOnPhone")}
           </Badge>
         )}
-        <div className="flex flex-1 flex-col gap-3" aria-live="polite">
+        <div
+          ref={messagesRef}
+          className="-m-1 flex min-h-20 flex-1 flex-col gap-3 overflow-y-auto p-1 *:shrink-0"
+          aria-live="polite"
+          onScroll={({ currentTarget: box }) => {
+            atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < AT_END_PX;
+          }}
+        >
           {chat.items.map((item) => (
             <ChatLine key={item.id} item={item} actions={actions} />
           ))}
@@ -363,6 +394,7 @@ function Chat() {
               aria-label={t("assistant.placeholder")}
               maxLength={2000}
               rows={3}
+              className="max-h-[min(10rem,25svh)]"
               disabled={offline}
             />
             <div className="flex gap-2">
@@ -448,9 +480,10 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
   const formatDate = useFormatDate();
   const ref = useRef<HTMLDivElement>(null);
   const waits = card.type === "confirm" || card.type === "chooser";
-  // Q-2: a new card that waits takes the focus itself, never its confirm button.
+  // Q-2: a new card that waits takes the focus itself, never its confirm button. It does not
+  // scroll: the messages follow it, unless the user scrolled up.
   useEffect(() => {
-    if (waits) ref.current?.focus();
+    if (waits) ref.current?.focus({ preventScroll: true });
   }, [waits, card]);
   const busy = !actions || actions.busy;
 

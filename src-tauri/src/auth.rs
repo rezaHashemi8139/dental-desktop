@@ -932,7 +932,8 @@ async fn login_online(
 }
 
 /// Copies the members' details (birth dates for the home calendar, who is a
-/// doctor) to the local users. Nothing changes for an empty list (not read).
+/// doctor) to the local users, adding those not here yet. Nothing changes for an
+/// empty list (not read).
 pub fn save_member_details(db: &Connection, members: &[MemberDetails]) {
     if let Err(e) = localdb::set_member_details(db, members) {
         // Copied again at the next login.
@@ -1699,6 +1700,43 @@ mod e2e {
         save_entry(now + 3600);
         forget_expired_user(&ctx, "doctor", now).unwrap();
         assert!(has_entry(), "a renewed entry is kept");
+    }
+
+    /// A colleague added from the server's list can be picked here, but not log in
+    /// here offline before their own first online login.
+    #[test]
+    fn member_added_from_the_server_cannot_log_in_offline() {
+        let ctx = context("added-member");
+        let installation = Installation { id: [7; 16], secret: Zeroizing::new(vec![8; 32]) };
+        installation.save(&ctx.data_dir).unwrap();
+        let db = localdb::create(&ctx.database_path(), &[9; KEY_LEN]).unwrap();
+        localdb::record_login(&db, &[1; 16], "doctor", "Dr. A", localdb::ROLE_MANAGER, 100).unwrap();
+        let mut vault = Vault::load(&ctx.data_dir, &installation.id).unwrap();
+        let key = DatabaseKey { version: 1, key: Zeroizing::new([9; KEY_LEN]) };
+        let signed = proto::SignedOfflineGrant::default();
+        vault.upsert_user(&[1; 16], "doctor", "Doctor-passw0rd", &KeyPair::generate(), &signed, &key).unwrap();
+        vault.save().unwrap();
+
+        let colleague = MemberDetails {
+            user_id: vec![2; 16],
+            username: "colleague".into(),
+            full_name: "Dr. B".into(),
+            birth_date: String::new(),
+            is_doctor: true,
+        };
+        save_member_details(&db, &[colleague]);
+        assert!(localdb::list_users(&db).unwrap().iter().any(|u| u.username == "colleague" && u.is_doctor));
+        drop(db);
+
+        // Someone who logged in here gets as far as the password; the colleague does not.
+        let offline = |username: &'static str, password: &'static str| {
+            tauri::async_runtime::block_on(login(&ctx, username, password, false)).err().unwrap().key
+        };
+        assert_eq!(offline("doctor", "wrong-password"), "auth.errors.invalidCredentials");
+        for password in ["Doctor-passw0rd", "wrong-password", " "] {
+            assert_eq!(offline("colleague", password), "auth.errors.offlineNotAvailable");
+        }
+        assert!(Vault::load(&ctx.data_dir, &installation.id).unwrap().find("colleague").is_none());
     }
 
     #[test]
