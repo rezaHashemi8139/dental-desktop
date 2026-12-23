@@ -73,6 +73,9 @@ pub const AI_APPOINTMENTS_EDIT: &str = "ai.appointments.edit";
 pub const AI_APPOINTMENTS_CANCEL: &str = "ai.appointments.cancel";
 /// Seeing the log of what the assistant did.
 pub const AI_AUDIT: &str = "ai.audit";
+/// Using the assistant from the phone app, connected to this computer (phone_bridge.rs). Off in
+/// every template; only the manager has it until the owner ticks it (mobile spec).
+pub const MOBILE_USE: &str = "mobile.use";
 pub const EMPLOYEES_VIEW: &str = "employees.view";
 /// Ending and restarting employment. The server also requires the clinic owner.
 pub const EMPLOYEES_EMPLOYMENT: &str = "employees.employment";
@@ -148,6 +151,7 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     ai_permission(AI_APPOINTMENTS_EDIT, &[AI_USE], Some(APPOINTMENTS_EDIT)),
     ai_permission(AI_APPOINTMENTS_CANCEL, &[AI_USE], Some(APPOINTMENTS_CANCEL)),
     ai_permission(AI_AUDIT, &[], None),
+    permission(MOBILE_USE, &[AI_USE]),
     permission(EMPLOYEES_VIEW, &[]),
     permission(EMPLOYEES_EMPLOYMENT, &[EMPLOYEES_VIEW]),
     permission(EMPLOYEES_ADD, &[]),
@@ -624,6 +628,16 @@ mod tests {
         let accountant = TEMPLATES.iter().find(|t| t.key == "accountant").unwrap();
         assert!(accountant.permissions.contains(&SUPPLIERS_MANAGE) && accountant.permissions.contains(&EXPENSES_MANAGE_ALL));
         assert_eq!(with_requirements(&[SUPPLIERS_MANAGE]), strings(&[SUPPLIERS_VIEW, SUPPLIERS_MANAGE]));
+    }
+
+    /// Phone use (mobile spec AC-55): needs ai.use, no template or stored role has it, the manager has it.
+    #[test]
+    fn mobile_use_needs_the_assistant_and_is_off_by_default() {
+        assert_eq!(with_requirements(&[MOBILE_USE]), strings(&[AI_USE, MOBILE_USE]));
+        assert!(TEMPLATES.iter().all(|template| !template.permissions.contains(&MOBILE_USE)));
+        let staff = session(2, ROLE_STAFF, test_permissions(ROLE_STAFF));
+        assert_eq!(require(&staff, MOBILE_USE).unwrap_err().key, "roles.errors.denied");
+        require(&manager(1), MOBILE_USE).unwrap();
     }
 
     /// Payments to colleagues are new: no stored role has them, and expenses do not open them.

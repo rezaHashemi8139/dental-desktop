@@ -41,6 +41,9 @@ pub const EVENT: &str = "lan-colleagues";
 /// The UDP port of announcements, and the TCP port of channels when it is free
 /// (otherwise any: announcements carry it).
 const PORT: u16 = 47615;
+/// Where colleagues reach this computer. Unit tests stay on it: listening for others may raise a
+/// Windows firewall prompt.
+const LISTEN_ON: (Ipv4Addr, u16) = if cfg!(test) { (Ipv4Addr::LOCALHOST, 0) } else { (Ipv4Addr::UNSPECIFIED, PORT) };
 /// Administratively scoped (stays inside the organization's network).
 const MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 76, 77);
 const BEACON_MAGIC: &[u8; 4] = b"DLNB";
@@ -136,10 +139,10 @@ impl Lan {
 
 impl Running {
     fn start(data_dir: &Path, signing_public_key: [u8; 32], notify: Notify, wanted: Wanted) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))?;
+        let listener = TcpListener::bind(LISTEN_ON).or_else(|_| TcpListener::bind((LISTEN_ON.0, 0)))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))
+        let udp = UdpSocket::bind(LISTEN_ON)
             .and_then(|socket| socket.set_read_timeout(Some(POLL)).map(|()| Arc::new(socket)))
             .inspect_err(|e| eprintln!("LAN announcements not received (port {PORT}): {e}"))
             .ok();
@@ -307,7 +310,7 @@ impl Shared {
         let mut announcers = HashMap::new();
         let (mut last_ping, mut last_remembered) = (Instant::now(), None::<Instant>);
         while !self.stopped() {
-            let networks = ipv4_networks();
+            let networks = if cfg!(test) { Vec::new() } else { ipv4_networks() };
             if let Some(socket) = receive_socket {
                 for (address, _) in &networks {
                     if joined.insert(*address) {
@@ -628,7 +631,7 @@ impl Announcer {
 /// One announcer per adapter address, or one for all when none is known.
 fn refresh_announcers(announcers: &mut HashMap<Ipv4Addr, Announcer>, networks: &[(Ipv4Addr, Ipv4Addr)]) {
     let sources: Vec<(Ipv4Addr, Option<Ipv4Addr>)> = if networks.is_empty() {
-        vec![(Ipv4Addr::UNSPECIFIED, None)]
+        vec![(LISTEN_ON.0, None)]
     } else {
         networks.iter().map(|(address, broadcast)| (*address, Some(*broadcast))).collect()
     };

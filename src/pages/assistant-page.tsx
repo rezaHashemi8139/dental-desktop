@@ -7,6 +7,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SmartphoneIcon,
   SparklesIcon,
   SquareIcon,
   Trash2Icon,
@@ -48,6 +49,7 @@ import {
   type PatientView,
   type SlotView,
 } from "@/lib/assistant-chat";
+import { attachedConversation, onPhoneConversation } from "@/lib/mobile";
 import type { Patient } from "@/lib/patients";
 import { cn } from "@/lib/utils";
 import { PatientDialog } from "@/components/patient-dialog";
@@ -63,6 +65,8 @@ type DynamicT = (key: string, options?: Record<string, unknown>) => string;
 
 const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 const MINUTE_MS = 60_000;
+/** The tool name of a phone connection event in the log (src-tauri assistant_history.rs `PHONE_EVENT`). */
+const PHONE_EVENT = "phone";
 
 /**
  * /assistant: «دندان هوشمند». The colleague's own conversations, one conversation, and the message
@@ -116,10 +120,50 @@ function Chat() {
   // AC-61: offline, history stays readable and nothing can be sent or queued.
   const offline = connectivity === "offline" || connectivity === "serverUnavailable";
 
+  // The conversation the connected phone has open: read-only here (mobile FR-29d).
+  const [attached, setAttachedState] = useState<string | null>(null);
+  const attachedRef = useRef<string | null>(null);
+  const setAttached = useCallback((id: string | null) => {
+    attachedRef.current = id;
+    setAttachedState(id);
+  }, []);
+  const readOnly = current !== null && current === attached;
+
   const reload = useCallback(() => {
     listConversations(0).then(setConversations, (e) => setError(toRustMessage(e)));
   }, []);
-  useEffect(reload, [reload]);
+  useEffect(() => {
+    reload();
+    attachedConversation().then(setAttached, () => setAttached(null));
+  }, [reload, setAttached]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    // The phone opened a conversation, ended a request in it or let go of it. When the phone takes or
+    // leaves the open one, it is shown again from the history: the buttons shown so far are void
+    // (mobile FR-28, FR-29d). In between, the events keep it up to date.
+    onPhoneConversation(async (conversation) => {
+      reload();
+      const now = await attachedConversation().catch(() => null);
+      const moved = now !== attachedRef.current;
+      setAttached(now);
+      if (!moved || conversation !== currentRef.current) return;
+      try {
+        const messages = await conversationMessages(conversation);
+        if (conversation === currentRef.current) setChat(fromStored(messages));
+      } catch (e) {
+        setError(toRustMessage(e));
+      }
+    }).then((stop) => {
+      if (gone) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [reload, setAttached]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -199,19 +243,20 @@ function Chat() {
     }
   }
 
-  const actions: CardActions | null = current
-    ? {
-        decide: (token, confirm) => run(() => decide(current, token, confirm, calendar)),
-        undo: (token) =>
-          run(async () => {
-            await undoBooking(current, token);
-            setChat((state) => spendUndo(state, token));
-          }),
-        recheck: (token) => run(() => recheckCard(current, token, calendar)),
-        say: (words) => run(() => sendMessage(current, words, calendar, language.code)),
-        busy: running,
-      }
-    : null;
+  const actions: CardActions | null =
+    current && !readOnly
+      ? {
+          decide: (token, confirm) => run(() => decide(current, token, confirm, calendar)),
+          undo: (token) =>
+            run(async () => {
+              await undoBooking(current, token);
+              setChat((state) => spendUndo(state, token));
+            }),
+          recheck: (token) => run(() => recheckCard(current, token, calendar)),
+          say: (words) => run(() => sendMessage(current, words, calendar, language.code)),
+          busy: running,
+        }
+      : null;
 
   return (
     <div className="flex min-h-[60svh] flex-col gap-3 md:flex-row">
@@ -234,6 +279,12 @@ function Chat() {
                   disabled={running}
                   onClick={() => void open(c.id)}
                 >
+                  {c.origin === "phone" && (
+                    <>
+                      <SmartphoneIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="sr-only">{t("mobile.readOnly.badge")}</span>
+                    </>
+                  )}
                   <span className="truncate">{c.title || t("assistant.untitled")}</span>
                 </Button>
                 <Button
@@ -241,7 +292,7 @@ function Chat() {
                   variant="ghost"
                   aria-label={t("assistant.deleteConversation")}
                   title={t("assistant.deleteConversation")}
-                  disabled={running}
+                  disabled={running || c.id === attached}
                   onClick={() =>
                     void deleteConversation(c.id).then(() => {
                       if (c.id === current) {
@@ -261,6 +312,12 @@ function Chat() {
       </aside>
 
       <section className="flex min-w-0 max-w-[720px] flex-1 flex-col gap-3">
+        {readOnly && (
+          <Badge variant="outline" className="self-start">
+            <SmartphoneIcon aria-hidden />
+            {t("mobile.readOnly.openOnPhone")}
+          </Badge>
+        )}
         <div className="flex flex-1 flex-col gap-3" aria-live="polite">
           {chat.items.map((item) => (
             <ChatLine key={item.id} item={item} actions={actions} />
@@ -277,7 +334,15 @@ function Chat() {
             <AlertDescription>{translateMessage(error)}</AlertDescription>
           </Alert>
         )}
-        {chat.ended ? (
+        {readOnly ? (
+          <div className="flex items-start gap-2 rounded-lg border bg-muted/60 p-3 text-sm" role="status">
+            <SmartphoneIcon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+            <p>
+              <span className="block font-semibold">{t("mobile.readOnly.title")}</span>
+              {t("mobile.readOnly.notice")}
+            </p>
+          </div>
+        ) : chat.ended ? (
           <div className="flex flex-col items-start gap-2 rounded-lg border p-3">
             <p className="text-sm">{t("assistant.ended")}</p>
             <Button onClick={() => void start(text)}>{t("assistant.startNew")}</Button>
@@ -459,14 +524,20 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
                   </p>
                 )}
               </div>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void actions?.decide(row.token, true)}>
-                {row.booking ? t("assistant.cards.chooser.book") : t("assistant.cards.chooser.choose")}
-              </Button>
+              {actions && (
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => void actions.decide(row.token, true)}>
+                  {row.booking ? t("assistant.cards.chooser.book") : t("assistant.cards.chooser.choose")}
+                </Button>
+              )}
             </div>
           ))}
-          <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={() => void actions?.decide(card.noneToken, true)}>
-            {t("assistant.cards.chooser.none")}
-          </Button>
+          {actions ? (
+            <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={() => void actions.decide(card.noneToken, true)}>
+              {t("assistant.cards.chooser.none")}
+            </Button>
+          ) : (
+            <OnPhone />
+          )}
         </>,
       );
     case "confirm": {
@@ -516,6 +587,9 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
               </div>
             </div>
           )}
+          {!actions ? (
+            <OnPhone />
+          ) : (
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -535,6 +609,7 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
               </Button>
             )}
           </div>
+          )}
         </>,
       );
     }
@@ -547,7 +622,7 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
           {card.already && <p className="text-muted-foreground">{t("assistant.cards.done.already")}</p>}
           <Patient patient={card.patient} />
           <Slot slot={card.slot} />
-          {card.undoToken && card.undoUntil !== null && (
+          {actions && card.undoToken && card.undoUntil !== null && (
             <Undo until={card.undoUntil} busy={busy} onUndo={() => void actions?.undo(card.undoToken ?? "")} />
           )}
           <PatientFile patientId={card.patient.id} />
@@ -565,6 +640,9 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
         "pending",
         <>
           <p className="font-medium">{dt(`assistant.cards.${card.type}`)}</p>
+          {!actions ? (
+            <OnPhone />
+          ) : (
           <div className="flex flex-wrap gap-2">
             {card.options.map((option) => {
               const label =
@@ -576,9 +654,21 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
               );
             })}
           </div>
+          )}
         </>,
       );
   }
+}
+
+/** In place of a card's buttons while the phone has the conversation open (mobile FR-29d). */
+function OnPhone() {
+  const { t } = useTranslation();
+  return (
+    <p className="flex items-center gap-2 text-muted-foreground">
+      <SmartphoneIcon className="size-4 shrink-0" aria-hidden />
+      {t("mobile.readOnly.card")}
+    </p>
+  );
 }
 
 function Patient({ patient }: { patient: PatientView }) {
@@ -733,7 +823,12 @@ function ActionLog() {
         <li key={index} className="flex flex-wrap gap-x-3 gap-y-1 p-3">
           <span className="text-muted-foreground">{formatDate(row.recordedAt, { dateStyle: "medium", ...TIME })}</span>
           <span className="font-medium">{row.colleague}</span>
-          <span>{dt(`assistant.log.tools.${row.tool}`)}</span>
+          {/* A phone event is its outcome alone, after the icon. */}
+          {row.tool === PHONE_EVENT ? (
+            <SmartphoneIcon className="size-4 shrink-0 self-center text-muted-foreground" aria-hidden />
+          ) : (
+            <span>{dt(`assistant.log.tools.${row.tool}`)}</span>
+          )}
           {(row.patientName || row.fileNumber !== null) && (
             <span>
               {[row.patientName, row.fileNumber !== null && t("assistant.cards.patient.fileNumber", { number: row.fileNumber })]
@@ -747,6 +842,12 @@ function ActionLog() {
             <span className="text-muted-foreground">{row.confirmed ? t("assistant.log.confirmed") : t("assistant.log.automatic")}</span>
           )}
           {row.missingPermission && <span>{dt(`roles.permissions.${row.missingPermission}`)}</span>}
+          {row.origin === "phone" && row.tool !== PHONE_EVENT && (
+            <Badge variant="outline">
+              <SmartphoneIcon aria-hidden />
+              {t("mobile.readOnly.badge")}
+            </Badge>
+          )}
         </li>
       ))}
     </ul>

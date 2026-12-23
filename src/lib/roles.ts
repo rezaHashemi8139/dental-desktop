@@ -51,6 +51,7 @@ export type Permission =
   | "ai.appointments.edit"
   | "ai.appointments.cancel"
   | "ai.audit"
+  | "mobile.use"
   | "employees.view"
   | "employees.employment"
   | "employees.add"
@@ -63,7 +64,7 @@ export type Permission =
 
 type GroupOf<P> = P extends `${infer G}.${string}` ? G : never;
 /** The part of the app a permission belongs to. */
-export type PermissionGroup = GroupOf<Permission>;
+export type PermissionGroup = Exclude<GroupOf<Permission>, "mobile">;
 
 /** Each opens its page: recording or seeing working hours. */
 export const WORK_HOURS_PERMISSIONS: Permission[] = ["workHours.own", "workHours.viewAll"];
@@ -165,7 +166,9 @@ export function canChangeRole(session: Session, role: Role): boolean {
 export function permissionGroups(catalog: PermissionCatalog): { group: PermissionGroup; permissions: PermissionInfo[] }[] {
   const groups = new Map<PermissionGroup, PermissionInfo[]>();
   for (const info of catalog.permissions) {
-    const group = info.key.split(".")[0] as PermissionGroup;
+    const prefix = info.key.split(".")[0];
+    // Phone use is part of the assistant (mobile spec, Permissions).
+    const group = (prefix === "mobile" ? "ai" : prefix) as PermissionGroup;
     groups.set(group, [...(groups.get(group) ?? []), info]);
   }
   return [...groups].map(([group, permissions]) => ({ group, permissions }));

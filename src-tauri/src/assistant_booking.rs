@@ -153,6 +153,8 @@ pub struct Flags {
     pub confirmed: bool,
     pub clash_warning: bool,
     pub check_not_run: bool,
+    /// Where the turn came from: one of `history::ORIGINS`.
+    pub origin: &'static str,
 }
 
 /// The write itself.
@@ -231,6 +233,7 @@ pub fn run<T>(
             clash_warning: flags.clash_warning,
             check_not_run: flags.check_not_run,
             missing_permission: "",
+            origin: flags.origin,
         },
         now,
     )?;
@@ -322,7 +325,7 @@ mod tests {
         let sara = patient(&db, "0012345679");
         let at = 3_600_000;
         let turn = Some(([9u8; 16], "call-1"));
-        let flags = Flags { confirmed: false, clash_warning: false, check_not_run: true };
+        let flags = Flags { confirmed: false, clash_warning: false, check_not_run: true, origin: history::ORIGIN_DESKTOP };
         let ok = |_: &Connection| -> Result<Result<(), ()>, Message> { Ok(Ok(())) };
         let first = run(&db, BOOKER, turn, Write::Create { patient: sara, doctor: None, at }, flags, 0, ok).unwrap().unwrap();
         assert!(!first.already && first.appointment.is_some());

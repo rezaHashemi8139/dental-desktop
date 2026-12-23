@@ -34,7 +34,7 @@ const HELLO_LEN: usize = MAGIC.len() + 1 + 32;
 const HANDSHAKE_INFO: &[u8] = b"dental/lan/v1/handshake";
 const CHANNEL_INFO: &[u8] = b"dental/lan/v1/channel";
 /// Largest frame accepted, sealed: anything bigger is a broken or hostile peer.
-const MAX_FRAME: usize = 1 << 20;
+pub const MAX_FRAME: usize = 1 << 20;
 /// The handshake must finish within this.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A write that blocks longer than this breaks the channel.
@@ -110,7 +110,8 @@ impl Expectations<'_> {
     }
 }
 
-fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
+/// Writes one frame: a 4-byte big-endian length, then the payload (at most `MAX_FRAME`).
+pub fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
     let len = u32::try_from(payload.len()).ok().filter(|&len| len as usize <= MAX_FRAME).ok_or(io::ErrorKind::InvalidInput)?;
     let mut buffer = Vec::with_capacity(4 + payload.len());
     buffer.extend_from_slice(&len.to_be_bytes());
@@ -118,11 +119,12 @@ fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
     stream.write_all(&buffer)
 }
 
-fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
+/// Reads one frame of at most `max` bytes; a longer one is refused.
+pub fn read_frame(stream: &mut impl Read, max: usize) -> Result<Vec<u8>> {
     let mut len = [0u8; 4];
     stream.read_exact(&mut len)?;
     let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_FRAME {
+    if len > max {
         return Err(ChannelError::Refused("frame too large"));
     }
     let mut payload = vec![0u8; len];
@@ -176,7 +178,7 @@ impl Receiver {
     /// The next frame. `timeout`: how long to wait for it.
     pub fn receive(&mut self, timeout: Duration) -> Result<Frame> {
         self.stream.set_read_timeout(Some(timeout))?;
-        let sealed = read_frame(&mut self.stream)?;
+        let sealed = read_frame(&mut self.stream, MAX_FRAME)?;
         let plain = self.cipher.open(&sealed)?;
         serde_json::from_slice(&plain).map_err(|_| ChannelError::Refused("invalid frame"))
     }
@@ -207,14 +209,14 @@ pub fn open(
 
     let (peer_ephemeral, peer_signed_bytes) = if initiator {
         write_frame(&mut stream, &hello(&ephemeral))?;
-        let reply = read_frame(&mut stream)?;
+        let reply = read_frame(&mut stream, MAX_FRAME)?;
         let (peer_ephemeral, sealed) = parse_hello(&reply)?;
         let (to_responder, to_initiator) = handshake_keys(&ephemeral, &peer_ephemeral, &ephemeral.public, &peer_ephemeral)?;
         let peer_signed = ChannelCipher::new(&to_initiator).open(sealed)?.to_vec();
         write_frame(&mut stream, &ChannelCipher::new(&to_responder).seal(&my_signed))?;
         (peer_ephemeral, peer_signed)
     } else {
-        let hello_frame = read_frame(&mut stream)?;
+        let hello_frame = read_frame(&mut stream, MAX_FRAME)?;
         let (peer_ephemeral, rest) = parse_hello(&hello_frame)?;
         if !rest.is_empty() {
             return Err(ChannelError::Refused("unexpected handshake data"));
@@ -222,7 +224,7 @@ pub fn open(
         let (to_responder, to_initiator) = handshake_keys(&ephemeral, &peer_ephemeral, &peer_ephemeral, &ephemeral.public)?;
         let reply = [hello(&ephemeral), ChannelCipher::new(&to_initiator).seal(&my_signed)].concat();
         write_frame(&mut stream, &reply)?;
-        let peer_signed = ChannelCipher::new(&to_responder).open(&read_frame(&mut stream)?)?.to_vec();
+        let peer_signed = ChannelCipher::new(&to_responder).open(&read_frame(&mut stream, MAX_FRAME)?)?.to_vec();
         (peer_ephemeral, peer_signed)
     };
 
@@ -300,6 +302,7 @@ pub mod tests {
             installation_id: vec![installation; 16],
             user_id: vec![user; 16],
             full_name: format!("User {user}"),
+            username: format!("user{user}"),
             public_key: pair.public.to_vec(),
             issued_at: None,
             expires_at: Some(prost_types::Timestamp { seconds: expires, nanos: 0 }),

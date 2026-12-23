@@ -46,6 +46,10 @@ x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 # Self-update: downloads, verifies (minisign) and installs new versions (update.rs).
 # native-tls like reqwest above, instead of its default rustls.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy"] }
+# The phone bridge: a bare presence record on the clinic network (phone_bridge.rs, mobile spec FR-1).
+mdns-sd = "0.23.1"
+# The QR code a phone scans to connect, drawn as SVG (mobile spec FR-11). No image codecs.
+qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
 
 [target."cfg(windows)".dependencies]
 # NetworkManagement + Networking: the network connectivity hint (connectivity.rs).
