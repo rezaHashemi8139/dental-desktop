@@ -294,7 +294,7 @@ fn phone_handshake_of_the_phone() {
     let signed = signed_certificate(&server, &certificate(computer_static, 1, 10)).encode_to_vec();
     let (mut stream, theirs) = pair();
     let code = thread::spawn(move || {
-        let Answer::Open { certificate, mut sender, .. } = connect(theirs, &server_public, NOW, BRIDGE_VERSION).unwrap() else { panic!("not open") };
+        let Answer::Open { certificate, mut sender, .. } = connect(theirs, &server_public, NOW, BRIDGE_VERSION, Instant::now() + HANDSHAKE_TIMEOUT).unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
         sender.send(&FromPhone::QrRequest).unwrap();
     });

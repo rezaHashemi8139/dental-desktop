@@ -54,7 +54,7 @@ mdns-sd = "0.23.1"
 qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
 
 [dev-dependencies]
-phone-protocol = { path = "crates/phone-protocol", features = ["phone"] }
+phone-protocol = { path = "crates/phone-protocol", features = ["test-tools"] }
 ed25519-dalek = "3.0.0"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 

@@ -265,77 +265,8 @@ fn channel_keys(ee: &[u8; 32], es: &[u8; 32], phone_ephemeral: &[u8; 32], comput
     crypto::channel_keys(&shared, &transcript, CHANNEL_INFO)
 }
 
-/// The phone's side, as the phone app runs it (phase B ports it to the phone's Rust crate): for tests.
 #[cfg(any(test, feature = "phone"))]
-pub mod phone {
-    use super::*;
-    use crate::certificate;
-    use crate::proto::PeerCertificate;
-
-    /// How the computer answered a phone's hello.
-    pub enum Answer {
-        Open { certificate: PeerCertificate, sender: Sender, receiver: Receiver, welcome: serde_json::Value },
-        NoAccount,
-        OtherVersion,
-    }
-
-    impl Sender {
-        /// The raw socket, to send bytes the way a hostile device would.
-        pub fn raw(&mut self) -> &mut TcpStream {
-            &mut self.stream
-        }
-    }
-
-    impl std::fmt::Debug for Answer {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(match self {
-                Answer::Open { .. } => "Open",
-                Answer::NoAccount => "NoAccount",
-                Answer::OtherVersion => "OtherVersion",
-            })
-        }
-    }
-
-    /// Opens a link as a phone: the certificate must verify with the server key and be unexpired at `now`.
-    pub fn connect(mut stream: TcpStream, server_key: &[u8; 32], now: i64, version: u8) -> Result<Answer> {
-        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        let ephemeral = KeyPair::generate();
-        frames::write_frame(&mut stream, &[MAGIC.as_slice(), &[version], &ephemeral.public].concat())?;
-        let reply = frames::read_frame(&mut stream, MAX_PRE_LOGIN_FRAME)?;
-        if reply.len() < MAGIC.len() + 2 || &reply[..MAGIC.len()] != MAGIC {
-            return Err(ChannelError::Refused("not a computer"));
-        }
-        if reply[MAGIC.len()] != version {
-            return Ok(Answer::OtherVersion);
-        }
-        match reply[MAGIC.len() + 1] {
-            READY => {}
-            NO_ACCOUNT => return Ok(Answer::NoAccount),
-            _ => return Ok(Answer::OtherVersion),
-        }
-        let rest = &reply[MAGIC.len() + 2..];
-        if rest.len() < 32 {
-            return Err(ChannelError::Refused("short reply"));
-        }
-        let computer_ephemeral: [u8; 32] = rest[..32].try_into().expect("32 bytes");
-        let ee = ephemeral.agree(&computer_ephemeral)?;
-        let salt = [ephemeral.public.as_slice(), &computer_ephemeral].concat();
-        let (_, handshake_to_phone) = crypto::channel_keys(ee.as_ref(), &salt, HANDSHAKE_INFO);
-        let signed_bytes = ChannelCipher::new(&handshake_to_phone).open(&rest[32..])?.to_vec();
-        let signed = SignedPeerCertificate::decode(signed_bytes.as_slice()).map_err(|_| ChannelError::Refused("invalid certificate"))?;
-        let certificate = certificate::open_certificate(server_key, &signed)?;
-        if certificate::expires_at(&certificate) <= now {
-            return Err(ChannelError::Refused("certificate expired"));
-        }
-        let computer_static: [u8; 32] = certificate.public_key.as_slice().try_into().expect("checked by open_certificate");
-        let es = ephemeral.agree(&computer_static)?;
-        let (to_computer, to_phone) = channel_keys(&ee, &es, &ephemeral.public, &computer_ephemeral, &signed_bytes);
-        let sender = Sender { stream: stream.try_clone()?, cipher: ChannelCipher::new(&to_computer) };
-        let mut receiver = Receiver { stream, cipher: ChannelCipher::new(&to_phone), max_frame: frames::MAX_FRAME };
-        let welcome = receiver.receive(HANDSHAKE_TIMEOUT)?;
-        Ok(Answer::Open { certificate, sender, receiver, welcome })
-    }
-}
+pub mod phone;
 
 #[cfg(test)]
 mod tests {
@@ -417,7 +348,7 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             computer(accept(stream, me.as_ref(), Instant::now() + HANDSHAKE_TIMEOUT));
         });
-        (connect(TcpStream::connect(address).unwrap(), &public, 1000, version), Side(Some(side)))
+        (connect(TcpStream::connect(address).unwrap(), &public, 1000, version, Instant::now() + HANDSHAKE_TIMEOUT), Side(Some(side)))
     }
 
     /// SEC D-4: a password never reaches a log through `{:?}`.

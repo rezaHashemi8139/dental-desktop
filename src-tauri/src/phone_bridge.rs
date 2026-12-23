@@ -954,7 +954,7 @@ pub mod tests {
     impl TestPhone {
         fn open(address: SocketAddr) -> Result<TestPhone, String> {
             let (_, public) = server_key();
-            match connect(TcpStream::connect(address).unwrap(), &public, 1000, BRIDGE_VERSION).map_err(|e| e.to_string())? {
+            match connect(TcpStream::connect(address).unwrap(), &public, 1000, BRIDGE_VERSION, Instant::now() + HANDSHAKE_TIMEOUT).map_err(|e| e.to_string())? {
                 Answer::Open { sender, receiver, .. } => Ok(TestPhone { sender, receiver }),
                 other => Err(format!("{other:?}")),
             }
