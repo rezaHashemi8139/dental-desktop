@@ -9,6 +9,7 @@ import {
   useCurrency,
   useCurrencyUnit,
   useMoneyInWords,
+  type Currency,
 } from "@/i18n/currency";
 import { useLanguage } from "@/i18n/use-language";
 import { cn } from "@/lib/utils";
@@ -20,6 +21,8 @@ interface MoneyInputProps extends Omit<ComponentProps<typeof Input>, "value" | "
   onChange: (stored: number | null) => void;
   /** Whether the currency unit shows inside the input; hide it where the label names it. */
   showUnit?: boolean;
+  /** Typed and shown in this currency instead of the chosen one. */
+  currency?: Currency;
 }
 
 /**
@@ -28,11 +31,12 @@ interface MoneyInputProps extends Omit<ComponentProps<typeof Input>, "value" | "
  * Accepts Persian, Arabic and Latin digits, groups the digits in threes while
  * typing, and shows the amount in words below.
  */
-export function MoneyInput({ value, onChange, showUnit = true, className, ref, ...inputProps }: MoneyInputProps) {
+export function MoneyInput({ value, onChange, showUnit = true, currency: other, className, ref, ...inputProps }: MoneyInputProps) {
   const { language } = useLanguage();
-  const { currency } = useCurrency();
-  const unit = useCurrencyUnit();
-  const moneyInWords = useMoneyInWords();
+  const { currency: chosen } = useCurrency();
+  const currency = other ?? chosen;
+  const unit = useCurrencyUnit(other);
+  const moneyInWords = useMoneyInWords(other);
   const [text, setText] = useState(() => storedToInputText(value, currency, language.code));
   const [shownFor, setShownFor] = useState({ value, currency, languageCode: language.code });
   const inputRef = useRef<HTMLInputElement | null>(null);

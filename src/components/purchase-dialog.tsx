@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent, type MouseEvent } from "react";
-import { Controller, useForm, useWatch } from "react-hook-form";
+import { useEffect, useState, type FormEvent } from "react";
+import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CheckIcon, CopyIcon, LoaderCircleIcon } from "lucide-react";
+import { LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { paymentSchema, type PaymentValues } from "@/auth/schemas";
 import { useFormatDate } from "@/i18n/calendar";
@@ -10,8 +10,8 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import {
   activateFree,
   createPayment,
-  MAX_PAYMENT_AGE_DAYS,
   quotePayment,
+  transferInput,
   type Payment,
   type PaymentAccount,
   type Plan,
@@ -19,10 +19,7 @@ import {
   type Quote,
   useFormatPrice,
 } from "@/lib/billing";
-import { fieldError } from "@/lib/form";
-import { cn } from "@/lib/utils";
-import { FormField } from "@/components/form-field";
-import { SelectField } from "@/components/select-field";
+import { transferDefaults, TransferFields } from "@/components/transfer-fields";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -82,29 +79,14 @@ interface PurchaseFormProps {
 
 function PurchaseForm({ plan, accounts, canUpgradeNow, onCreated, onCancel }: PurchaseFormProps) {
   const { t } = useTranslation();
-  const formatDate = useFormatDate();
   const [error, setError] = useState<RustMessage | null>(null);
-  const {
-    register,
-    handleSubmit,
-    control,
-    setValue,
-    formState: { errors, isSubmitting },
-  } = useForm<PaymentValues>({
+  const form = useForm<PaymentValues>({
     resolver: zodResolver(paymentSchema),
-    defaultValues: {
-      mode: "extend",
-      accountId: accounts.length === 1 ? accounts[0].id : "",
-      method: "cardToCard",
-      reference: "",
-      daysAgo: "0",
-      payerCardLast4: "",
-    },
+    defaultValues: { ...transferDefaults(accounts), mode: "extend" },
   });
+  const { handleSubmit, control, setValue } = form;
+  const { isSubmitting } = form.formState;
   const mode = useWatch({ control, name: "mode" });
-  const method = useWatch({ control, name: "method" });
-  const accountId = useWatch({ control, name: "accountId" });
-  const account = accounts.find((a) => a.id === accountId);
   const { quote, error: quoteError } = useQuote(plan.id, mode);
   // Nothing to pay (a free plan, or an upgrade the credit covers): no transfer, active at once.
   // Until the quote is in, a free plan is taken to stay free, so its transfer fields never flash up.
@@ -112,41 +94,10 @@ function PurchaseForm({ plan, accounts, canUpgradeNow, onCreated, onCancel }: Pu
   const [activating, setActivating] = useState(false);
   const working = isSubmitting || activating;
 
-  // An account with only an IBAN takes bank transfers only, and one with only a card number card to card only.
-  useEffect(() => {
-    if (!account) return;
-    if (!account.cardNumber && method === "cardToCard") setValue("method", "bankTransfer");
-    if (!account.iban && method === "bankTransfer") setValue("method", "cardToCard");
-  }, [account, method, setValue]);
-
-  const now = Date.now();
-  const days = Array.from({ length: MAX_PAYMENT_AGE_DAYS }, (_, n) => ({
-    value: String(n),
-    label:
-      n === 0
-        ? t("billing.purchase.today")
-        : n === 1
-          ? t("billing.purchase.yesterday")
-          : formatDate(now - n * 86_400_000, { dateStyle: "full" }),
-  }));
-
   async function submit(values: PaymentValues) {
     setError(null);
-    const daysAgo = Number(values.daysAgo);
-    // The day is what matters; today's transfer is dated a minute ago, since the server wants the past.
-    const paidAt = Math.floor(Date.now() / 1000) - 60 - daysAgo * 86_400;
     try {
-      onCreated(
-        await createPayment({
-          planId: plan.id,
-          mode: values.mode,
-          method: values.method,
-          paymentAccountId: values.accountId,
-          reference: values.reference,
-          paidAt,
-          payerCardLast4: values.method === "cardToCard" ? values.payerCardLast4 : "",
-        }),
-      );
+      onCreated(await createPayment({ planId: plan.id, mode: values.mode, ...transferInput(values) }));
     } catch (e) {
       setError(toRustMessage(e));
     }
@@ -166,7 +117,7 @@ function PurchaseForm({ plan, accounts, canUpgradeNow, onCreated, onCancel }: Pu
   }
 
   return (
-    <>
+    <FormProvider {...form}>
       <DialogHeader>
         <DialogTitle>{t(free ? "billing.purchase.freeTitle" : "billing.purchase.title", { plan: plan.name })}</DialogTitle>
         <DialogDescription>{t(free ? "billing.purchase.freeDescription" : "billing.purchase.description")}</DialogDescription>
@@ -192,89 +143,7 @@ function PurchaseForm({ plan, accounts, canUpgradeNow, onCreated, onCancel }: Pu
 
         <QuoteSummary quote={quote} error={quoteError} />
 
-        {!free && (
-          <>
-            <div className="flex flex-col gap-2">
-              <p className="text-sm font-medium">{t("billing.purchase.payTo")}</p>
-              {accounts.length === 0 ? (
-                <Alert variant="destructive">
-                  <AlertDescription>{t("billing.purchase.noAccounts")}</AlertDescription>
-                </Alert>
-              ) : (
-                <div role="radiogroup" aria-label={t("billing.purchase.payTo")} className="flex flex-col gap-2">
-                  {accounts.map((option) => (
-                    <AccountOption
-                      key={option.id}
-                      account={option}
-                      checked={option.id === accountId}
-                      onSelect={() => setValue("accountId", option.id, { shouldValidate: !!errors.accountId })}
-                    />
-                  ))}
-                </div>
-              )}
-              {errors.accountId && <p className="text-xs text-destructive">{fieldError(errors.accountId)}</p>}
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <p className="text-sm font-medium">{t("billing.purchase.method")}</p>
-              <Tabs
-                value={method}
-                onValueChange={(value) =>
-                  value === "cardToCard" || value === "bankTransfer" ? setValue("method", value) : undefined
-                }
-              >
-                <TabsList className="w-full">
-                  <TabsTrigger value="cardToCard" disabled={!!account && !account.cardNumber}>
-                    {t("billing.methods.cardToCard")}
-                  </TabsTrigger>
-                  <TabsTrigger value="bankTransfer" disabled={!!account && !account.iban}>
-                    {t("billing.methods.bankTransfer")}
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField
-                id="payment-reference"
-                label={t("billing.fields.reference")}
-                hint={t("billing.hints.reference")}
-                error={fieldError(errors.reference)}
-                maxLength={40}
-                latin
-                {...register("reference")}
-              />
-              <Controller
-                control={control}
-                name="daysAgo"
-                render={({ field }) => (
-                  <SelectField
-                    id="payment-day"
-                    label={t("billing.fields.paidOn")}
-                    placeholder=""
-                    error={null}
-                    options={days}
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    triggerRef={field.ref}
-                  />
-                )}
-              />
-              {method === "cardToCard" && (
-                <FormField
-                  id="payment-card-last4"
-                  label={t("billing.fields.cardLast4")}
-                  hint={t("billing.hints.cardLast4")}
-                  error={fieldError(errors.payerCardLast4)}
-                  inputMode="numeric"
-                  maxLength={4}
-                  latin
-                  {...register("payerCardLast4")}
-                />
-              )}
-            </div>
-          </>
-        )}
+        {!free && <TransferFields accounts={accounts} />}
 
         {error && (
           <Alert variant="destructive">
@@ -294,7 +163,7 @@ function PurchaseForm({ plan, accounts, canUpgradeNow, onCreated, onCancel }: Pu
           </Button>
         </DialogFooter>
       </form>
-    </>
+    </FormProvider>
   );
 }
 
@@ -358,86 +227,5 @@ function QuoteSummary({ quote, error }: { quote: Quote | null; error: RustMessag
         {t("billing.period", { from: formatDate(quote.startsAt * 1000), to: formatDate(quote.endsAt * 1000) })}
       </dd>
     </dl>
-  );
-}
-
-/** Groups a card number in fours, as printed on cards. */
-function formatCardNumber(cardNumber: string): string {
-  return cardNumber.replace(/(\d{4})(?=\d)/g, "$1 ");
-}
-
-function AccountOption({
-  account,
-  checked,
-  onSelect,
-}: {
-  account: PaymentAccount;
-  checked: boolean;
-  onSelect: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div
-      role="radio"
-      aria-checked={checked}
-      tabIndex={0}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.key === " " || e.key === "Enter") {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
-      className={cn(
-        "flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-sm transition-colors outline-none",
-        "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
-        checked ? "border-primary bg-accent" : "hover:bg-accent/50",
-      )}
-    >
-      <span className="font-medium">
-        {account.bankName} · {account.holderName}
-      </span>
-      {account.cardNumber && (
-        <CopyLine label={t("billing.accounts.card")} value={account.cardNumber} shown={formatCardNumber(account.cardNumber)} />
-      )}
-      {account.iban && <CopyLine label={t("billing.accounts.iban")} value={account.iban} shown={account.iban} />}
-    </div>
-  );
-}
-
-/** A number to transfer to, with a button that copies it. */
-function CopyLine({ label, value, shown }: { label: string; value: string; shown: string }) {
-  const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
-
-  async function copy(e: MouseEvent) {
-    // Copying does not pick the account.
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
-      console.warn("Could not copy:", error);
-    }
-  }
-
-  return (
-    <span className="flex items-center gap-2 text-muted-foreground">
-      <span>{label}</span>
-      <bdi dir="ltr" className="font-mono text-foreground">
-        {shown}
-      </bdi>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="size-6"
-        onClick={copy}
-        aria-label={t("billing.accounts.copy")}
-      >
-        {copied ? <CheckIcon /> : <CopyIcon />}
-      </Button>
-    </span>
   );
 }

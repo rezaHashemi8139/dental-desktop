@@ -254,13 +254,18 @@ export function useFormatMoney() {
 }
 
 /**
- * Formats amounts that are real Iranian rials whatever the currency setting, e.g.
- * subscription prices (src/lib/billing.ts): in Toman or Rial as chosen, and in
- * Rial when another currency is chosen, since there is no exchange rate.
+ * The currency for amounts that are real Iranian rials whatever the currency setting,
+ * e.g. subscription prices (src/lib/billing.ts): Toman or Rial as chosen, and Rial
+ * when another currency is chosen, since there is no exchange rate.
  */
-export function useFormatRials() {
+export function useRialCurrency(): Currency {
   const { currency } = useCurrency();
-  return useFormatIn(currency.id === "IRT" || currency.id === "IRR" ? currency : currencyById("IRR"));
+  return currency.id === "IRT" || currency.id === "IRR" ? currency : currencyById("IRR");
+}
+
+/** Formats real Iranian rials (`useRialCurrency`). */
+export function useFormatRials() {
+  return useFormatIn(useRialCurrency());
 }
 
 /** Formats stored amounts in `currency`, whatever the setting is. */
@@ -287,11 +292,12 @@ export function useFormatIn(currency: Currency) {
   );
 }
 
-/** Short unit label for inputs: "تومان", "ریال", "$", "€". */
-export function useCurrencyUnit(): string {
+/** Short unit label for inputs: "تومان", "ریال", "$", "€". `other`: of this currency instead. */
+export function useCurrencyUnit(other?: Currency): string {
   const { t } = useTranslation();
   const { language } = useLanguage();
-  const { currency } = useCurrency();
+  const { currency: chosen } = useCurrency();
+  const currency = other ?? chosen;
   if (currency.named) return t(`currency.${currency.id as "IRR" | "IRT"}`);
   const part = new Intl.NumberFormat(language.code, { style: "currency", currency: currency.iso })
     .formatToParts(0)

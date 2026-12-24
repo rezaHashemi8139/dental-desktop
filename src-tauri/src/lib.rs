@@ -2296,6 +2296,22 @@ async fn cancel_payment(app: AppHandle, state: State<'_, AuthState>, id: String)
     billing::cancel_payment(&state.ctx, &token, &id).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
+#[tauri::command]
+async fn ai_balances(app: AppHandle, state: State<'_, AuthState>) -> Result<Option<billing::AiBalances>, Message> {
+    let token = Zeroizing::new(billing_token(&state)?);
+    billing::ai_balances(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+#[tauri::command]
+async fn create_ai_top_up(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    top_up: billing::AiTopUpInput,
+) -> Result<billing::Payment, Message> {
+    let token = Zeroizing::new(billing_token(&state)?);
+    billing::create_ai_top_up(&state.ctx, &token, &top_up).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
 /// Runs a database action (export, restore, clear) under Rust's own checks,
 /// whatever the UI shows: only for a logged-in user whose role has `permission`,
 /// while not locked, and only with their own account password (`with_account_password`).
@@ -3545,6 +3561,8 @@ pub fn run() {
             create_payment,
             list_my_payments,
             cancel_payment,
+            ai_balances,
+            create_ai_top_up,
             export_database,
             restore_database,
             clear_database,

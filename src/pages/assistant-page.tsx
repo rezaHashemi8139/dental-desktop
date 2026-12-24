@@ -14,6 +14,7 @@ import {
   TriangleAlertIcon,
   UnplugIcon,
 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
@@ -185,7 +186,12 @@ export function AssistantPage() {
       </div>
       {shown.line && <AccessLineText line={shown.line} ref={lineRef} />}
       {balance !== null && (
-        <p className="text-sm text-muted-foreground">{t("assistant.access.balance", { amount: formatRials(balance) })}</p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+          {t("assistant.access.balance", { amount: formatRials(balance) })}
+          <Button asChild size="sm" variant="outline">
+            <Link to="/subscription">{t("assistant.access.topUp")}</Link>
+          </Button>
+        </div>
       )}
       <PhoneLine />
       {view === "chat" ? (

@@ -390,6 +390,19 @@ impl Api {
         self.call("BillingService", "CancelPayment", &proto::CancelPaymentRequest { id }, Some(token)).await
     }
 
+    pub async fn create_ai_top_up(
+        &self,
+        token: &str,
+        request: &proto::CreateAiTopUpRequest,
+    ) -> Result<proto::CreateAiTopUpResponse, ApiError> {
+        self.call("BillingService", "CreateAiTopUp", request, Some(token)).await
+    }
+
+    /// This month's.
+    pub async fn my_ai_usage(&self, token: &str) -> Result<proto::GetMyAiUsageResponse, ApiError> {
+        self.call("BillingService", "GetMyAiUsage", &proto::GetMyAiUsageRequest::default(), Some(token)).await
+    }
+
     // --- The assistant (assistant_server.rs, assistant_access.rs) ---
 
     pub async fn start_turn(

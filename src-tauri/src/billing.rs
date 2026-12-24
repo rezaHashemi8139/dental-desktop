@@ -1,9 +1,9 @@
 //! The clinic owner's subscription (dental-server BillingService): plans, the
-//! subscription in force, and buying one.
+//! subscription in force, and buying one; and topping up the assistant's prepaid balance.
 //!
 //! Payments are manual for now: the owner transfers the amount to one of the
 //! server's accounts and reports it here; an administrator checks it and approves
-//! it, which adds the subscription. Works with a full owner session (renewing
+//! it, which adds the subscription or the amount. Works with a full owner session (renewing
 //! early) and with a restricted one (`auth::BillingSession`), whose owner logs in
 //! again once a payment is approved.
 //!
@@ -214,6 +214,16 @@ pub struct Payment {
     pub rejection_reason: String,
     pub created_at: i64,
     pub reviewed_at: i64,
+    /// Set for a top-up of the assistant's balance: then what a plan buys is empty.
+    pub ai_top_up: Option<AiTopUp>,
+}
+
+/// Which balance a payment tops up.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTopUp {
+    /// Empty: the shared balance, for all clinics.
+    pub clinic_name: String,
 }
 
 impl From<proto::Payment> for Payment {
@@ -240,6 +250,7 @@ impl From<proto::Payment> for Payment {
             rejection_reason: payment.rejection_reason,
             created_at: seconds(&payment.created_at),
             reviewed_at: seconds(&payment.reviewed_at),
+            ai_top_up: payment.ai_top_up.map(|top_up| AiTopUp { clinic_name: top_up.clinic_name }),
         }
     }
 }
@@ -256,8 +267,10 @@ pub struct BillingStatus {
     pub paid_until: i64,
     pub clinics: Vec<ClinicUsage>,
     pub pay_to: Vec<PaymentAccount>,
-    /// The reported payment waiting for an administrator, if any (at most one).
+    /// The reported payment for a subscription waiting for an administrator, if any (at most one).
     pub pending_payment: Option<Payment>,
+    /// The same for a top-up of the assistant's balance.
+    pub pending_ai_top_up: Option<Payment>,
 }
 
 pub async fn status(ctx: &Context, token: &str) -> Result<BillingStatus, Message> {
@@ -289,6 +302,7 @@ pub async fn status(ctx: &Context, token: &str) -> Result<BillingStatus, Message
             })
             .collect(),
         pending_payment: response.pending_payment.map(Payment::from),
+        pending_ai_top_up: response.pending_ai_top_up.map(Payment::from),
     })
 }
 
@@ -324,13 +338,10 @@ pub async fn quote(ctx: &Context, token: &str, plan_id: &str, mode: PurchaseMode
     })
 }
 
-/// A purchase, as typed in the purchase form (src/lib/billing.ts): a transfer the
-/// owner made, or nothing to pay (`PaymentMethod::Free`, transfer fields empty).
+/// A transfer the owner made, as typed in the form (src/lib/billing.ts).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PaymentInput {
-    pub plan_id: String,
-    pub mode: PurchaseMode,
+pub struct TransferInput {
     pub method: PaymentMethod,
     #[serde(default)]
     pub payment_account_id: String,
@@ -344,26 +355,39 @@ pub struct PaymentInput {
     pub payer_card_last4: String,
 }
 
+impl TransferInput {
+    fn to_proto(&self) -> Result<proto::ManualTransfer, Message> {
+        let card_last4 = if self.method == PaymentMethod::CardToCard { self.payer_card_last4.trim() } else { "" };
+        Ok(proto::ManualTransfer {
+            payment_account_id: id_bytes(&self.payment_account_id)?,
+            reference: self.reference.trim().to_owned(),
+            paid_at: Some(prost_types::Timestamp { seconds: self.paid_at, nanos: 0 }),
+            payer_card_last4: card_last4.to_owned(),
+        })
+    }
+}
+
+/// A purchase: a transfer, or nothing to pay (`PaymentMethod::Free`, transfer fields empty).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentInput {
+    pub plan_id: String,
+    pub mode: PurchaseMode,
+    #[serde(flatten)]
+    pub transfer: TransferInput,
+}
+
 /// Reports a transfer, which waits for an administrator; with nothing to pay
 /// (`PaymentMethod::Free`) the subscription is added at once (status approved).
 pub async fn create_payment(ctx: &Context, token: &str, input: &PaymentInput) -> Result<Payment, Message> {
-    let transfer = |card_last4: String| -> Result<_, Message> {
-        Ok(Some(proto::create_payment_request::Details::Transfer(proto::ManualTransfer {
-            payment_account_id: id_bytes(&input.payment_account_id)?,
-            reference: input.reference.trim().to_owned(),
-            paid_at: Some(prost_types::Timestamp { seconds: input.paid_at, nanos: 0 }),
-            payer_card_last4: card_last4,
-        })))
-    };
-    let details = match input.method {
-        PaymentMethod::CardToCard => transfer(input.payer_card_last4.trim().to_owned())?,
-        PaymentMethod::BankTransfer => transfer(String::new())?,
+    let details = match input.transfer.method {
         PaymentMethod::Free => None,
+        _ => Some(proto::create_payment_request::Details::Transfer(input.transfer.to_proto()?)),
     };
     let request = proto::CreatePaymentRequest {
         plan_id: id_bytes(&input.plan_id)?,
         mode: input.mode.to_proto(),
-        method: input.method.to_proto(),
+        method: input.transfer.method.to_proto(),
         details,
     };
     let response = ctx.api.create_payment(token, &request).await.map_err(api_error)?;
@@ -380,4 +404,158 @@ pub async fn payments(ctx: &Context, token: &str) -> Result<Vec<Payment>, Messag
 pub async fn cancel_payment(ctx: &Context, token: &str, id: &str) -> Result<Payment, Message> {
     let response = ctx.api.cancel_payment(token, id_bytes(id)?).await.map_err(api_error)?;
     response.payment.map(Payment::from).ok_or_else(|| Message::error("errors.unknown", "payment missing"))
+}
+
+/// What the owner paid in advance for the assistant and can still use, in whole rials; can be below 0.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiBalances {
+    /// For all clinics, used once a clinic's own is used up.
+    pub shared_rials: i64,
+    /// Every clinic of the owner, the oldest first.
+    pub clinics: Vec<AiClinicBalance>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiClinicBalance {
+    /// Hex.
+    pub clinic_id: String,
+    pub clinic_name: String,
+    /// The clinic's own, without the shared one.
+    pub balance_rials: i64,
+}
+
+/// None from a server that keeps no balances yet.
+pub async fn ai_balances(ctx: &Context, token: &str) -> Result<Option<AiBalances>, Message> {
+    let response = ctx.api.my_ai_usage(token).await.map_err(api_error)?;
+    Ok(response.balances.map(|balances| AiBalances {
+        shared_rials: balances.shared_rials,
+        clinics: balances
+            .clinics
+            .into_iter()
+            .map(|clinic| AiClinicBalance {
+                clinic_id: hex::encode(clinic.clinic_id),
+                clinic_name: clinic.clinic_name,
+                balance_rials: clinic.balance_rials,
+            })
+            .collect(),
+    }))
+}
+
+/// A top-up of the assistant's balance, as typed in the form (src/lib/billing.ts).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTopUpInput {
+    /// The clinic whose own balance grows; none: the shared one.
+    pub clinic_id: Option<String>,
+    pub amount_rials: i64,
+    #[serde(flatten)]
+    pub transfer: TransferInput,
+}
+
+/// Reports a transfer for the assistant's balance, which grows once an administrator approves it.
+pub async fn create_ai_top_up(ctx: &Context, token: &str, input: &AiTopUpInput) -> Result<Payment, Message> {
+    let request = proto::CreateAiTopUpRequest {
+        clinic_id: input.clinic_id.as_deref().map(id_bytes).transpose()?.unwrap_or_default(),
+        amount_rials: input.amount_rials,
+        method: input.transfer.method.to_proto(),
+        transfer: Some(input.transfer.to_proto()?),
+    };
+    let response = ctx.api.create_ai_top_up(token, &request).await.map_err(api_error)?;
+    response.payment.map(Payment::from).ok_or_else(|| Message::error("errors.unknown", "payment missing"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assistant_server::loopback::{Answer, Loopback};
+    use prost::Message as _;
+    use serde_json::json;
+    use tauri::async_runtime::block_on;
+
+    const CLINIC: [u8; 16] = [7; 16];
+    const ACCOUNT: [u8; 16] = [9; 16];
+
+    fn context(fake: &Loopback) -> Context {
+        Context::new(std::env::temp_dir().join("dental-billing"), fake.api.clone())
+    }
+
+    fn top_up(clinic_id: Option<String>, method: &str) -> AiTopUpInput {
+        let input = json!({
+            "clinicId": clinic_id, "amountRials": 5_000_000, "method": method,
+            "paymentAccountId": hex::encode(ACCOUNT), "reference": " AB-1234 ", "paidAt": 1_700_000_000, "payerCardLast4": "4321",
+        });
+        serde_json::from_value(input).unwrap()
+    }
+
+    #[test]
+    fn a_top_up_is_for_one_clinic_or_for_all() {
+        let waiting = |clinic_name: &str| {
+            let ai_top_up = Some(proto::AiTopUp { clinic_name: clinic_name.into(), ..Default::default() });
+            let payment = proto::Payment { status: proto::PaymentStatus::Pending as i32, ai_top_up, ..Default::default() };
+            Answer::Message(proto::CreateAiTopUpResponse { payment: Some(payment) }.encode_to_vec())
+        };
+        let fake = Loopback::new(vec![waiting("North"), waiting("")]);
+        let ctx = context(&fake);
+
+        let one = block_on(create_ai_top_up(&ctx, "token", &top_up(Some(hex::encode(CLINIC)), "cardToCard"))).unwrap();
+        assert_eq!((one.status, one.ai_top_up), (PaymentStatus::Pending, Some(AiTopUp { clinic_name: "North".into() })));
+        let all = block_on(create_ai_top_up(&ctx, "token", &top_up(None, "bankTransfer"))).unwrap();
+        assert_eq!(all.ai_top_up, Some(AiTopUp { clinic_name: String::new() }));
+
+        let sent: Vec<_> = fake.received().iter().map(|r| proto::CreateAiTopUpRequest::decode(r.body.as_slice()).unwrap()).collect();
+        assert_eq!((sent[0].clinic_id.as_slice(), sent[0].amount_rials), (CLINIC.as_slice(), 5_000_000));
+        let transfer = sent[0].transfer.as_ref().unwrap();
+        assert_eq!((transfer.reference.as_str(), transfer.payer_card_last4.as_str()), ("AB-1234", "4321"));
+        assert_eq!(transfer.payment_account_id, ACCOUNT);
+        assert!(sent[1].clinic_id.is_empty());
+        assert_eq!(sent[1].transfer.as_ref().unwrap().payer_card_last4, "", "only for card to card");
+    }
+
+    #[test]
+    fn a_refused_top_up_says_why() {
+        let cases = [
+            ("failed_precondition", "payment_pending", "billing.errors.paymentPending"),
+            ("not_found", "payment_account_not_found", "billing.errors.paymentAccountNotFound"),
+            ("not_found", "clinic_not_found", "setup.errors.clinicNotFound"),
+            ("permission_denied", "not_clinic_owner", "billing.errors.ownerOnly"),
+        ];
+        for (code, reason, key) in cases {
+            let ctx = context(&Loopback::new(vec![Answer::Error(code, reason.into())]));
+            let refused = block_on(create_ai_top_up(&ctx, "token", &top_up(None, "cardToCard"))).unwrap_err();
+            assert_eq!(refused.key, key, "{reason}");
+        }
+    }
+
+    #[test]
+    fn balances_are_per_clinic_and_missing_from_an_older_server() {
+        let clinic = proto::AiClinicBalance { clinic_id: CLINIC.to_vec(), clinic_name: "North".into(), balance_rials: -200 };
+        let balances = Some(proto::AiBalances { shared_rials: 1_000, clinics: vec![clinic] });
+        let answer = |balances| Answer::Message(proto::GetMyAiUsageResponse { balances, ..Default::default() }.encode_to_vec());
+        let ctx = context(&Loopback::new(vec![answer(balances), answer(None)]));
+
+        let clinic = AiClinicBalance { clinic_id: hex::encode(CLINIC), clinic_name: "North".into(), balance_rials: -200 };
+        assert_eq!(block_on(ai_balances(&ctx, "token")).unwrap(), Some(AiBalances { shared_rials: 1_000, clinics: vec![clinic] }));
+        assert_eq!(block_on(ai_balances(&ctx, "token")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_plan_is_bought_with_a_transfer_or_for_free() {
+        let answer = || Answer::Message(proto::CreatePaymentResponse { payment: Some(proto::Payment::default()) }.encode_to_vec());
+        let fake = Loopback::new(vec![answer(), answer()]);
+        let ctx = context(&fake);
+        let plan_id = hex::encode(CLINIC);
+        let free = json!({ "planId": plan_id, "mode": "extend", "method": "free" });
+        let paid = json!({
+            "planId": plan_id, "mode": "extend", "method": "cardToCard",
+            "paymentAccountId": hex::encode(ACCOUNT), "reference": "1234", "paidAt": 1_700_000_000, "payerCardLast4": "4321",
+        });
+        for input in [free, paid] {
+            block_on(create_payment(&ctx, "token", &serde_json::from_value(input).unwrap())).unwrap();
+        }
+        let sent: Vec<_> = fake.received().iter().map(|r| proto::CreatePaymentRequest::decode(r.body.as_slice()).unwrap()).collect();
+        assert!(sent[0].details.is_none());
+        assert!(sent[1].details.is_some());
+    }
 }

@@ -1,12 +1,14 @@
 import { useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
+import type { TransferValues } from "@/auth/schemas";
 import { useFormatRials } from "@/i18n/currency";
 
 /**
  * The clinic owner's subscription (see src-tauri/src/billing.rs). Payments are
  * manual for now: the owner transfers the amount to one of the listed accounts
- * and reports it; an administrator approves it, which adds the subscription.
+ * and reports it; an administrator approves it, which adds the subscription, or
+ * the amount to the assistant's prepaid balance.
  *
  * Amounts are Iranian rials (show them with useFormatRials()); times are unix
  * seconds, 0 meaning none. Each call throws a RustMessage on failure.
@@ -88,6 +90,27 @@ export interface Payment {
   rejectionReason: string;
   createdAt: number;
   reviewedAt: number;
+  /** Set for a top-up of the assistant's balance: then the plan's fields are empty. */
+  aiTopUp: AiTopUp | null;
+}
+
+export interface AiTopUp {
+  /** Empty: the shared balance, for all clinics. */
+  clinicName: string;
+}
+
+/** What the owner paid in advance for the assistant and can still use, in rials; can be below 0. */
+export interface AiBalances {
+  /** For all clinics, used once a clinic's own is used up. */
+  sharedRials: number;
+  clinics: AiClinicBalance[];
+}
+
+export interface AiClinicBalance {
+  clinicId: string;
+  clinicName: string;
+  /** The clinic's own, without the shared one. */
+  balanceRials: number;
 }
 
 export interface BillingStatus {
@@ -97,8 +120,10 @@ export interface BillingStatus {
   paidUntil: number;
   clinics: ClinicUsage[];
   payTo: PaymentAccount[];
-  /** At most one at a time. */
+  /** For a subscription: at most one at a time. */
   pendingPayment: Payment | null;
+  /** For the assistant's balance: at most one at a time. */
+  pendingAiTopUp: Payment | null;
 }
 
 export interface Quote {
@@ -110,10 +135,8 @@ export interface Quote {
   endsAt: number;
 }
 
-/** A transfer the owner made (see PaymentInput in src-tauri/src/billing.rs). */
-export interface PaymentInput {
-  planId: string;
-  mode: PurchaseMode;
+/** A transfer the owner made (see TransferInput in src-tauri/src/billing.rs). */
+export interface TransferInput {
   method: PaymentMethod;
   paymentAccountId: string;
   reference: string;
@@ -121,6 +144,29 @@ export interface PaymentInput {
   paidAt: number;
   /** Card to card only. */
   payerCardLast4: string;
+}
+
+export interface PaymentInput extends TransferInput {
+  planId: string;
+  mode: PurchaseMode;
+}
+
+export interface AiTopUpInput extends TransferInput {
+  /** The clinic whose own balance grows; null: the shared one. */
+  clinicId: string | null;
+  amountRials: number;
+}
+
+/** The transfer as Rust takes it, from the form's fields (src/components/transfer-fields.tsx). */
+export function transferInput(values: TransferValues): TransferInput {
+  return {
+    method: values.method,
+    paymentAccountId: values.accountId,
+    reference: values.reference,
+    // The day is what matters; today's transfer is dated a minute ago, since the server wants the past.
+    paidAt: Math.floor(Date.now() / 1000) - 60 - Number(values.daysAgo) * 86_400,
+    payerCardLast4: values.method === "cardToCard" ? values.payerCardLast4 : "",
+  };
 }
 
 export function billingStatus(): Promise<BillingStatus> {
@@ -160,6 +206,16 @@ export function cancelPayment(id: string): Promise<Payment> {
   return invoke<Payment>("cancel_payment", { id });
 }
 
+/** Null from a server that keeps no balances yet. */
+export function aiBalances(): Promise<AiBalances | null> {
+  return invoke<AiBalances | null>("ai_balances");
+}
+
+/** Reports a transfer for the assistant's balance; it waits for an administrator (status "pending"). */
+export function createAiTopUp(topUp: AiTopUpInput): Promise<Payment> {
+  return invoke<Payment>("create_ai_top_up", { topUp });
+}
+
 /** Formats a price or an amount to pay in rials; 0 is shown as "Free". */
 export function useFormatPrice() {
   const { t } = useTranslation();
@@ -170,6 +226,8 @@ export function useFormatPrice() {
 // Same rules as the server (dental-server/proto/dental/v1/subscription.proto).
 export const PAYMENT_REFERENCE_PATTERN = /^[A-Za-z0-9-]{4,40}$/;
 export const CARD_LAST4_PATTERN = /^[0-9]{4}$/;
+/** The most one top-up may be, in rials. */
+export const MAX_TOP_UP_RIALS = 1_000_000_000_000;
 /** How long ago a transfer may have been made. */
 export const MAX_PAYMENT_AGE_DAYS = 30;
 /** How often the page checks a pending payment while it is open. */

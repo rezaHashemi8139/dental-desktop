@@ -4,7 +4,7 @@ import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from "./session";
 import { IDENTITY_CODE_PATTERN, LICENSE_NUMBER_PATTERN, PHONE_PATTERN, POSTAL_CODE_PATTERN } from "./setup";
 import { parseAmount } from "@/i18n/currency";
 import { isRecoveryKeyFormat } from "@/lib/backup";
-import { CARD_LAST4_PATTERN, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
+import { CARD_LAST4_PATTERN, MAX_TOP_UP_RIALS, PAYMENT_REFERENCE_PATTERN } from "@/lib/billing";
 import { ALERT_CATEGORIES, ALERT_SEVERITIES } from "@/lib/medical-alerts";
 import { MAX_EMPLOYMENT_REASON } from "@/lib/employment";
 import { ITEM_QUANTITY_MAX, itemTotal } from "@/lib/invoices";
@@ -245,24 +245,43 @@ export const medicalAlertSchema = z.object({
 export type MedicalAlertFormValues = z.input<typeof medicalAlertSchema>;
 export type MedicalAlertValues = z.output<typeof medicalAlertSchema>;
 
-// --- Subscription purchase (src/components/purchase-dialog.tsx) -------------
+// --- Subscription purchase and top-ups (src/components/transfer-fields.tsx) ---
 
-/** A transfer the owner made, as reported. The amount is the quote's, never typed. */
-export const paymentSchema = z
-  .object({
-    mode: z.enum(["extend", "upgradeNow"]),
-    accountId: z.string().min(1, message("billing.validation.accountRequired")),
-    method: z.enum(["cardToCard", "bankTransfer"]),
-    reference: z.string().trim().regex(PAYMENT_REFERENCE_PATTERN, message("billing.validation.referenceFormat")),
-    /** Days before today the money was sent, "0" for today. */
-    daysAgo: z.string(),
-    payerCardLast4: z.string().trim(),
-  })
-  .refine((v) => v.method !== "cardToCard" || CARD_LAST4_PATTERN.test(v.payerCardLast4), {
-    path: ["payerCardLast4"],
-    message: message("billing.validation.cardLast4Format"),
-  });
+/** A transfer the owner made, as reported. */
+const transferFields = z.object({
+  accountId: z.string().min(1, message("billing.validation.accountRequired")),
+  method: z.enum(["cardToCard", "bankTransfer"]),
+  reference: z.string().trim().regex(PAYMENT_REFERENCE_PATTERN, message("billing.validation.referenceFormat")),
+  /** Days before today the money was sent, "0" for today. */
+  daysAgo: z.string(),
+  payerCardLast4: z.string().trim(),
+});
+export type TransferValues = z.infer<typeof transferFields>;
+
+const cardLast4Given = (v: TransferValues) => v.method !== "cardToCard" || CARD_LAST4_PATTERN.test(v.payerCardLast4);
+const cardLast4Missing = { path: ["payerCardLast4"], message: message("billing.validation.cardLast4Format") };
+
+/** Buying a plan: the amount is the quote's, never typed. */
+export const paymentSchema = transferFields
+  .extend({ mode: z.enum(["extend", "upgradeNow"]) })
+  .refine(cardLast4Given, cardLast4Missing);
 export type PaymentValues = z.infer<typeof paymentSchema>;
+
+/** Topping up the assistant's balance. */
+export const aiTopUpSchema = transferFields
+  .extend({
+    /** A clinic's id, or `ALL_CLINICS`. */
+    scope: z.string(),
+    /** A stored amount from <MoneyInput>; null while empty. */
+    amountRials: z
+      .number()
+      .nullable()
+      .refine((v) => v !== null && v > 0 && v <= MAX_TOP_UP_RIALS, message("billing.validation.topUpAmount")),
+  })
+  .refine(cardLast4Given, cardLast4Missing);
+export type AiTopUpValues = z.infer<typeof aiTopUpSchema>;
+/** The shared balance; a list cannot hold an empty value. */
+export const ALL_CLINICS = "all";
 
 // --- Database page (src/components/*-database-dialog.tsx) ------------------
 

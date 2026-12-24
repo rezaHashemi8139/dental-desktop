@@ -1463,11 +1463,13 @@ mod e2e {
             let input = crate::billing::PaymentInput {
                 plan_id: free.id.clone(),
                 mode: crate::billing::PurchaseMode::Extend,
-                method: crate::billing::PaymentMethod::Free,
-                payment_account_id: String::new(),
-                reference: String::new(),
-                paid_at: 0,
-                payer_card_last4: String::new(),
+                transfer: crate::billing::TransferInput {
+                    method: crate::billing::PaymentMethod::Free,
+                    payment_account_id: String::new(),
+                    reference: String::new(),
+                    paid_at: 0,
+                    payer_card_last4: String::new(),
+                },
             };
             let payment = crate::billing::create_payment(&online, billing.token(), &input).await.unwrap();
             assert_eq!(payment.status, crate::billing::PaymentStatus::Approved);
