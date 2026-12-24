@@ -1336,6 +1336,51 @@ mod tests {
         assert_eq!(super::outbox(&db).unwrap().request.medical_alerts.len(), 1);
     }
 
+    /// A typo in the identity code, corrected while the server does not have the patient yet: every
+    /// version of their alerts follows, is listed, and goes to the server under the new id.
+    #[test]
+    fn medical_alerts_follow_a_corrected_identity_code() {
+        let db = database("alerts-identity");
+        let wrong = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let penicillin = medical_alerts::save(&db, &doctor(), None, &alert_input(&wrong.id, "Penicilin"), 1000).unwrap();
+        medical_alerts::save(&db, &doctor(), Some(&penicillin.entry_id), &alert_input(&wrong.id, "Penicillin"), 1001).unwrap();
+        let latex = medical_alerts::save(&db, &doctor(), None, &alert_input(&wrong.id, "Latex"), 1002).unwrap();
+        medical_alerts::remove(&db, &doctor(), &latex.entry_id, 1003).unwrap();
+        // Another patient's alert stays theirs.
+        let other = patients::save_patient(&db, None, &PatientInput { identity: "AB12345".into(), ..patient("Reza") }, 1000).unwrap();
+        medical_alerts::save(&db, &doctor(), None, &alert_input(&other.id, "Aspirin"), 1004).unwrap();
+        // The server refused the wrong code, and the alerts with it.
+        db.execute("UPDATE patients SET sync_state = 'rejected'", []).unwrap();
+        db.execute("UPDATE medical_alerts SET sync_state = 'rejected'", []).unwrap();
+
+        let corrected = PatientInput { identity: "1234567891".into(), ..patient("Sara") };
+        let right = patients::save_patient(&db, Some(&wrong.id), &corrected, 2000).unwrap();
+        assert_ne!(right.id, wrong.id);
+
+        let titles = |patient: &str| -> Vec<String> {
+            medical_alerts::list(&db, patient).unwrap().into_iter().map(|alert| alert.title).collect()
+        };
+        assert_eq!(titles(&right.id), ["Penicillin"], "the current version, without the removed alert");
+        assert!(titles(&wrong.id).is_empty());
+        assert_eq!(titles(&other.id), ["Aspirin"]);
+
+        // All four versions go, in order, after their patient.
+        let outbox = super::outbox(&db).unwrap();
+        let id = hex::decode(&right.id).unwrap();
+        assert_eq!(outbox.request.patients.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), [id.clone()]);
+        let sent = &outbox.request.medical_alerts;
+        assert_eq!(sent.iter().map(|alert| alert.title.as_str()).collect::<Vec<_>>(), ["Penicilin", "Penicillin", "Latex", "Latex"]);
+        assert!(sent.iter().all(|alert| alert.patient_id == id));
+        assert_eq!(sent[1].replaces_id, sent[0].id);
+        assert!(sent[3].removed);
+
+        after_push(&db, &outbox, &accepted(&outbox)).unwrap();
+        assert_eq!(titles(&right.id), ["Penicillin"]);
+        // The alert can still be changed.
+        medical_alerts::save(&db, &doctor(), Some(&penicillin.entry_id), &alert_input(&right.id, "Penicillin, severe"), 3000).unwrap();
+        assert_eq!(titles(&right.id), ["Penicillin, severe"]);
+    }
+
     #[test]
     fn appointments_go_and_come() {
         let db = database("appointments");

@@ -371,7 +371,8 @@ pub fn is_new_patient(db: &Connection, id: Option<&str>, input: &PatientInput) -
 ///   already here, updates them (the same person is never stored twice).
 /// - With `id` (hex): updates that patient. Their identity may change only while
 ///   the server has never stored them (a typo caught early); the patient then gets
-///   the id of the new identity, and their treatments, appointments and payments follow.
+///   the id of the new identity, and their treatments, medical alerts, appointments and
+///   payments follow.
 pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now: i64) -> Result<PatientRecord, Message> {
     let patient = check_patient(input)?;
     let tx = db.unchecked_transaction().map_err(internal)?;
@@ -401,6 +402,12 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
                     )
                     .map_err(internal)?;
                 }
+                // Every version, as recorded (medical_alerts.rs): the server has none of them under this patient.
+                tx.execute(
+                    "UPDATE medical_alerts SET patient_id = ?2, sync_state = 'new' WHERE patient_id = ?1",
+                    params![current, patient.id],
+                )
+                .map_err(internal)?;
                 // Local only (payments.rs): nothing to sync.
                 tx.execute("UPDATE patient_payments SET patient_id = ?2 WHERE patient_id = ?1", params![current, patient.id])
                     .map_err(internal)?;
@@ -1123,6 +1130,53 @@ mod tests {
         db.execute("UPDATE patients SET sync_state = 'synced'", []).unwrap();
         let error = save_patient(&db, Some(&fixed.id), &input(SARA), 4).unwrap_err();
         assert_eq!(error.key, "patients.errors.identityLocked");
+    }
+
+    /// Whatever table names a patient must follow a corrected identity code: read from the schema,
+    /// so a new table cannot be forgotten in save_patient.
+    #[test]
+    fn every_table_with_a_patient_follows_a_corrected_identity() {
+        // The assistant's log and chat cards only refer to the patient: they are not moved yet.
+        const NOT_MOVED: &[&str] = &["ai_actions", "ai_messages"];
+        let db = database("identity-tables");
+        let saved = save_patient(&db, None, &input(SARA), 1).unwrap();
+        let old = parse_id(&saved.id, "x").unwrap();
+        let tables: Vec<String> = db
+            .prepare(
+                "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c
+                 WHERE m.type = 'table' AND c.name = 'patient_id' ORDER BY m.name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            tables,
+            ["ai_actions", "ai_messages", "appointments", "medical_alerts", "patient_payments", "treatments"],
+            "a new table with a patient: move its rows in save_patient, then add it here"
+        );
+        for table in &tables {
+            // Every column a row must have, with a value of its type.
+            let columns: Vec<(String, String)> = db
+                .prepare("SELECT name, type FROM pragma_table_info(?1) WHERE \"notnull\" = 1 AND dflt_value IS NULL AND name <> 'patient_id'")
+                .unwrap()
+                .query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let names: String = columns.iter().map(|(name, _)| format!(", {name}")).collect();
+            let values: String = columns.iter().map(|(_, kind)| if kind == "BLOB" { ", x'01'" } else { ", 1" }).collect();
+            db.execute(&format!("INSERT INTO {table} (patient_id{names}) VALUES (?1{values})"), [old]).unwrap();
+        }
+
+        save_patient(&db, Some(&saved.id), &input(OTHER), 2).unwrap();
+        for table in tables.iter().filter(|table| !NOT_MOVED.contains(&table.as_str())) {
+            let moved: i64 = db
+                .query_row(&format!("SELECT count(*) FROM {table} WHERE patient_id = ?1"), [patient_id(OTHER)], |row| row.get(0))
+                .unwrap();
+            assert_eq!(moved, 1, "{table}");
+        }
     }
 
     #[test]

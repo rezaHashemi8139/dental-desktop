@@ -61,6 +61,15 @@ fn file_error(details: impl std::fmt::Display) -> Message {
     Message::error("errors.fileSystem", details)
 }
 
+/// Why the database could not be copied: often the disk (full, or no access), which the user can act on.
+fn copy_error(e: rusqlite::Error) -> Message {
+    use rusqlite::ErrorCode::{CannotOpen, DiskFull, SystemIoFailure};
+    match e.sqlite_error_code() {
+        Some(CannotOpen | DiskFull | SystemIoFailure) => file_error(e),
+        _ => internal(e),
+    }
+}
+
 /// The open session, if its role lets it do `permission` (roles::DATABASE_BACKUP,
 /// DATABASE_RESTORE or DATABASE_CLEAR).
 pub fn allowed_session<'a>(session: Option<&'a Session>, permission: &str) -> Result<&'a Session, Message> {
@@ -183,7 +192,7 @@ pub fn export(db: &Connection, data_dir: &Path, target: &Path, password: &str) -
     let key = header.file_key(password, &recovery_key).map_err(internal)?;
 
     let work = WorkFile::new(data_dir.join(EXPORT_WORK_FILE));
-    localdb::export_copy(db, &work.0, &key).map_err(internal)?;
+    localdb::export_copy(db, &work.0, &key).map_err(copy_error)?;
     write_backup(target, &header.to_bytes(), &work.0).map_err(file_error)?;
     Ok(format_recovery_key(&recovery_key))
 }
@@ -332,6 +341,8 @@ fn prepare_copy(path: &Path, key: &[u8; KEY_LEN]) -> Result<(), Message> {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::types::Value;
+
     use super::*;
 
     #[test]
@@ -457,6 +468,153 @@ mod tests {
             target.query_row("SELECT role FROM users WHERE username = 'nurse'", [], |row| row.get(0)).unwrap();
         assert_eq!(nurse_role, localdb::ROLE_STAFF, "this computer's row was overwritten");
         assert_eq!(localdb::schema_version(&target, "main").unwrap(), localdb::latest_schema_version());
+    }
+
+    /// The clinic database as every later session has it: opened, not just created.
+    fn reopened(path: &Path, key: &[u8; 32]) -> Connection {
+        drop(localdb::create(path, key).unwrap());
+        localdb::open(path, key).unwrap()
+    }
+
+    fn table_names(db: &Connection) -> Vec<String> {
+        let mut statement = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap();
+        statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Three rows of invented data in every table, whatever its columns.
+    fn fill_every_table(db: &Connection) {
+        for table in table_names(db) {
+            let columns: Vec<(String, String)> = db
+                .prepare("SELECT name, type FROM pragma_table_info(?1)")
+                .unwrap()
+                .query_map([&table], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let names: Vec<_> = columns.iter().map(|(name, _)| name.as_str()).collect();
+            let marks: Vec<_> = (1..=columns.len()).map(|n| format!("?{n}")).collect();
+            for n in 1..=3u8 {
+                let values = columns.iter().map(|(name, kind)| match kind.as_str() {
+                    "BLOB" => Value::Blob(vec![n; 16]),
+                    "INTEGER" => Value::Integer(i64::from(n)),
+                    "REAL" => Value::Real(f64::from(n) + 0.5),
+                    _ => Value::Text(format!("{name} {n} آزمایشی")),
+                });
+                db.execute(
+                    &format!("INSERT INTO {table} ({}) VALUES ({})", names.join(", "), marks.join(", ")),
+                    rusqlite::params_from_iter(values),
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    /// Every row of a table, in a fixed order.
+    fn rows(db: &Connection, table: &str) -> Vec<String> {
+        let mut statement = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = statement.column_count();
+        let mut rows: Vec<String> = statement
+            .query_map([], |row| {
+                let values: Vec<Value> = (0..columns).map(|i| row.get(i)).collect::<rusqlite::Result<_>>()?;
+                Ok(format!("{values:?}"))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// The whole way, as the app does it on any day but its first: every table of a database that
+    /// was opened, not created, comes back from the backup with the same rows.
+    #[test]
+    fn a_reopened_database_is_exported_and_restored_whole() {
+        for (name, mode) in [("replace", RestoreMode::Replace), ("merge", RestoreMode::Merge)] {
+            let dir = temp_dir(&format!("reopened-{name}"));
+            let source = reopened(&dir.join("source.db"), &[1; 32]);
+            fill_every_table(&source);
+            let backup = dir.join("clinic.dbk");
+            let recovery_key = export(&source, &dir, &backup, "Backup-passw0rd").unwrap();
+            assert!(!dir.join(EXPORT_WORK_FILE).exists(), "work file left behind");
+
+            let target = reopened(&dir.join("target.db"), &[2; 32]);
+            restore(&target, &manager(), &dir, &backup, "Backup-passw0rd", &recovery_key, mode).unwrap();
+            assert!(!dir.join(RESTORE_WORK_FILE).exists(), "work file left behind");
+
+            assert_eq!(table_names(&target), table_names(&source), "{name}");
+            for table in table_names(&source) {
+                let (before, mut after) = (rows(&source, &table), rows(&target, &table));
+                assert!(before.len() >= 3, "{table} was not filled");
+                if table == "users" {
+                    // Whoever restored it is recorded too (keep_access).
+                    after.retain(|row| before.contains(row));
+                    assert_eq!(rows(&target, &table).len(), before.len() + 1, "{name}");
+                }
+                assert_eq!(after, before, "{name}: {table}");
+            }
+            assert_eq!(localdb::schema_version(&target, "main").unwrap(), localdb::latest_schema_version());
+        }
+    }
+
+    /// Clearing (which rebuilds the file) works on a reopened database too.
+    #[test]
+    fn a_reopened_database_is_cleared() {
+        let dir = temp_dir("reopened-clear");
+        let db = reopened(&dir.join("clinic.db"), &[1; 32]);
+        fill_every_table(&db);
+        clear(&db, &manager()).unwrap();
+        assert_eq!(user_names(&db), ["owner"]);
+        localdb::compact(&db).unwrap();
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> =
+            fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    /// An export that fails says so, leaves nothing half written, and keeps the backup already there.
+    #[test]
+    fn a_failed_export_leaves_no_half_file() {
+        let dir = temp_dir("failed-export");
+        let path = dir.join("clinic.db");
+        let db = reopened(&path, &[1; 32]);
+        fill_every_table(&db);
+        let backup = dir.join("clinic.dbk");
+        fs::write(&backup, "an earlier backup").unwrap();
+        let before = file_names(&dir);
+        let unchanged = |step: &str| {
+            assert_eq!(file_names(&dir), before, "{step}");
+            assert_eq!(fs::read(&backup).unwrap(), b"an earlier backup", "{step}");
+        };
+
+        // No place for the work file.
+        let error = export(&db, &dir.join("missing"), &backup, "Backup-passw0rd").unwrap_err();
+        assert_eq!(error.key, "errors.fileSystem");
+        unchanged("work file");
+
+        // No place for the backup itself.
+        let error = export(&db, &dir, &dir.join("missing").join("clinic.dbk"), "Backup-passw0rd").unwrap_err();
+        assert_eq!(error.key, "errors.fileSystem");
+        unchanged("target folder");
+
+        // The copy breaks off half way: the last page of the database is damaged.
+        drop(db);
+        let mut bytes = fs::read(&path).unwrap();
+        let end = bytes.len();
+        bytes[end - 100..end - 50].fill(0);
+        fs::write(&path, bytes).unwrap();
+        let db = localdb::open(&path, &[1; 32]).unwrap();
+        for _ in 0..2 {
+            // The second time for the same reason: the first attempt left nothing attached.
+            let error = export(&db, &dir, &backup, "Backup-passw0rd").unwrap_err();
+            assert_eq!(error.key, "errors.unknown", "{error:?}");
+            assert!(!error.params["details"].as_str().unwrap().contains("in use"), "{error:?}");
+            unchanged("damaged database");
+        }
     }
 
     #[test]
