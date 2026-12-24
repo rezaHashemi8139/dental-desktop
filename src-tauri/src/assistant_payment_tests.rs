@@ -428,7 +428,7 @@ fn a_turn_keeps_its_currency() {
 fn a_tool_that_cannot_work_here_is_not_offered() {
     let Clinic { db, boss, .. } = clinic("unavailable");
     let dollars = Env { currency: None, ..env(&db, &boss, now()) };
-    let phone = Env { origin: history::ORIGIN_PHONE, ..env(&db, &boss, now()) };
+    let phone = Env { origin: history::ORIGIN_PHONE, currency: None, ..env(&db, &boss, now()) };
     for (env, names) in [(dollars, &["record_payment"][..]), (phone, &["record_payment", "open_member_form"])] {
         let (mut conversation, server, step) = ask_to_pay(&env, two_million_cash());
         assert_eq!(step, Step::Finished);
@@ -448,7 +448,7 @@ fn a_recording_names_the_same_tools_as_typed_text() {
     for (env, unavailable) in [
         (desktop(), &[][..]),
         (Env { currency: None, ..desktop() }, &["record_payment"]),
-        (Env { origin: history::ORIGIN_PHONE, ..desktop() }, &["record_payment", "open_member_form"]),
+        (Env { origin: history::ORIGIN_PHONE, ..desktop() }, &["open_member_form"]),
     ] {
         let start = |request: Request| match request {
             Request::StartTurn(start) => (start.allowed_tools, start.unavailable_tools),

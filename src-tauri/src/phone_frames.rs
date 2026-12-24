@@ -9,10 +9,13 @@ use serde_json::{json, Value};
 
 use crate::assistant::Event;
 use crate::assistant_history::StoredMessage;
+use crate::assistant_payment::{AmountOption, Currency, FormReason, PaymentCard, Repeated};
 use crate::assistant_run::{Action, AppointmentView, Card, ChooserRow, ClashView, PatientView, SlotView};
 use crate::medical_alerts::AlertRecord;
 use crate::message::Message;
-use crate::phone_channel::{Conversation, Numbered, Status, ToPhone};
+use crate::phone_cards::for_phone;
+use crate::phone_channel::{Conversation, ConversationState, Numbered, PhoneEvent, Status, ToPhone};
+use crate::phone_history::{Listed, Part};
 
 fn patient(filled: bool) -> PatientView {
     PatientView {
@@ -99,24 +102,67 @@ fn cards() -> Vec<Card> {
     ]
 }
 
+/// Every payment card, with and without its optional values.
+fn payments() -> Vec<PaymentCard> {
+    let confirm = |filled: bool| PaymentCard::Confirm {
+        token: "t".into(),
+        patient: patient(filled),
+        amount: 20_000_000.0,
+        method: filled.then_some("cash"),
+        debt: if filled { 5_000_000.0 } else { -10.0 },
+        excess: if filled { 15_000_000.0 } else { 0.0 },
+        repeated: filled.then(|| Repeated { at: 1_800_000_000_000, recorded_by: "سارا نمونه".into() }),
+        changed: filled,
+    };
+    let recorded = |filled: bool| PaymentCard::Recorded {
+        patient: patient(filled),
+        amount: 20_000_000.0,
+        method: "pos".into(),
+        paid_at: 1_800_000_000_000,
+        debt: 0.0,
+        undo_token: filled.then(|| "t".into()),
+        undo_until: filled.then_some(1_800_000_000_000),
+    };
+    let reasons = [FormReason::Refund, FormReason::Discount, FormReason::OtherDay, FormReason::Photo, FormReason::Amount, FormReason::Edit];
+    let mut cards = vec![
+        PaymentCard::Amount {
+            patient: patient(true),
+            options: vec![AmountOption { token: "t".into(), amount: 5_000_000.0, unit: Currency::Rial }],
+            none_token: "n".into(),
+        },
+        confirm(true),
+        confirm(false),
+        recorded(true),
+        recorded(false),
+        PaymentCard::Undone { patient: patient(true), amount: 10.0, debt: 0.0 },
+        PaymentCard::Cancelled { patient: patient(true), amount: 10.0 },
+    ];
+    cards.extend(reasons.map(|reason| PaymentCard::Form { patient: patient(true), reason, amount: Some(10.0), method: None }));
+    cards
+}
+
 fn events() -> Vec<Event> {
     let mut events = vec![
-        Event::Sent { text: "سلام".into(), images: 0 },
+        Event::Sent { text: "سلام".into(), images: 2 },
         Event::Working { tool: "search_patients" },
         Event::Text { text: "سلام".into() },
         Event::Notice { key: "assistant.reasons.unreachable".into(), retry: true },
         Event::Ended,
     ];
-    events.extend(cards().into_iter().map(|card| Event::Card { call_id: "c1".into(), card }));
+    events.extend(cards().into_iter().chain(payments().into_iter().map(Card::Payment)).map(|card| Event::Card { call_id: "c1".into(), card }));
     events
 }
 
-fn conversation(filled: bool) -> Conversation {
+fn sent(event: Event) -> PhoneEvent {
+    for_phone(event, Some(Currency::Toman))
+}
+
+fn part(filled: bool) -> Part {
     let message = StoredMessage {
         kind: "card".into(),
         text: String::new(),
-        images: 0,
-        voice_notes: 0,
+        images: 2,
+        voice_notes: 1,
         tool: "create_appointment".into(),
         outcome: "shown".into(),
         patient_id: filled.then(|| "0a".into()),
@@ -126,7 +172,11 @@ fn conversation(filled: bool) -> Conversation {
         missing_permission: String::new(),
         created_at: 1_800_000_000_000,
     };
-    Conversation { id: "0e".into(), messages: vec![message] }
+    Part { messages: vec![message], from: 7, more: filled }
+}
+
+fn conversation(state: ConversationState, live: Vec<Event>) -> Conversation {
+    Conversation { id: "0e".into(), state, part: part(state == ConversationState::Open), live: live.into_iter().map(sent).collect() }
 }
 
 fn frames() -> Vec<ToPhone> {
@@ -136,25 +186,34 @@ fn frames() -> Vec<ToPhone> {
         computer: "DESKTOP-TEST".into(),
         resume_secret: "00".into(),
         resumed: filled,
-        status: Status { offline: filled, can_create_patients: filled },
-        conversation: filled.then(|| conversation(true)),
+        last_seq: 9,
+        last_request: 3,
+        running: if filled { vec![2, 3] } else { Vec::new() },
+        status: Status { offline: filled, can_create_patients: filled, photos: if filled { 3 } else { 0 }, voice: filled },
+        conversation: filled.then(|| conversation(ConversationState::Open, events())),
     };
     let mut frames = vec![
-        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true, accepts_media: false },
+        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true },
         ToPhone::QrShown,
         ToPhone::Refused { message: message() },
         ToPhone::Refused { message: Message::new("mobile.errors.notOpen") },
         connected(true),
         connected(false),
-        ToPhone::Conversation(conversation(false)),
+        ToPhone::Conversation(conversation(ConversationState::Busy, Vec::new())),
+        ToPhone::Conversation(conversation(ConversationState::Ended, Vec::new())),
+        ToPhone::Conversation(conversation(ConversationState::Gone, Vec::new())),
+        ToPhone::Conversations { request: 7, items: vec![Listed { id: "0e".into(), title: "سلام".into(), updated_at: 1_800_000_000_000 }], more: true },
+        ToPhone::Messages { request: 7, part: part(true) },
         ToPhone::Done { request: 7 },
         ToPhone::Failed { request: 7, message: message() },
-        ToPhone::Connectivity { offline: true },
+        ToPhone::Connectivity(Status { offline: true, can_create_patients: false, photos: 4, voice: true }),
+        ToPhone::Received { request: 7, bytes: 262_144 },
+        ToPhone::Transcript { request: 7, text: "سلام".into() },
         ToPhone::Ended { message: Some(message()) },
         ToPhone::Ended { message: None },
         ToPhone::Pong,
     ];
-    frames.extend(events().into_iter().map(|event| ToPhone::Assistant { conversation: "0e".into(), event }));
+    frames.extend(events().into_iter().map(|event| ToPhone::Assistant { conversation: "0e".into(), event: sent(event) }));
     frames
 }
 
@@ -169,9 +228,13 @@ fn frame_number(frame: &ToPhone) -> usize {
         ToPhone::Assistant { .. } => 5,
         ToPhone::Done { .. } => 6,
         ToPhone::Failed { .. } => 7,
-        ToPhone::Connectivity { .. } => 8,
+        ToPhone::Connectivity(_) => 8,
         ToPhone::Ended { .. } => 9,
         ToPhone::Pong => 10,
+        ToPhone::Conversations { .. } => 11,
+        ToPhone::Messages { .. } => 12,
+        ToPhone::Received { .. } => 13,
+        ToPhone::Transcript { .. } => 14,
     }
 }
 
@@ -200,7 +263,7 @@ fn card_number(card: &Card) -> usize {
         Card::Failed { .. } => 9,
         Card::DateChoice { .. } => 10,
         Card::TimeChoice { .. } => 11,
-        // Not sent to the phone yet (lib.rs, with_conversation).
+        // Payments: payments(). A form for a colleague is a card the phone does not know.
         Card::Payment(_) | Card::MemberForm { .. } => unreachable!(),
     }
 }
@@ -231,33 +294,61 @@ fn shown(frame: phone::ToPhone) -> Value {
     };
     match frame {
         phone::ToPhone::Welcome(welcome) => {
-            json!({ "type": "welcome", "computer": welcome.computer, "mobileAllowed": welcome.mobile_allowed, "acceptsMedia": welcome.accepts_media })
+            json!({ "type": "welcome", "computer": welcome.computer, "mobileAllowed": welcome.mobile_allowed })
         }
         phone::ToPhone::QrShown => json!({ "type": "qrShown" }),
         phone::ToPhone::Refused { message: refusal } => json!({ "type": "refused", "message": message(refusal) }),
-        phone::ToPhone::Connected(connected) => json!({
-            "type": "connected", "computer": connected.computer, "offline": connected.offline,
-            "canCreatePatients": connected.can_create_patients, "conversation": connected.conversation,
-        }),
-        phone::ToPhone::Conversation(conversation) => json!({ "type": "conversation", "id": conversation.id, "messages": conversation.messages }),
+        phone::ToPhone::Connected(connected) => {
+            let mut shown = json!({
+                "type": "connected", "computer": connected.computer, "resumeSecret": connected.resume_secret.expose(),
+                "resumed": connected.resumed, "lastSeq": connected.last_seq, "lastRequest": connected.last_request,
+                "running": connected.running, "conversation": connected.conversation,
+            });
+            let Value::Object(status) = json!(connected.status) else { panic!("an object") };
+            shown.as_object_mut().unwrap().extend(status);
+            shown
+        }
+        phone::ToPhone::Conversation(conversation) => with_type("conversation", json!(conversation)),
+        phone::ToPhone::Conversations { request, items, more } => json!({ "type": "conversations", "request": request, "items": items, "more": more }),
+        phone::ToPhone::Messages { request, part } => with_type("messages", json!({ "request": request, "messages": part.messages, "from": part.from, "more": part.more })),
         phone::ToPhone::Assistant { conversation, event } => json!({ "type": "assistant", "conversation": conversation, "event": event }),
         phone::ToPhone::Done { request } => json!({ "type": "done", "request": request }),
         phone::ToPhone::Failed { request, message: failure } => json!({ "type": "failed", "request": request, "message": message(failure) }),
-        phone::ToPhone::Connectivity { offline } => json!({ "type": "connectivity", "offline": offline }),
+        phone::ToPhone::Connectivity(status) => with_type("connectivity", json!(status)),
+        phone::ToPhone::Received { request, bytes } => json!({ "type": "received", "request": request, "bytes": bytes }),
+        phone::ToPhone::Transcript { request, text } => json!({ "type": "transcript", "request": request, "text": text }),
         phone::ToPhone::Ended { message: reason } => json!({ "type": "ended", "message": reason.map(message) }),
         phone::ToPhone::Pong => json!({ "type": "pong" }),
     }
 }
 
+fn with_type(name: &str, mut frame: Value) -> Value {
+    frame["type"] = name.into();
+    frame
+}
+
 #[test]
 fn the_phone_reads_every_frame() {
-    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (11, 6, 12));
+    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (15, 6, 12));
     for (seq, frame) in (1..).zip(frames()) {
         // Numbered or not, as the link sends it.
-        for sent in [serde_json::to_value(&frame).unwrap(), serde_json::to_value(Numbered { seq, frame: &frame }).unwrap()] {
-            let read = serde_json::from_slice::<phone::ToPhone>(&serde_json::to_vec(&sent).unwrap());
-            let read = shown(read.unwrap_or_else(|e| panic!("{e}: {sent}")));
+        let numbered = Numbered { seq, frame: &frame };
+        for (sent, seq) in [(serde_json::to_value(&frame).unwrap(), None), (serde_json::to_value(numbered).unwrap(), Some(seq))] {
+            let read = serde_json::from_slice::<phone::Numbered>(&serde_json::to_vec(&sent).unwrap());
+            let read = read.unwrap_or_else(|e| panic!("{e}: {sent}"));
+            assert_eq!(read.seq, seq);
+            let read = shown(read.frame);
             assert!(is_part_of(&read, &sent), "sent {sent}\nread {read}");
         }
     }
+}
+
+/// AC-105: what an older phone app does not know does not end the link; it knows that there is something.
+#[test]
+fn a_card_the_phone_does_not_know_is_read() {
+    let sent = |event: Value| json!({ "type": "assistant", "conversation": "0e", "event": event });
+    let read = |event| shown(serde_json::from_value(sent(event)).unwrap())["event"].clone();
+    let card = read(json!({ "kind": "card", "callId": "c1", "card": { "type": "tomorrow", "rows": [1] } }));
+    assert_eq!(card, json!({ "kind": "card", "callId": "c1", "card": { "type": "unknown" } }));
+    assert_eq!(read(json!({ "kind": "tomorrow", "text": "x" })), json!({ "kind": "unknown" }));
 }

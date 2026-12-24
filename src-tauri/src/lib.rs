@@ -43,11 +43,15 @@ mod payments;
 mod peer_identity;
 mod person;
 mod phone_bridge;
+mod phone_cards;
 mod phone_channel;
+mod phone_conversations;
 #[cfg(test)]
 mod phone_frames;
 mod phone_guard;
+mod phone_history;
 mod phone_link;
+mod phone_media;
 #[cfg(test)]
 mod phone_test_host;
 mod profile;
@@ -111,9 +115,8 @@ struct AuthState {
     assistant: Mutex<assistant::Live>,
     /// When the assistant history was last purged, for the daily purge (`purge_assistant_daily`).
     assistant_purged: Mutex<Option<std::time::Instant>>,
-    /// What the page shows amounts in (`assistant_set_currency`); None until it said so, and for a
-    /// currency no payment can be read in.
-    assistant_currency: Mutex<Option<assistant_payment::Currency>>,
+    /// What the assistant's server takes from the session's user, as it last said (`note_media`).
+    assistant_media: Mutex<Option<MediaAccess>>,
     assistant_server: assistant_server::Link,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
@@ -122,6 +125,14 @@ struct AuthState {
     /// The phone app's link to the session (phone_bridge.rs), started at setup (`start_phone_bridge`);
     /// None if it could not listen.
     phone: std::sync::OnceLock<phone_bridge::PhoneBridge>,
+}
+
+/// Photos and recordings the assistant takes from `user_id` now.
+#[derive(Clone, PartialEq, Eq)]
+struct MediaAccess {
+    user_id: String,
+    photos: usize,
+    voice: bool,
 }
 
 /// The error for a call refused while the session is locked (`lock_session`).
@@ -1254,6 +1265,10 @@ const ASSISTANT_EVENT: &str = "assistant";
 /// Sent with a conversation id when the phone opened that conversation, ended a request in it or let
 /// go of it: the desktop makes its view read-only, or continues it (mobile FR-29d).
 const PHONE_CONVERSATION_EVENT: &str = "mobile-conversation";
+/// Sent with a conversation's id when it was deleted from the phone (mobile FR-34).
+const PHONE_DELETED_EVENT: &str = "mobile-conversation-deleted";
+/// Sent when a phone session starts or ends, with whether there is one now (mobile FR-31).
+const PHONE_CONNECTION_EVENT: &str = "mobile-connection";
 /// The error for a desktop action on a conversation the phone shows.
 const OPEN_ON_PHONE: &str = "mobile.errors.openOnPhone";
 /// The longest wait for the other computers' appointments before a booking (FR-24).
@@ -1336,19 +1351,15 @@ fn with_conversation<T>(
     let key = conversation_id(id)?;
     with_session(&state, |session| {
         let attached = attached_phone(&state, &key);
-        let currency = *state.assistant_currency.lock().unwrap();
         let mut live = state.assistant.lock().unwrap();
+        let currency = live.currency;
         let (result, events) =
             in_conversation(session, &mut live, caller, attached.as_ref(), &key, calendar, state.watcher.server_now(), currency, work)?;
         // Under the lock, so two calls at once keep the order of their events. Nothing here waits.
         for event in events {
-            // The phone app does not know the payment and form cards yet; its turns cannot make any (assistant_tools.rs).
-            let known = !matches!(
-                event,
-                assistant::Event::Card { card: assistant_run::Card::Payment(_) | assistant_run::Card::MemberForm { .. }, .. }
-            );
-            if let Some(phone) = attached.as_ref().filter(|_| known) {
-                phone.send(phone_channel::ToPhone::Assistant { conversation: id.to_owned(), event: event.clone() });
+            if let Some(phone) = &attached {
+                let event = phone_cards::for_phone(event.clone(), currency);
+                phone.send(phone_channel::ToPhone::Assistant { conversation: id.to_owned(), event });
             }
             let _ = app.emit(ASSISTANT_EVENT, AssistantEvent { conversation: id.to_owned(), event });
         }
@@ -1674,8 +1685,19 @@ async fn assistant_pay(
     click: assistant_payment::PaymentClick,
     calendar: assistant_dates::Calendar,
 ) -> Result<(), Message> {
-    let step = with_conversation(&app, Caller::Desktop, &conversation, calendar, |c, env| c.pay(env, &token, &click))?;
-    assistant_drive(&app, &conversation, calendar, step).await
+    pay_card(&app, Caller::Desktop, &conversation, &token, &click, calendar).await
+}
+
+async fn pay_card(
+    app: &AppHandle,
+    caller: Caller<'_>,
+    conversation: &str,
+    token: &str,
+    click: &assistant_payment::PaymentClick,
+    calendar: assistant_dates::Calendar,
+) -> Result<(), Message> {
+    let step = with_conversation(app, caller, conversation, calendar, |c, env| c.pay(env, token, click))?;
+    assistant_drive(app, conversation, calendar, step).await
 }
 
 /// «تغییر در فرم» on a payment card: the page opens the form, and the card stays behind it.
@@ -1696,7 +1718,7 @@ async fn assistant_payment_form(
 /// an amount without a unit is read in it.
 #[tauri::command]
 fn assistant_set_currency(state: State<'_, AuthState>, currency: String) {
-    *state.assistant_currency.lock().unwrap() = assistant_payment::Currency::from_id(&currency);
+    state.assistant.lock().unwrap().currency = assistant_payment::Currency::from_id(&currency);
 }
 
 /// «بررسی دوباره»: syncs and shows the waiting card again with the checks read now.
@@ -1781,8 +1803,39 @@ async fn assistant_access(
     state: State<'_, AuthState>,
     language: String,
 ) -> Result<assistant_access::AssistantAccess, Message> {
-    let token = with_session(&state, |session| assistant_access_token(session, false))?;
-    assistant_access::get(&state.ctx, &token, &language).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+    read_access(&app, &state, &language).await
+}
+
+async fn read_access(app: &AppHandle, state: &AuthState, language: &str) -> Result<assistant_access::AssistantAccess, Message> {
+    let (token, user_id) =
+        with_session(state, |session| Ok((assistant_access_token(session, false)?, session.info.user_id.clone())))?;
+    let access = assistant_access::get(&state.ctx, &token, language).await.inspect_err(|e| check_server_error(app, state, &token, e))?;
+    note_media(app, state, MediaAccess { user_id, photos: access.max_photos as usize, voice: access.voice });
+    Ok(access)
+}
+
+/// Keeps what the assistant takes now, and tells the phone if that is news.
+fn note_media(app: &AppHandle, state: &AuthState, now: MediaAccess) {
+    if state.assistant_media.lock().unwrap().replace(now.clone()) != Some(now) {
+        tell_phone_status(app, state);
+    }
+}
+
+/// Reads what the assistant takes for the phone; the page may never have asked. What was known stays if the server
+/// cannot be asked, and the server refuses what it does not take in any case.
+fn refresh_media(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = read_access(&app, &app.state::<AuthState>(), PHONE_LANGUAGE).await {
+            eprintln!("What the assistant takes from the phone is not known: {}", e.key);
+        }
+    });
+}
+
+fn tell_phone_status(app: &AppHandle, state: &AuthState) {
+    if let Some(phone) = state.phone.get().and_then(|bridge| bridge.phone()) {
+        phone.send(phone_channel::ToPhone::Connectivity(phone_bridge::Host::status(&BridgeHost(app.clone()))));
+    }
 }
 
 /// Turns the assistant on for the clinic, with the disclosure the owner read, or off without one.
@@ -1795,9 +1848,11 @@ async fn assistant_set_enabled(
     disclosure: Option<assistant_access::AcceptedDisclosure>,
 ) -> Result<bool, Message> {
     let token = with_session(&state, |session| assistant_access_token(session, true))?;
-    assistant_access::set_enabled(&state.ctx, &token, enabled, disclosure)
+    let result = assistant_access::set_enabled(&state.ctx, &token, enabled, disclosure)
         .await
-        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+        .inspect_err(|e| check_server_error(&app, &state, &token, e));
+    refresh_media(&app);
+    result
 }
 
 /// Turns voice on or off for the clinic, whose assistant is on. `disclosure`: the text the owner has
@@ -1810,9 +1865,11 @@ async fn assistant_set_voice(
     disclosure: assistant_access::AcceptedDisclosure,
 ) -> Result<bool, Message> {
     let token = with_session(&state, |session| assistant_access_token(session, true))?;
-    assistant_access::set_voice(&state.ctx, &token, enabled, disclosure)
+    let result = assistant_access::set_voice(&state.ctx, &token, enabled, disclosure)
         .await
-        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+        .inspect_err(|e| check_server_error(&app, &state, &token, e));
+    refresh_media(&app);
+    result
 }
 
 /// Tidies up empty conversations and the action log past its keeping time (db-design: at login,
@@ -2736,6 +2793,24 @@ impl BridgeHost {
     fn conversation_changed(&self, conversation: [u8; 16]) {
         let _ = self.0.emit(PHONE_CONVERSATION_EVENT, hex::encode(conversation));
     }
+
+    /// Runs `work` on the live conversations of the open session, if its role has `ai.use` now.
+    fn with_live<T>(&self, work: impl FnOnce(&Session, &mut assistant::Live) -> Result<T, Message>) -> Result<T, Message> {
+        let state = self.0.state::<AuthState>();
+        with_session(&state, |session| {
+            require_fresh(session, roles::AI_USE)?;
+            work(session, &mut state.assistant.lock().unwrap())
+        })
+    }
+
+    /// What is left to do after a conversation went to the phone, without the session's lock.
+    fn opened(&self, phone: &phone_bridge::Phone, let_go: Option<[u8; 16]>, dropped: Option<[u8; 16]>) {
+        cancel_open_turns(&self.0.state::<AuthState>(), dropped);
+        phone.let_go(let_go);
+        if let Some(conversation) = phone.conversation() {
+            self.conversation_changed(conversation);
+        }
+    }
 }
 
 impl phone_bridge::Host for BridgeHost {
@@ -2753,45 +2828,32 @@ impl phone_bridge::Host for BridgeHost {
         with_session(&self.0.state::<AuthState>(), |session| require_fresh(session, roles::MOBILE_USE)).is_ok()
     }
 
-    fn connected(&self, phone: &phone_bridge::Phone) -> Option<phone_channel::Conversation> {
-        let state = self.0.state::<AuthState>();
-        let mut dropped = None;
-        // FR-22: the colleague's latest phone conversation, if still open (desktop FR-16, 60 min idle).
-        let found = with_session(&state, |session| {
-            require_fresh(session, roles::AI_USE)?;
-            let (user_id, now) = (&session.info.user_id, clock::now_millis());
-            let id = match phone.conversation() {
-                Some(id) => id,
-                None => {
-                    let since = now - assistant::IDLE_LIMIT_MS;
-                    let Some(id) = assistant_history::latest_phone_conversation(&session.db, user_id, since)? else {
-                        return Ok(None);
-                    };
-                    let mut live = state.assistant.lock().unwrap();
-                    live.of(user_id, session.data_epoch());
-                    if live.is_over(&id, now) {
-                        return Ok(None);
-                    }
-                    // A card of it may wait on this computer, which is read-only from now on.
-                    dropped = live.void_buttons(&session.db, &id, user_id, now)?;
-                    id
-                }
-            };
-            let messages = assistant_history::open(&session.db, &hex::encode(id), user_id)?;
-            Ok(Some((id, phone_channel::Conversation::newest(hex::encode(id), messages))))
+    fn connected(&self, phone: &phone_bridge::Phone) -> phone_bridge::Opened {
+        let opening = self.with_live(|session, live| {
+            let opening = phone_conversations::on_connect(session, live, phone, clock::now_millis())?;
+            // With the conversation: every frame sent so far is in it, the later ones are not.
+            Ok((opening, phone.last_seq()))
         });
-        cancel_open_turns(&state, dropped);
-        let (id, conversation) = found.inspect_err(|e| eprintln!("Phone conversation not opened: {}", e.key)).ok().flatten()?;
-        phone.attach(id);
-        self.conversation_changed(id);
-        Some(conversation)
+        let (opening, seen) = opening.unwrap_or_else(|e| {
+            eprintln!("Phone conversation not opened: {}", e.key);
+            (None, phone.last_seq())
+        });
+        let conversation = opening.map(|opening| {
+            self.opened(phone, opening.let_go, opening.dropped);
+            opening.conversation
+        });
+        phone_bridge::Opened { conversation, seen }
     }
 
     fn status(&self) -> phone_channel::Status {
         let state = self.0.state::<AuthState>();
+        let user_id = with_session(&state, |session| Ok(session.info.user_id.clone())).ok();
+        let media = state.assistant_media.lock().unwrap().clone().filter(|media| user_id.as_ref() == Some(&media.user_id));
         phone_channel::Status {
             offline: is_offline(state.watcher.status()),
             can_create_patients: with_session(&state, |session| require_fresh(session, roles::PATIENTS_CREATE)).is_ok(),
+            photos: media.as_ref().map_or(0, |media| media.photos),
+            voice: media.is_some_and(|media| media.voice),
         }
     }
 
@@ -2799,13 +2861,14 @@ impl phone_bridge::Host for BridgeHost {
         let host = Self(self.0.clone());
         tauri::async_runtime::spawn(async move {
             let phone_channel::Request { id, frame } = request;
-            match phone_request(&host.0, &phone, frame).await {
+            let only_reads = matches!(frame, phone_channel::FromPhone::Conversations { .. } | phone_channel::FromPhone::Messages { .. });
+            match phone_request(&host, &phone, id, frame).await {
                 Ok(()) => phone.send(phone_channel::ToPhone::Done { request: id }),
                 Err(message) if message.key == phone_bridge::ROLE_NOT_ALLOWED => phone.end_for_role(),
                 Err(message) => phone.send(phone_channel::ToPhone::Failed { request: id, message }),
             }
             drop(running);
-            if let Some(conversation) = phone.conversation() {
+            if let Some(conversation) = phone.conversation().filter(|_| !only_reads) {
                 host.conversation_changed(conversation);
             }
         });
@@ -2815,6 +2878,12 @@ impl phone_bridge::Host for BridgeHost {
         let state = self.0.state::<AuthState>();
         let now = state.watcher.server_now().map_or_else(clock::now_millis, |seconds| seconds * 1000);
         record_phone_event(state.session.lock().unwrap().as_ref(), user_id, event, now);
+        if matches!(event, phone_bridge::Event::Connected(_)) {
+            // Another phone's message box: what it sends is typed until it says otherwise.
+            state.assistant.lock().unwrap().heard.remove(assistant_history::ORIGIN_PHONE);
+            refresh_media(&self.0);
+        }
+        let _ = self.0.emit(PHONE_CONNECTION_EVENT, has_phone(&state));
     }
 
     fn show_qr(&self, screen: Option<phone_bridge::QrScreen>) {
@@ -2854,6 +2923,29 @@ impl phone_bridge::Host for BridgeHost {
         cancel_open_turns(&state, dropped);
         self.conversation_changed(conversation);
     }
+
+    fn is_idle(&self, conversation: [u8; 16]) -> bool {
+        !self.0.state::<AuthState>().assistant.lock().unwrap().is_busy(&conversation, clock::now_millis())
+    }
+
+    fn take_over(&self, phone: &phone_bridge::Phone) {
+        let taken = self.with_live(|session, live| {
+            let opening = phone_conversations::take_over(session, live, phone, clock::now_millis())?;
+            Ok(opening.map(|opening| send_opening(phone, opening)))
+        });
+        match taken {
+            Ok(Some((let_go, dropped))) => self.opened(phone, let_go, dropped),
+            Ok(None) => {}
+            Err(e) => eprintln!("Phone conversation not opened: {}", e.key),
+        }
+    }
+}
+
+/// Sends the phone the conversation it shows from now on, in order with its events: under the session's lock.
+/// The rest is for `BridgeHost::opened`.
+fn send_opening(phone: &phone_bridge::Phone, opening: phone_conversations::Opening) -> (Option<[u8; 16]>, Option<[u8; 16]>) {
+    phone.send(phone_channel::ToPhone::Conversation(opening.conversation));
+    (opening.let_go, opening.dropped)
 }
 
 /// Writes a phone event of `user_id` to their open session's log (mobile RC-9): locked or not. `now` is
@@ -2881,16 +2973,55 @@ fn record_phone_event(session: Option<&Session>, user_id: &str, event: phone_bri
 }
 
 /// One request of the connected phone, in the session of the colleague logged in here (FR-23): the
-/// same assistant commands as the desktop's, only on the conversation the phone shows, each checked
-/// where it runs (`Caller::check`).
-async fn phone_request(app: &AppHandle, phone: &phone_bridge::Phone, request: phone_channel::FromPhone) -> Result<(), Message> {
+/// same assistant commands as the desktop's, only on the conversation the phone has, each checked
+/// where it runs (`Caller::check`), and the colleague's own conversations (phone_conversations.rs).
+async fn phone_request(host: &BridgeHost, phone: &phone_bridge::Phone, id: u64, request: phone_channel::FromPhone) -> Result<(), Message> {
     use phone_channel::FromPhone;
+    let app = &host.0;
     let caller = Caller::Phone(phone);
-    if request == FromPhone::NewConversation {
-        let id = new_conversation(&app.state::<AuthState>(), caller)?;
-        phone.attach(id);
-        phone.send(phone_channel::ToPhone::Conversation(phone_channel::Conversation { id: hex::encode(id), messages: Vec::new() }));
-        return Ok(());
+    match &request {
+        FromPhone::NewConversation => return phone_new_conversation(host, phone),
+        FromPhone::Conversations { after } => {
+            let (items, more) = host.with_live(|session, _| {
+                caller.check(session)?;
+                phone_history::page(&session.db, &session.info.user_id, after.as_ref())
+            })?;
+            phone.send(phone_channel::ToPhone::Conversations { request: id, items, more });
+            return Ok(());
+        }
+        FromPhone::Messages { conversation, before } => {
+            let key = conversation_id(conversation)?;
+            let part = host.with_live(|session, _| {
+                caller.check(session)?;
+                phone_history::part(&session.db, &key, &session.info.user_id, *before, phone_channel::MAX_PART_BYTES)
+            })?;
+            phone.send(phone_channel::ToPhone::Messages { request: id, part });
+            return Ok(());
+        }
+        FromPhone::Open { conversation } => {
+            let key = conversation_id(conversation)?;
+            let (let_go, dropped) = host.with_live(|session, live| {
+                caller.check(session)?;
+                phone_conversations::may_leave(session, live, phone, Some(key))?;
+                Ok(send_opening(phone, phone_conversations::show(session, live, phone, key, clock::now_millis())?))
+            })?;
+            host.opened(phone, let_go, dropped);
+            return Ok(());
+        }
+        FromPhone::Delete { conversation } => {
+            let key = conversation_id(conversation)?;
+            let dropped = host.with_live(|session, live| {
+                caller.check(session)?;
+                phone_conversations::delete(session, live, key)
+            })?;
+            cancel_open_turns(&app.state::<AuthState>(), dropped);
+            if phone.shown() == Some(key) {
+                phone_new_conversation(host, phone)?;
+            }
+            let _ = app.emit(PHONE_DELETED_EVENT, hex::encode(key));
+            return Ok(());
+        }
+        _ => {}
     }
     let Some(conversation) = phone.conversation().map(hex::encode) else {
         with_session(&app.state::<AuthState>(), |session| caller.check(session))?;
@@ -2898,10 +3029,21 @@ async fn phone_request(app: &AppHandle, phone: &phone_bridge::Phone, request: ph
     };
     let calendar = assistant_dates::Calendar::Persian;
     match request {
-        FromPhone::Send { text, time_zone } => {
-            send_turn(app, caller, &conversation, &text, Vec::new(), calendar, PHONE_LANGUAGE, &time_zone).await
+        FromPhone::Send { text, time_zone, photos } => {
+            let photos = photos_of(phone.take_attachments(&photos)?)?;
+            send_turn(app, caller, &conversation, &text, photos, calendar, PHONE_LANGUAGE, &time_zone).await
         }
-        FromPhone::Decide { token, confirm } => decide_card(app, caller, &conversation, &token, confirm, calendar).await,
+        FromPhone::Transcribe { attachment, time_zone } => {
+            let clip = clip_of(phone.take_attachments(&[attachment])?)?;
+            let transcript = transcribe_audio(app, caller, &conversation, clip, calendar, PHONE_LANGUAGE, &time_zone).await?;
+            phone.send(phone_channel::ToPhone::Transcript { request: id, text: transcript.text });
+            Ok(())
+        }
+        FromPhone::DiscardTranscript => discard_transcript(app, caller, &conversation),
+        FromPhone::Decide { token, payment: Some(tap), .. } => {
+            pay_card(app, caller, &conversation, &token, &click_of(tap), calendar).await
+        }
+        FromPhone::Decide { token, confirm, payment: None } => decide_card(app, caller, &conversation, &token, confirm, calendar).await,
         FromPhone::Recheck { token } => recheck_card(app, caller, &conversation, &token, calendar).await,
         FromPhone::Retry => retry_turn(app, caller, &conversation, calendar).await,
         FromPhone::Stop => stop_turn(app, caller, &conversation),
@@ -2910,16 +3052,58 @@ async fn phone_request(app: &AppHandle, phone: &phone_bridge::Phone, request: ph
     }
 }
 
+/// The photos a phone attached, each checked by its content like one from the page.
+fn photos_of(attached: Vec<phone_media::Attachment>) -> Result<Vec<assistant_photo::Photo>, Message> {
+    attached
+        .into_iter()
+        .map(|mut it| match it.kind {
+            phone_media::Kind::Photo => assistant_photo::Photo::new(std::mem::take(&mut *it.data)),
+            _ => Err(Message::new(phone_media::UNEXPECTED)),
+        })
+        .collect()
+}
+
+/// The one recording a phone attached.
+fn clip_of(attached: Vec<phone_media::Attachment>) -> Result<assistant_voice::Clip, Message> {
+    let unexpected = || Message::new(phone_media::UNEXPECTED);
+    let mut sound = attached.into_iter().next().ok_or_else(unexpected)?;
+    let source = match sound.kind {
+        phone_media::Kind::Recording => assistant_voice::AudioSource::Recorded,
+        phone_media::Kind::AudioFile => assistant_voice::AudioSource::File,
+        phone_media::Kind::Photo => return Err(unexpected()),
+    };
+    assistant_voice::Clip::new(source, std::mem::take(&mut *sound.data))
+}
+
+fn click_of(tap: phone_protocol::channel::PaymentTap) -> assistant_payment::PaymentClick {
+    assistant_payment::PaymentClick { method: Some(tap.method), advance: tap.advance }
+}
+
+/// Starts an empty conversation on the phone, which lets go of the one it had.
+fn phone_new_conversation(host: &BridgeHost, phone: &phone_bridge::Phone) -> Result<(), Message> {
+    host.with_live(|session, live| {
+        Caller::Phone(phone).check(session)?;
+        phone_conversations::may_leave(session, live, phone, None)
+    })?;
+    let id = new_conversation(&host.0.state::<AuthState>(), Caller::Phone(phone))?;
+    phone.attach(id);
+    phone.send(phone_channel::ToPhone::Conversation(phone_channel::Conversation::empty(hex::encode(id))));
+    Ok(())
+}
+
 /// Matches the phone bridge to the session: it serves the colleague logged in and unlocked here
-/// whose key the server certified; anything else ends the phone's connection (FR-17).
+/// whose key the server certified; anything else ends the phone's connection (FR-17), as does a role
+/// without `mobile.use`.
 fn refresh_phone(state: &AuthState) {
     let Some(bridge) = state.phone.get() else { return };
+    let has_phone = bridge.phone().is_some();
     let wanted = state.session.lock().unwrap().as_ref().filter(|session| !session.info.locked).and_then(|session| {
         Some(phone_bridge::Wanted {
             identity: session.peer()?.clone(),
             user_id: session.info.user_id.clone(),
             full_name: session.info.full_name.clone(),
             epoch: session.data_epoch(),
+            mobile_allowed: !has_phone || require_fresh(session, roles::MOBILE_USE).is_ok(),
         })
     });
     bridge.apply(wanted);
@@ -2951,6 +3135,27 @@ fn mobile_qr_cancel(state: State<'_, AuthState>) {
     if let Some(bridge) = state.phone.get() {
         bridge.cancel_qr();
     }
+}
+
+/// Whether a phone is connected to the open session, also while it is away.
+fn has_phone(state: &AuthState) -> bool {
+    state.phone.get().is_some_and(|bridge| bridge.phone().is_some())
+}
+
+/// Whether the assistant page shows the phone's line (FR-31).
+#[tauri::command]
+fn mobile_connected(state: State<'_, AuthState>) -> Result<bool, Message> {
+    with_session(&state, |_| Ok(has_phone(&state)))
+}
+
+/// «قطع اتصال گوشی» (FR-31), of the open session only.
+#[tauri::command]
+fn mobile_disconnect(state: State<'_, AuthState>) -> Result<(), Message> {
+    with_session(&state, |_| Ok(()))?;
+    if let Some(bridge) = state.phone.get() {
+        bridge.disconnect();
+    }
+    Ok(())
 }
 
 /// The conversation the phone shows now, if it is one of this colleague's: the desktop opens it read-only (FR-29d).
@@ -3093,8 +3298,9 @@ fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
     }
     let state = app.state::<AuthState>();
     if changed {
-        if let Some(phone) = state.phone.get().and_then(|bridge| bridge.phone()) {
-            phone.send(phone_channel::ToPhone::Connectivity { offline: is_offline(status) });
+        tell_phone_status(app, &state);
+        if status.is_online() && has_phone(&state) {
+            refresh_media(app);
         }
     }
     if let Some(minimum) = state.watcher.minimum_app_version() {
@@ -3285,7 +3491,7 @@ pub fn run() {
                 syncer: sync::Syncer::new(),
                 assistant: Mutex::new(assistant::Live::default()),
                 assistant_purged: Mutex::new(None),
-                assistant_currency: Mutex::new(None),
+                assistant_media: Mutex::new(None),
                 assistant_server,
                 phone: std::sync::OnceLock::new(),
             });
@@ -3380,6 +3586,8 @@ pub fn run() {
             assistant_messages,
             assistant_delete_conversation,
             mobile_qr_cancel,
+            mobile_connected,
+            mobile_disconnect,
             mobile_attached_conversation,
             assistant_actions,
             list_medical_alerts,
@@ -3546,9 +3754,9 @@ mod tests {
         fn mobile_allowed(&self) -> bool {
             true
         }
-        fn connected(&self, phone: &phone_bridge::Phone) -> Option<phone_channel::Conversation> {
+        fn connected(&self, phone: &phone_bridge::Phone) -> phone_bridge::Opened {
             phone.attach(self.conversation);
-            None
+            phone_bridge::Opened::default()
         }
         fn status(&self) -> phone_channel::Status {
             phone_channel::Status::default()
@@ -3565,6 +3773,10 @@ mod tests {
                 self.live.lock().unwrap().void_buttons(&session.db, &conversation, user_id, clock::now_millis()).unwrap();
             }
         }
+        fn is_idle(&self, conversation: [u8; 16]) -> bool {
+            !self.live.lock().unwrap().is_busy(&conversation, clock::now_millis())
+        }
+        fn take_over(&self, _: &phone_bridge::Phone) {}
     }
 
     /// A manager's open session with a phone connected to it, showing a conversation of theirs.
@@ -3731,8 +3943,8 @@ mod tests {
             Event::Connected(Method::Password),
             Event::Connected(Method::Qr),
             Event::DisconnectedByPhone,
+            Event::DisconnectedByComputer,
             Event::DisconnectedSessionEnded,
-            Event::DisconnectedLost,
             Event::DisconnectedRole,
             Event::Replaced,
             Event::PasswordLocked,
