@@ -2812,7 +2812,9 @@ async fn phone_request(host: &BridgeHost, phone: &phone_bridge::Phone, id: u64, 
     let calendar = assistant_dates::Calendar::Persian;
     match request {
         FromPhone::Send { text, time_zone } => send_turn(app, caller, &conversation, &text, calendar, PHONE_LANGUAGE, &time_zone).await,
-        FromPhone::Decide { token, confirm } => decide_card(app, caller, &conversation, &token, confirm, calendar).await,
+        // This computer sends the phone no payment card yet, so no tap on one is right.
+        FromPhone::Decide { payment: Some(_), .. } => Err(Message::new(phone_media::UNEXPECTED)),
+        FromPhone::Decide { token, confirm, payment: None } => decide_card(app, caller, &conversation, &token, confirm, calendar).await,
         FromPhone::Recheck { token } => recheck_card(app, caller, &conversation, &token, calendar).await,
         FromPhone::Retry => retry_turn(app, caller, &conversation, calendar).await,
         FromPhone::Stop => stop_turn(app, caller, &conversation),

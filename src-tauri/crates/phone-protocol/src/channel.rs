@@ -86,7 +86,13 @@ pub enum FromPhone {
     Attach { kind: Kind, size: usize },
     /// The computer forgets what was attached and not used: the colleague stopped, or a part of it failed.
     DropAttachments,
-    Decide { token: String, confirm: bool },
+    /// `payment` only with a payment card's «ثبت دریافتی» (spec-payment-doctor FR-117).
+    Decide {
+        token: String,
+        confirm: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payment: Option<PaymentTap>,
+    },
     Recheck { token: String },
     Retry,
     Stop,
@@ -94,6 +100,18 @@ pub enum FromPhone {
     /// «قطع اتصال».
     Disconnect,
     Ping,
+}
+
+/// All the phone may add to the tap on a payment card. Any other field ends the link, so a changed app cannot name an amount or
+/// a patient (AC-227).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct PaymentTap {
+    /// A key under `payments.methods`; the computer checks it.
+    pub method: String,
+    /// The tick that an amount above the debt is an advance (FR-106).
+    pub advance: bool,
 }
 
 /// A conversation's place in the list.

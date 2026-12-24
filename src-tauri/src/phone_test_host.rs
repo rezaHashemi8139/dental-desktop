@@ -155,7 +155,7 @@ impl Clinic {
             FromPhone::Send { text, time_zone } => {
                 self.with_conversation(phone, caller, &key, |c, env| c.send(env, &text, true, localdb::ROLE_STAFF, PHONE_LANGUAGE, &time_zone))?
             }
-            FromPhone::Decide { token, confirm } => {
+            FromPhone::Decide { token, confirm, .. } => {
                 match self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, None))? {
                     assistant::Step::NeedsSync(_) => self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, Some(fresh)))?,
                     step => step,

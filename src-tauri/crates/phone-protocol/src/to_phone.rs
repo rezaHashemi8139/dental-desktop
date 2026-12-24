@@ -143,7 +143,12 @@ pub struct StoredMessage {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
-    Sent { text: String },
+    Sent {
+        text: String,
+        /// How many photos went with it.
+        #[serde(default)]
+        photos: usize,
+    },
     Working { tool: String },
     Card { call_id: String, card: Card },
     Text { text: String },
@@ -211,6 +216,83 @@ pub enum Action {
     Undo,
 }
 
+/// An amount as finished text in the computer's currency and language: the phone computes nothing (FR-117).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Amount {
+    /// The figure with its unit.
+    pub main: String,
+    pub words: String,
+    /// The figure in the other of toman and rial.
+    pub other: Option<String>,
+}
+
+/// What a patient owes, or has as a credit.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Balance {
+    pub amount: String,
+    pub credit: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AmountOption {
+    pub token: String,
+    pub amount: Amount,
+}
+
+/// The same amount of the same patient, recorded today already (FR-107).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repeated {
+    /// Unix milliseconds.
+    pub at: i64,
+    pub recorded_by: String,
+}
+
+/// Why a payment can only be recorded on the computer (FR-119).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FormReason {
+    Refund,
+    Discount,
+    OtherDay,
+    Photo,
+    /// «هیچ‌کدام» in the amount question.
+    Amount,
+}
+
+/// A payment card of the desktop (`assistant_payment::PaymentCard`) with its amounts as text (FR-118).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Payment {
+    /// «کدام مبلغ؟»
+    Amount { patient: Patient, options: Vec<AmountOption>, none_token: String },
+    Confirm {
+        token: String,
+        patient: Patient,
+        amount: Amount,
+        /// Keys under `payments.methods`.
+        method: Option<String>,
+        debt: Balance,
+        remainder: Balance,
+        /// The part above the debt, recorded only with the tick (FR-106).
+        excess: Option<String>,
+        repeated: Option<Repeated>,
+        changed: bool,
+    },
+    Form { patient: Patient, reason: FormReason, amount: Option<Amount> },
+    Recorded {
+        patient: Patient,
+        amount: Amount,
+        method: String,
+        /// Unix milliseconds.
+        paid_at: i64,
+        undo_token: Option<String>,
+        undo_until: Option<i64>,
+    },
+    Undone { patient: Patient, amount: Amount },
+    Cancelled { patient: Patient, amount: Amount },
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Card {
@@ -246,6 +328,7 @@ pub enum Card {
     Failed { key: String },
     DateChoice { options: Vec<String> },
     TimeChoice { options: Vec<String> },
+    Payment(Payment),
     /// A card of a newer computer: the phone sends the colleague there (FR-38). Only for cards without a
     /// button; a new button needs a new bridge version.
     #[serde(other)]

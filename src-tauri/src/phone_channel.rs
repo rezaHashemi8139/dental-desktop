@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn requests_and_numbered_frames_have_the_documented_form() {
         let request: Request = serde_json::from_str(r#"{"id":7,"type":"decide","token":"ab","confirm":true}"#).unwrap();
-        assert_eq!(request, Request { id: 7, frame: FromPhone::Decide { token: "ab".into(), confirm: true } });
+        assert_eq!(request, Request { id: 7, frame: FromPhone::Decide { token: "ab".into(), confirm: true, payment: None } });
         let ping: Request = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
         assert_eq!(ping, Request { id: 0, frame: FromPhone::Ping });
         assert!(serde_json::from_str::<Request>(r#"{"id":8,"type":"dropTables"}"#).is_err());
