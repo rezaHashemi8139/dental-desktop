@@ -30,7 +30,10 @@ pub enum ToPhone {
     Assistant { conversation: String, event: Event },
     Done { request: u64 },
     Failed { request: u64, message: Message },
-    Connectivity { offline: bool },
+    /// Something of it changed.
+    Connectivity(Status),
+    /// So many bytes of the attachment of request `request` arrived.
+    Received { request: u64, bytes: usize },
     Ended { message: Option<Message> },
     Pong,
 }
@@ -41,7 +44,6 @@ pub struct Welcome {
     /// The Windows hostname, for display only.
     pub computer: String,
     pub mobile_allowed: bool,
-    pub accepts_media: bool,
 }
 
 #[derive(Deserialize)]
@@ -56,9 +58,21 @@ pub struct Connected {
     /// The last request the computer took from this phone, 0 for none, and those of them not ended yet.
     pub last_request: u64,
     pub running: Vec<u64>,
+    #[serde(flatten)]
+    pub status: Status,
+    pub conversation: Option<Conversation>,
+}
+
+/// What the phone's screen needs to know of the session besides the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
     pub offline: bool,
     pub can_create_patients: bool,
-    pub conversation: Option<Conversation>,
+    /// How many photos a message may have now; 0: none.
+    pub photos: usize,
+    /// Whether the assistant takes recordings now.
+    pub voice: bool,
 }
 
 /// A locale key with its values.
@@ -135,6 +149,9 @@ pub enum Event {
     Text { text: String },
     Notice { key: String, retry: bool },
     Ended,
+    /// Something a newer computer shows and this app does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -229,4 +246,8 @@ pub enum Card {
     Failed { key: String },
     DateChoice { options: Vec<String> },
     TimeChoice { options: Vec<String> },
+    /// A card of a newer computer: the phone sends the colleague there (FR-38). Only for cards without a
+    /// button; a new button needs a new bridge version.
+    #[serde(other)]
+    Unknown,
 }

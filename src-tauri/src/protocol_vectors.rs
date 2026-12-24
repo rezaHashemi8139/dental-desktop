@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use chacha20poly1305::aead::{Aead as _, Payload};
 use chacha20poly1305::{KeyInit as _, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
+use phone_protocol::media::{self, Kind};
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -21,7 +22,7 @@ use crate::lan_channel::tests::{server_key, signed_certificate};
 use crate::lan_channel::{self, Expectations, Frame};
 use crate::peer_identity::{expires_at, open_certificate, PeerIdentity};
 use crate::phone_channel::phone::{connect, Answer};
-use crate::phone_channel::{self, FromPhone, ToPhone, BRIDGE_VERSION, HANDSHAKE_TIMEOUT};
+use crate::phone_channel::{self, FromPhone, Incoming, Request, ToPhone, BRIDGE_VERSION, HANDSHAKE_TIMEOUT};
 use crate::phone_guard::key_fingerprint;
 use crate::proto::{PeerCertificate, SealedBox, SignedPeerCertificate};
 use crate::secure::{self, ChannelCipher, KeyPair};
@@ -240,6 +241,8 @@ fn lan_handshake() {
 }
 
 const PHONE: &[u8] = b"DMOB\x02";
+/// 3 bytes of the attachment of request 258. The phone's repository has the same vector (rust/src/session.rs).
+const PIECE: &[u8] = b"\x00\x00\x00\x00\x00\x00\x00\x01\x02RIF";
 
 /// (phone to computer, computer to phone) of the phone's channel.
 fn phone_channel_keys(ee: &[u8], es: &[u8], e_p: &[u8], e_c: &[u8], signed: &[u8]) -> (Vec<u8>, Vec<u8>) {
@@ -257,6 +260,11 @@ fn phone_handshake_of_the_computer() {
         sender.send(&ToPhone::Pong).unwrap();
         assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::QrRequest);
         assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::Ping);
+        let mut incoming = || receiver.receive_incoming_by::<Request>(Instant::now() + HANDSHAKE_TIMEOUT).unwrap();
+        let Incoming::Frame(attach) = incoming() else { panic!("no frame") };
+        assert_eq!(attach, Request { id: 258, frame: FromPhone::Attach { kind: Kind::AudioFile, size: 3 } });
+        let Incoming::Piece(piece) = incoming() else { panic!("no piece") };
+        assert_eq!((piece.request, piece.bytes()), (258, &b"RIF"[..]));
     });
     write(&mut stream, &[PHONE, &public(ephemeral)].concat());
     let reply = read(&mut stream);
@@ -272,6 +280,8 @@ fn phone_handshake_of_the_computer() {
     assert_eq!(json(&open(&to_phone, 0, &read(&mut stream))), serde_json::json!({ "type": "pong" }));
     write(&mut stream, &seal(&to_computer, 0, br#"{"type":"qrRequest"}"#));
     write(&mut stream, &seal(&to_computer, 1, br#"{"type":"ping"}"#));
+    write(&mut stream, &seal(&to_computer, 2, br#"{"id":258,"type":"attach","kind":"audioFile","size":3}"#));
+    write(&mut stream, &seal(&to_computer, 3, PIECE));
     code.join().unwrap();
 }
 
@@ -298,6 +308,7 @@ fn phone_handshake_of_the_phone() {
         let Answer::Open { certificate, mut sender, .. } = connect(theirs, &server_public, NOW, BRIDGE_VERSION, Instant::now() + HANDSHAKE_TIMEOUT).unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
         sender.send(&FromPhone::QrRequest).unwrap();
+        sender.send_plain(&media::piece_frame(258, b"RIF")).unwrap();
     });
     let hello = read(&mut stream);
     assert_eq!((&hello[..5], hello.len()), (PHONE, 37));
@@ -306,9 +317,10 @@ fn phone_handshake_of_the_phone() {
     let (_, to_phone) = keys(&ee, &[e_p, &public(ephemeral)].concat(), b"dental/phone/v1/handshake");
     write(&mut stream, &[PHONE, &[0], &public(ephemeral), &seal(&to_phone, 0, &signed)].concat());
     let (to_computer, to_phone) = phone_channel_keys(&ee, &dh(computer_static, e_p), e_p, &public(ephemeral), &signed);
-    let welcome = br#"{"type":"welcome","computer":"DESKTOP-TEST","mobileAllowed":true,"acceptsMedia":false}"#;
+    let welcome = br#"{"type":"welcome","computer":"DESKTOP-TEST","mobileAllowed":true}"#;
     write(&mut stream, &seal(&to_phone, 0, welcome));
     assert_eq!(json(&open(&to_computer, 0, &read(&mut stream))), serde_json::json!({ "type": "qrRequest" }));
+    assert_eq!(open(&to_computer, 1, &read(&mut stream)), PIECE);
     code.join().unwrap();
 }
 

@@ -8,7 +8,8 @@
 //!   role loses `mobile.use` (FR-17, `apply`), or when either side disconnects it (FR-18, FR-31). A dropped
 //!   link does not end it: the phone, locked or out of reach for hours, comes back with a single-use resume secret
 //!   (FR-19, RC-5) and gets the frames it missed, numbered and kept in memory (`Outbox`), or its
-//!   conversation anew. Away for 5 minutes, it lets go of its conversation (FR-29d).
+//!   conversation anew. Away for 5 minutes, it lets go of its conversation (FR-29d). What it attached and did
+//!   not use goes with the link (phone_media.rs).
 //! - Phone password attempts and QR codes follow phone_guard.rs.
 //! - Before a phone is connected: at most `MAX_UNCONNECTED` links, small frames, 10 s for the handshake
 //!   and the first request together (RC-6).
@@ -23,16 +24,18 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use phone_protocol::media::{Kind, Piece};
 use zeroize::Zeroizing;
 
 use crate::lan_channel::ChannelError;
 use crate::message::Message;
 use crate::peer_identity::PeerIdentity;
 use crate::phone_channel::{
-    self, Conversation, FromPhone, Numbered, Password, Receiver, Request, ResumeSecret, Sender, Status, ToPhone, HANDSHAKE_TIMEOUT,
+    self, Conversation, FromPhone, Incoming, Numbered, Password, Receiver, Request, ResumeSecret, Sender, Status, ToPhone, HANDSHAKE_TIMEOUT,
 };
 use crate::phone_guard::{self, LoginGuard, QrFailure, QrGuard};
 use crate::phone_link::Link;
+use crate::phone_media::{self, Added, Attachments, Broken};
 use crate::secure;
 
 /// The TCP port of the bridge when it is free (otherwise any: the presence record carries it).
@@ -335,6 +338,8 @@ struct Outbox {
     /// The last request taken from the phone, and those not ended yet.
     last_request: u64,
     running: Vec<u64>,
+    /// What came on the newest link for a message not sent yet.
+    attachments: Attachments,
     /// The last frame, once the connection ended: a link opened after that gets only this.
     ended: Option<ToPhone>,
 }
@@ -363,6 +368,23 @@ impl Outbox {
         self.kept.push_back((self.last_seq, frame));
         let (seq, frame) = self.kept.back().expect("just pushed");
         self.link.as_ref().is_none_or(|(_, link)| link.send(&Numbered { seq: *seq, frame }))
+    }
+
+    /// Takes request `id` that came on `link`; false when the phone has a newer link already and was told that
+    /// this one never arrived.
+    fn take_request(&mut self, link: u64, id: u64) -> bool {
+        if self.ended.is_some() || self.newest_link != link {
+            return false;
+        }
+        self.last_request = self.last_request.max(id);
+        self.running.push(id);
+        true
+    }
+
+    /// Forgets what the phone attached; what was still coming fails.
+    fn drop_attachments(&mut self) -> bool {
+        let coming = self.attachments.clear();
+        coming.is_none_or(|request| self.push(ToPhone::Failed { request, message: Message::new(phone_media::UNEXPECTED) }))
     }
 
     /// Whether every frame after `seq` that is still needed is kept.
@@ -406,6 +428,7 @@ impl PhoneSession {
             link.cut();
             return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
+        outbox.drop_attachments();
         link.send(&ToPhone::Connected {
             full_name: hello.full_name,
             computer: hello.computer,
@@ -438,6 +461,7 @@ impl PhoneSession {
         if let Some((_, link)) = outbox.link.take() {
             link.cut();
         }
+        outbox.drop_attachments();
         // An earlier time stays: the link was found broken before its reading half ended.
         self.dropped_at.lock().unwrap().get_or_insert(at);
     }
@@ -458,31 +482,71 @@ impl PhoneSession {
         Some(held.conversation)
     }
 
-    /// Takes request `id` that came on `link`; false when the phone has a newer link already and was told that
-    /// this one never arrived.
     fn take_request(&self, link: u64, id: u64) -> bool {
+        self.outbox.lock().unwrap().take_request(link, id)
+    }
+
+    /// The phone announces an attachment on `link`; false when that breaks the link.
+    fn announce(&self, link: u64, id: u64, kind: Kind, size: usize, status: Status) -> bool {
         let mut outbox = self.outbox.lock().unwrap();
-        if outbox.ended.is_some() || outbox.newest_link != link {
+        if !outbox.take_request(link, id) {
             return false;
         }
-        outbox.last_request = outbox.last_request.max(id);
-        outbox.running.push(id);
+        match outbox.attachments.announce(id, kind, size, status) {
+            Ok(None) => {}
+            Ok(Some(message)) => self.push(&mut outbox, ToPhone::Failed { request: id, message }),
+            Err(Broken) => return false,
+        }
+        true
+    }
+
+    /// Adds a piece that came on `link`; false when that breaks the link.
+    fn add_piece(&self, link: u64, piece: &Piece) -> bool {
+        let mut outbox = self.outbox.lock().unwrap();
+        if outbox.newest_link != link {
+            return false;
+        }
+        let request = piece.request;
+        match outbox.attachments.add(piece) {
+            Ok(Added::Part(bytes)) => self.tell_now(&mut outbox, &ToPhone::Received { request, bytes }),
+            Ok(Added::Complete) => self.push(&mut outbox, ToPhone::Done { request }),
+            Ok(Added::WrongContent) => self.push(&mut outbox, ToPhone::Failed { request, message: Message::new(phone_media::UNEXPECTED) }),
+            Ok(Added::Ignored) => {}
+            Err(Broken) => return false,
+        }
+        true
+    }
+
+    /// The phone stopped sending what it attached, as request `id`; false when `link` is no longer its link.
+    fn drop_attachments(&self, link: u64, id: u64) -> bool {
+        let mut outbox = self.outbox.lock().unwrap();
+        if !outbox.take_request(link, id) {
+            return false;
+        }
+        outbox.drop_attachments();
+        self.push(&mut outbox, ToPhone::Done { request: id });
         true
     }
 
     fn send(&self, frame: ToPhone) {
-        let mut outbox = self.outbox.lock().unwrap();
+        self.push(&mut self.outbox.lock().unwrap(), frame);
+    }
+
+    fn push(&self, outbox: &mut Outbox, frame: ToPhone) {
         if !outbox.push(frame) {
-            self.link_broken(&mut outbox);
+            self.link_broken(outbox);
         }
     }
 
-    /// Answers a ping: not numbered, a resuming phone does not need it.
-    fn pong(&self) {
-        let mut outbox = self.outbox.lock().unwrap();
-        if outbox.link.as_ref().is_some_and(|(_, link)| !link.send(&ToPhone::Pong)) {
-            self.link_broken(&mut outbox);
+    /// Sends a frame that counts only on this link: not numbered, a resuming phone does not need it.
+    fn tell_now(&self, outbox: &mut Outbox, frame: &ToPhone) {
+        if outbox.link.as_ref().is_some_and(|(_, link)| !link.send(frame)) {
+            self.link_broken(outbox);
         }
+    }
+
+    fn pong(&self) {
+        self.tell_now(&mut self.outbox.lock().unwrap(), &ToPhone::Pong);
     }
 
     /// The open link takes no more frames: the phone counts as dropped from now on, without waiting
@@ -504,6 +568,7 @@ impl PhoneSession {
             link.end_with(&ended);
         }
         outbox.kept.clear();
+        outbox.attachments.clear();
         outbox.ended = Some(ended);
         link
     }
@@ -723,7 +788,7 @@ impl Shared {
         let (mut sender, mut receiver) = phone_channel::accept(stream, wanted.as_ref().map(|w| &w.identity), deadline)?;
         let wanted = wanted.expect("accept refuses without a session");
         let mobile_allowed = self.host.mobile_allowed();
-        sender.send(&ToPhone::Welcome { computer: self.computer.clone(), mobile_allowed, accepts_media: false })?;
+        sender.send(&ToPhone::Welcome { computer: self.computer.clone(), mobile_allowed })?;
         let link = self.next_id.fetch_add(1, Ordering::SeqCst);
         let request: FromPhone = receiver.receive_by(deadline)?;
         let connected = match request {
@@ -969,15 +1034,38 @@ impl Shared {
     fn read_loop(&self, phone: &Phone, link: u64, mut receiver: Receiver) -> Option<Instant> {
         let mut heard = Instant::now();
         loop {
-            let received = receiver.receive_by::<Request>(heard + SILENCE_LIMIT);
+            let received = receiver.receive_incoming_by::<Request>(heard + SILENCE_LIMIT);
             if received.is_ok() {
                 phone.session.confirm_secret(link);
             }
+            let received = match received {
+                Ok(Incoming::Frame(request)) => Ok(request),
+                Ok(Incoming::Piece(piece)) if phone.session.add_piece(link, &piece) => {
+                    heard = Instant::now();
+                    continue;
+                }
+                Ok(Incoming::Piece(_)) => return Some(Instant::now()),
+                Err(e) => Err(e),
+            };
             match received {
                 Ok(Request { frame: FromPhone::Ping, .. }) => phone.session.pong(),
                 Ok(Request { frame: FromPhone::Disconnect, .. }) => {
                     self.end_session(phone.session.id, None, Event::DisconnectedByPhone);
                     return None;
+                }
+                Ok(Request { id, frame: FromPhone::Attach { kind, size } }) => {
+                    if !self.host.mobile_allowed() {
+                        phone.end_for_role();
+                        return None;
+                    }
+                    if !phone.session.announce(link, id, kind, size, self.host.status()) {
+                        return Some(Instant::now());
+                    }
+                }
+                Ok(Request { id, frame: FromPhone::DropAttachments }) => {
+                    if !phone.session.drop_attachments(link, id) {
+                        return Some(Instant::now());
+                    }
                 }
                 Ok(request) if request.frame.is_pre_login() || !phone.session.take_request(link, request.id) => return Some(Instant::now()),
                 Ok(request) => match Running::start(&phone.session) {
@@ -1070,6 +1158,7 @@ pub mod tests {
         attention: AtomicUsize,
         /// A turn runs or a card waits in the phone's conversation.
         busy: AtomicBool,
+        status: Mutex<Status>,
         taken_over: AtomicUsize,
     }
 
@@ -1086,7 +1175,7 @@ pub mod tests {
             Opened { conversation: Some(Conversation::empty("04".repeat(16))), seen: phone.last_seq() }
         }
         fn status(&self) -> Status {
-            Status::default()
+            *self.status.lock().unwrap()
         }
         fn request(&self, phone: Phone, request: Request, running: Running) {
             if self.hold.load(Ordering::SeqCst) {
@@ -1520,6 +1609,57 @@ pub mod tests {
         assert_eq!(resumed.next()["seq"], 4);
     }
 
+    fn attach(phone: &mut TestPhone, id: u64, size: usize) {
+        phone.request(id, FromPhone::Attach { kind: Kind::Photo, size });
+    }
+
+    fn piece(phone: &mut TestPhone, id: u64, bytes: &[u8]) {
+        phone.sender.send_plain(&phone_protocol::media::piece_frame(id, bytes)).unwrap();
+    }
+
+    /// FR-37, AC-103, AC-104: a photo arrives in pieces between other frames, only while the clinic takes photos. What is
+    /// here and not used goes when the phone says so or its link breaks, and the phone hears that it failed.
+    #[test]
+    fn a_photo_arrives_in_pieces() {
+        let (bridge, host, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let (mut phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        attach(&mut phone, 1, 5);
+        piece(&mut phone, 1, b"\xff\xd8\xff");
+        let refused = phone.next();
+        assert_eq!((refused["type"].as_str(), refused["message"]["params"]["number"].as_u64()), (Some("failed"), Some(0)));
+
+        *host.status.lock().unwrap() = Status { photos: 3, ..Status::default() };
+        attach(&mut phone, 2, 5);
+        piece(&mut phone, 2, b"\xff\xd8\xff");
+        assert_eq!(phone.next(), serde_json::json!({ "type": "received", "request": 2, "bytes": 3 }));
+        phone.send(&FromPhone::Ping);
+        assert_eq!(phone.next()["type"], "pong");
+        piece(&mut phone, 2, b"\xff\xd9");
+        let done = phone.next();
+        assert_eq!((done["type"].as_str(), done["request"].as_u64()), (Some("done"), Some(2)));
+
+        attach(&mut phone, 3, 5);
+        phone.request(4, FromPhone::DropAttachments);
+        assert_eq!((phone.next()["type"].clone(), phone.next()["request"].clone()), ("failed".into(), 4.into()));
+        let session = bridge.phone().unwrap().session;
+        assert!(session.outbox.lock().unwrap().attachments.take(&[2]).is_none());
+
+        attach(&mut phone, 5, 5);
+        piece(&mut phone, 5, b"\xff");
+        phone.next();
+        drop_link(&bridge, phone);
+        let (mut resumed, answer) = TestPhone::resume(address, &secret(&answer), 4);
+        assert_eq!((answer["photos"].as_u64(), answer["lastRequest"].as_u64(), answer["running"].as_array().unwrap().len()), (Some(3), Some(5), 0));
+        let failed = resumed.next();
+        assert_eq!((failed["type"].as_str(), failed["request"].as_u64()), (Some("failed"), Some(5)));
+        assert!(host.requests.lock().unwrap().is_empty());
+
+        // Bytes nobody announced.
+        piece(&mut resumed, 6, b"\xff");
+        assert!(resumed.receiver.receive::<serde_json::Value>(Duration::from_secs(5)).is_err());
+    }
+
     #[test]
     fn the_outbox_knows_how_far_back_it_reaches() {
         let mut outbox = Outbox::default();
@@ -1531,7 +1671,7 @@ pub mod tests {
         assert!(!outbox.reaches_back_to(0) && outbox.reaches_back_to(1));
 
         // A conversation replaces what was shown before it; the answers stay.
-        outbox.push(ToPhone::Connectivity { offline: false });
+        outbox.push(ToPhone::Connectivity(Status::default()));
         outbox.push(ToPhone::Conversation(Conversation::empty("04".into())));
         assert_eq!(outbox.kept.len(), KEPT_FRAMES);
         assert!(!outbox.kept.iter().any(|(_, frame)| matches!(frame, ToPhone::Connectivity { .. })));

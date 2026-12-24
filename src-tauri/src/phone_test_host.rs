@@ -214,7 +214,7 @@ impl phone_bridge::Host for TestHost {
         phone_bridge::Opened { conversation, seen }
     }
     fn status(&self) -> phone_channel::Status {
-        phone_channel::Status { offline: false, can_create_patients: true }
+        phone_channel::Status { offline: false, can_create_patients: true, photos: 3, voice: true }
     }
     fn request(&self, phone: phone_bridge::Phone, request: phone_channel::Request, running: phone_bridge::Running) {
         let clinic = Arc::clone(&self.clinic);

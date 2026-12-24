@@ -46,6 +46,7 @@ mod phone_frames;
 mod phone_guard;
 mod phone_history;
 mod phone_link;
+mod phone_media;
 #[cfg(test)]
 mod phone_test_host;
 mod profile;
@@ -2638,6 +2639,9 @@ impl phone_bridge::Host for BridgeHost {
         phone_channel::Status {
             offline: is_offline(state.watcher.status()),
             can_create_patients: with_session(&state, |session| require_fresh(session, roles::PATIENTS_CREATE)).is_ok(),
+            // The assistant takes neither from a phone yet (dev-notes-d136.md, B3 and B4).
+            photos: 0,
+            voice: false,
         }
     }
 
@@ -3037,7 +3041,8 @@ fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
     let state = app.state::<AuthState>();
     if changed {
         if let Some(phone) = state.phone.get().and_then(|bridge| bridge.phone()) {
-            phone.send(phone_channel::ToPhone::Connectivity { offline: is_offline(status) });
+            let now = phone_bridge::Host::status(&BridgeHost(app.clone()));
+            phone.send(phone_channel::ToPhone::Connectivity(now));
         }
     }
     if let Some(minimum) = state.watcher.minimum_app_version() {

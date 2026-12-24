@@ -9,7 +9,7 @@ use serde::Serialize;
 
 #[cfg(test)]
 pub use phone_protocol::channel::{phone, BRIDGE_VERSION};
-pub use phone_protocol::channel::{FromPhone, ListedAt, Password, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
+pub use phone_protocol::channel::{FromPhone, Incoming, ListedAt, Password, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
 
 use crate::assistant;
 use crate::lan_channel::{self, Result};
@@ -27,9 +27,9 @@ pub fn accept(stream: TcpStream, me: Option<&PeerIdentity>, deadline: Instant) -
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ToPhone {
-    /// The first frame: the computer's Windows hostname (display only, FR-6), whether the colleague's
-    /// role has `mobile.use` (the QR list, FR-10) and whether the assistant takes images and voice (FR-21).
-    Welcome { computer: String, mobile_allowed: bool, accepts_media: bool },
+    /// The first frame: the computer's Windows hostname (display only, FR-6) and whether the colleague's
+    /// role has `mobile.use` (the QR list, FR-10).
+    Welcome { computer: String, mobile_allowed: bool },
     /// The QR screen is showing on this computer (FR-11).
     QrShown,
     /// The request was refused; the link closes after it.
@@ -67,8 +67,10 @@ pub enum ToPhone {
     Done { request: u64 },
     /// Request `request` was refused; the connection stays.
     Failed { request: u64, message: Message },
-    /// This computer lost or regained the internet or the server (AC-20); the connection stays.
-    Connectivity { offline: bool },
+    /// Something of it changed, such as the internet or the server (AC-20); the connection stays.
+    Connectivity(Status),
+    /// So many bytes of the attachment of request `request` arrived: the phone may send its next piece.
+    Received { request: u64, bytes: usize },
     /// The connection is over (FR-17); the phone clears its screen and shows the reason.
     Ended { message: Option<Message> },
     Pong,
@@ -82,6 +84,11 @@ pub struct Status {
     pub offline: bool,
     /// The colleague has `patients.create`: the not-found card says where to register (FR-28).
     pub can_create_patients: bool,
+    /// How many photos a message may have now (FR-25). 0: none, also while the owner has not accepted a text
+    /// that covers photos.
+    pub photos: usize,
+    /// Whether the assistant takes recordings now.
+    pub voice: bool,
 }
 
 /// A frame a resuming phone may need again, with its number in the phone session, from 1.
@@ -156,7 +163,7 @@ mod tests {
     use crate::lan_channel::ChannelError;
 
     fn welcome() -> ToPhone {
-        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true, accepts_media: false }
+        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true }
     }
 
     /// The computer's thread of a test link: joined, and its panic reported, when dropped.
@@ -197,7 +204,7 @@ mod tests {
         });
         let Answer::Open { certificate, mut sender, mut receiver, welcome } = answer.unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
-        assert_eq!((welcome.computer.as_str(), welcome.mobile_allowed, welcome.accepts_media), ("DESKTOP-TEST", true, false));
+        assert_eq!((welcome.computer.as_str(), welcome.mobile_allowed), ("DESKTOP-TEST", true));
         sender.send(&FromPhone::Login { username: "user10".into(), password: "secret".into() }).unwrap();
         let pong: serde_json::Value = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
         assert_eq!(pong["type"], "pong");
@@ -287,7 +294,7 @@ mod tests {
             last_seq: 0,
             last_request: 0,
             running: Vec::new(),
-            status: Status { offline: true, can_create_patients: false },
+            status: Status { offline: true, can_create_patients: false, photos: 3, voice: true },
             conversation: None,
         };
         assert_eq!(
@@ -295,7 +302,7 @@ mod tests {
             serde_json::json!({
                 "type": "connected", "fullName": "User 10", "computer": "DESKTOP-TEST", "resumeSecret": "00", "resumed": false,
                 "lastSeq": 0, "lastRequest": 0, "running": [],
-                "offline": true, "canCreatePatients": false, "conversation": null
+                "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null
             })
         );
         let shown = ToPhone::Assistant { conversation: "0a".into(), event: assistant::Event::Working { tool: "create_appointment" } };

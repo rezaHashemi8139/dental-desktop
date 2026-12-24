@@ -25,10 +25,11 @@ use std::time::{Duration, Instant};
 use prost::Message as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{self, ChannelCipher, KeyPair};
 use crate::frames::{self, ChannelError, Result};
+use crate::media::{Kind, Piece};
 use crate::proto::SignedPeerCertificate;
 
 const MAGIC: &[u8; 4] = b"DMOB";
@@ -80,6 +81,11 @@ pub enum FromPhone {
     /// Deletes one of the colleague's conversations (FR-34).
     Delete { conversation: String },
     Send { text: String, time_zone: String },
+    /// A photo or recording of `size` bytes follows in pieces (media.rs). `Done` when all of it arrived and is
+    /// what it says; what is refused gets `Failed`, and its pieces already on their way are ignored.
+    Attach { kind: Kind, size: usize },
+    /// The computer forgets what was attached and not used: the colleague stopped, or a part of it failed.
+    DropAttachments,
     Decide { token: String, confirm: bool },
     Recheck { token: String },
     Retry,
@@ -109,6 +115,12 @@ pub struct Request {
     pub id: u64,
     #[serde(flatten)]
     pub frame: FromPhone,
+}
+
+/// What a connected phone sends.
+pub enum Incoming<T> {
+    Frame(T),
+    Piece(Piece),
 }
 
 /// The secret of a phone session's next link, in hex.
@@ -161,7 +173,7 @@ pub struct Sender {
 
 impl Sender {
     pub fn send<T: Serialize>(&mut self, frame: &T) -> io::Result<()> {
-        self.send_plain(&zeroize::Zeroizing::new(serde_json::to_vec(frame).map_err(io::Error::other)?))
+        self.send_plain(&Zeroizing::new(serde_json::to_vec(frame).map_err(io::Error::other)?))
     }
 
     /// Sends an already serialized frame.
@@ -197,9 +209,20 @@ impl Receiver {
 
     /// The next frame, all of it by `deadline`.
     pub fn receive_by<T: DeserializeOwned>(&mut self, deadline: Instant) -> Result<T> {
+        parse(&self.open_by(deadline)?)
+    }
+
+    /// The next frame or piece, all of it by `deadline`.
+    pub fn receive_incoming_by<T: DeserializeOwned>(&mut self, deadline: Instant) -> Result<Incoming<T>> {
+        match Piece::open(self.open_by(deadline)?) {
+            Ok(piece) => Ok(Incoming::Piece(piece)),
+            Err(plain) => parse(&plain).map(Incoming::Frame),
+        }
+    }
+
+    fn open_by(&mut self, deadline: Instant) -> Result<Zeroizing<Vec<u8>>> {
         let sealed = read_frame_by(&mut self.stream, self.max_frame, deadline)?;
-        let plain = self.cipher.open(&sealed)?;
-        serde_json::from_slice(&plain).map_err(|_| ChannelError::Refused("invalid frame"))
+        Ok(self.cipher.open(&sealed)?)
     }
 
     /// Waits up to `timeout` for the next frame to start, without reading any of it (so no frame is
@@ -218,6 +241,10 @@ impl Receiver {
     pub fn connected(&mut self) {
         self.max_frame = frames::MAX_FRAME;
     }
+}
+
+fn parse<T: DeserializeOwned>(plain: &[u8]) -> Result<T> {
+    serde_json::from_slice(plain).map_err(|_| ChannelError::Refused("invalid frame"))
 }
 
 /// Runs the computer's side of the handshake on a link a phone opened, whose hello must have arrived
@@ -282,7 +309,7 @@ fn status(code: u8) -> Vec<u8> {
 
 /// (phone to computer, computer to phone), bound to both ephemeral keys and the certificate.
 fn channel_keys(ee: &[u8; 32], es: &[u8; 32], phone_ephemeral: &[u8; 32], computer_ephemeral: &[u8; 32], signed: &[u8]) -> crypto::ChannelKeys {
-    let shared = zeroize::Zeroizing::new([ee.as_slice(), es.as_slice()].concat());
+    let shared = Zeroizing::new([ee.as_slice(), es.as_slice()].concat());
     let transcript = crypto::sha256(&[MAGIC.as_slice(), &[BRIDGE_VERSION], phone_ephemeral, computer_ephemeral, signed].concat());
     crypto::channel_keys(&shared, &transcript, CHANNEL_INFO)
 }
@@ -345,7 +372,7 @@ mod tests {
 
     /// The first frame of the computer.
     fn welcome() -> serde_json::Value {
-        serde_json::json!({ "type": "welcome", "computer": "DESKTOP-TEST", "mobileAllowed": true, "acceptsMedia": false })
+        serde_json::json!({ "type": "welcome", "computer": "DESKTOP-TEST", "mobileAllowed": true })
     }
 
     /// The computer's thread of a test link: joined, and its panic reported, when dropped.

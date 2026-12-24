@@ -144,11 +144,11 @@ fn frames() -> Vec<ToPhone> {
         last_seq: 9,
         last_request: 3,
         running: if filled { vec![2, 3] } else { Vec::new() },
-        status: Status { offline: filled, can_create_patients: filled },
+        status: Status { offline: filled, can_create_patients: filled, photos: if filled { 3 } else { 0 }, voice: filled },
         conversation: filled.then(|| conversation(ConversationState::Open, events())),
     };
     let mut frames = vec![
-        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true, accepts_media: false },
+        ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true },
         ToPhone::QrShown,
         ToPhone::Refused { message: message() },
         ToPhone::Refused { message: Message::new("mobile.errors.notOpen") },
@@ -161,7 +161,8 @@ fn frames() -> Vec<ToPhone> {
         ToPhone::Messages { request: 7, part: part(true) },
         ToPhone::Done { request: 7 },
         ToPhone::Failed { request: 7, message: message() },
-        ToPhone::Connectivity { offline: true },
+        ToPhone::Connectivity(Status { offline: true, can_create_patients: false, photos: 4, voice: true }),
+        ToPhone::Received { request: 7, bytes: 262_144 },
         ToPhone::Ended { message: Some(message()) },
         ToPhone::Ended { message: None },
         ToPhone::Pong,
@@ -181,11 +182,12 @@ fn frame_number(frame: &ToPhone) -> usize {
         ToPhone::Assistant { .. } => 5,
         ToPhone::Done { .. } => 6,
         ToPhone::Failed { .. } => 7,
-        ToPhone::Connectivity { .. } => 8,
+        ToPhone::Connectivity(_) => 8,
         ToPhone::Ended { .. } => 9,
         ToPhone::Pong => 10,
         ToPhone::Conversations { .. } => 11,
         ToPhone::Messages { .. } => 12,
+        ToPhone::Received { .. } => 13,
     }
 }
 
@@ -243,22 +245,28 @@ fn shown(frame: phone::ToPhone) -> Value {
     };
     match frame {
         phone::ToPhone::Welcome(welcome) => {
-            json!({ "type": "welcome", "computer": welcome.computer, "mobileAllowed": welcome.mobile_allowed, "acceptsMedia": welcome.accepts_media })
+            json!({ "type": "welcome", "computer": welcome.computer, "mobileAllowed": welcome.mobile_allowed })
         }
         phone::ToPhone::QrShown => json!({ "type": "qrShown" }),
         phone::ToPhone::Refused { message: refusal } => json!({ "type": "refused", "message": message(refusal) }),
-        phone::ToPhone::Connected(connected) => json!({
-            "type": "connected", "computer": connected.computer, "offline": connected.offline,
-            "resumeSecret": connected.resume_secret.expose(), "resumed": connected.resumed, "lastSeq": connected.last_seq,
-            "lastRequest": connected.last_request, "running": connected.running, "canCreatePatients": connected.can_create_patients, "conversation": connected.conversation,
-        }),
+        phone::ToPhone::Connected(connected) => {
+            let mut shown = json!({
+                "type": "connected", "computer": connected.computer, "resumeSecret": connected.resume_secret.expose(),
+                "resumed": connected.resumed, "lastSeq": connected.last_seq, "lastRequest": connected.last_request,
+                "running": connected.running, "conversation": connected.conversation,
+            });
+            let Value::Object(status) = json!(connected.status) else { panic!("an object") };
+            shown.as_object_mut().unwrap().extend(status);
+            shown
+        }
         phone::ToPhone::Conversation(conversation) => with_type("conversation", json!(conversation)),
         phone::ToPhone::Conversations { request, items, more } => json!({ "type": "conversations", "request": request, "items": items, "more": more }),
         phone::ToPhone::Messages { request, part } => with_type("messages", json!({ "request": request, "messages": part.messages, "from": part.from, "more": part.more })),
         phone::ToPhone::Assistant { conversation, event } => json!({ "type": "assistant", "conversation": conversation, "event": event }),
         phone::ToPhone::Done { request } => json!({ "type": "done", "request": request }),
         phone::ToPhone::Failed { request, message: failure } => json!({ "type": "failed", "request": request, "message": message(failure) }),
-        phone::ToPhone::Connectivity { offline } => json!({ "type": "connectivity", "offline": offline }),
+        phone::ToPhone::Connectivity(status) => with_type("connectivity", json!(status)),
+        phone::ToPhone::Received { request, bytes } => json!({ "type": "received", "request": request, "bytes": bytes }),
         phone::ToPhone::Ended { message: reason } => json!({ "type": "ended", "message": reason.map(message) }),
         phone::ToPhone::Pong => json!({ "type": "pong" }),
     }
@@ -271,7 +279,7 @@ fn with_type(name: &str, mut frame: Value) -> Value {
 
 #[test]
 fn the_phone_reads_every_frame() {
-    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (13, 6, 12));
+    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (14, 6, 12));
     for (seq, frame) in (1..).zip(frames()) {
         // Numbered or not, as the link sends it.
         let numbered = Numbered { seq, frame: &frame };
@@ -283,4 +291,14 @@ fn the_phone_reads_every_frame() {
             assert!(is_part_of(&read, &sent), "sent {sent}\nread {read}");
         }
     }
+}
+
+/// AC-105: what an older phone app does not know does not end the link; it knows that there is something.
+#[test]
+fn a_card_the_phone_does_not_know_is_read() {
+    let sent = |event: Value| json!({ "type": "assistant", "conversation": "0e", "event": event });
+    let read = |event| shown(serde_json::from_value(sent(event)).unwrap())["event"].clone();
+    let card = read(json!({ "kind": "card", "callId": "c1", "card": { "type": "tomorrow", "rows": [1] } }));
+    assert_eq!(card, json!({ "kind": "card", "callId": "c1", "card": { "type": "unknown" } }));
+    assert_eq!(read(json!({ "kind": "tomorrow", "text": "x" })), json!({ "kind": "unknown" }));
 }
