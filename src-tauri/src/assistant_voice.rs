@@ -10,8 +10,9 @@ use zeroize::Zeroizing;
 use crate::message::Message;
 use crate::proto;
 
-/// The longest recording by size (FR-6); the server allows more.
-pub const MAX_BYTES: usize = 5 * 1024 * 1024;
+/// The largest recording. 3 minutes, the server's limit, are 5,760,044 bytes in the phone's WAV
+/// form; the server itself allows more bytes.
+pub const MAX_BYTES: usize = 6 * 1024 * 1024;
 
 const FORMAT: &str = "assistant.voice.errors.format";
 const TOO_LARGE: &str = "assistant.voice.errors.tooLarge";
@@ -110,6 +111,20 @@ mod tests {
             let attachment = Clip::new(AudioSource::File, data.clone()).unwrap().into_attachment();
             assert_eq!((attachment.mime_type.as_str(), attachment.data), (mime_type, data));
         }
+    }
+
+    /// The longest file from a phone: 3 minutes of 16-bit samples at 16 kHz after a header of 44 bytes.
+    #[test]
+    fn three_minutes_from_the_phone_fit() {
+        let samples = 3 * 60 * 16_000 * 2_usize;
+        let size = u32::try_from(samples).unwrap();
+        let mut data = wav(1)[..44].to_vec();
+        data[4..8].copy_from_slice(&(size + 36).to_le_bytes());
+        data[40..44].copy_from_slice(&size.to_le_bytes());
+        data.resize(44 + samples, 0);
+        assert_eq!(data.len(), 5_760_044);
+        let attachment = Clip::new(AudioSource::File, data).unwrap().into_attachment();
+        assert_eq!((attachment.mime_type.as_str(), attachment.data.len()), ("audio/wav", 5_760_044));
     }
 
     #[test]

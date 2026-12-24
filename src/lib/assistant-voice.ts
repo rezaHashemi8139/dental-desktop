@@ -5,7 +5,7 @@
  */
 
 /** As in src-tauri/src/assistant_voice.rs, which checks again. */
-export const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+export const MAX_AUDIO_BYTES = 6 * 1024 * 1024;
 export const MAX_RECORDING_MS = 2 * 60_000;
 export const RECORDING_TYPE = "audio/webm;codecs=opus";
 /** For the file dialog only: the forms are told apart by their content, in Rust. */
