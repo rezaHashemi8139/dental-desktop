@@ -437,18 +437,20 @@ pub fn record(
     let Some(patient) = run::patient_view(env, &asked.patient)? else {
         return Ok(gone(call_id));
     };
+    let method = match &click.method {
+        Some(method) => Some(known_method(method)?),
+        None => asked.method,
+    };
     let (account, _) = read_account(env, asked)?;
     if account != *shown {
-        let (card, action, token) = confirmation(env, *asked, patient, true)?;
+        // The new card keeps the picked method; the tick was for the old excess and is asked for again.
+        let (card, action, token) = confirmation(env, Asked { method, ..*asked }, patient, true)?;
         return Ok(Clicked::Replaced { card, action, token });
     }
     if account.excess(asked.amount) > 0.0 && !click.advance {
         return Err(Message::new("closeout.errors.advanceRequired"));
     }
-    let method = match &click.method {
-        Some(method) => known_method(method)?,
-        None => asked.method.ok_or_else(|| Message::new("assistant.payment.methodMissing"))?,
-    };
+    let method = method.ok_or_else(|| Message::new("assistant.payment.methodMissing"))?;
     let input = PaymentInput {
         patient_id: hex::encode(asked.patient),
         kind: KIND_PAYMENT.to_owned(),

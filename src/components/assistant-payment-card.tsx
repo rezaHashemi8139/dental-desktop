@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUpRightIcon,
@@ -177,6 +177,11 @@ function Confirm({ card, actions }: Props<"confirm">) {
   const [method, setMethod] = useState(card.method);
   const [advance, setAdvance] = useState(false);
   const [failure, setFailure] = useState<RustMessage | null>(null);
+  const failureRef = useRef<HTMLDivElement>(null);
+  // It can be below what is in sight of a tall card, and the clicked button was disabled meanwhile.
+  useEffect(() => {
+    if (failure) failureRef.current?.focus();
+  }, [failure]);
   const busy = !actions || actions.busy || actions.blocked;
   const needsTick = card.excess > 0 && !advance;
   const after = card.debt - card.amount;
@@ -248,7 +253,7 @@ function Confirm({ card, actions }: Props<"confirm">) {
         <p className="flex-[1_1_6.5rem] self-end text-xs text-muted-foreground">{t("assistant.payment.thisComputer")}</p>
       </Facts>
       {failure && (
-        <div role="alert" className="text-destructive">
+        <div ref={failureRef} role="alert" tabIndex={-1} className="text-destructive outline-none">
           <p className="font-medium">{t("assistant.payment.notRecorded")}</p>
           <p>{translateMessage(failure)}</p>
         </div>
