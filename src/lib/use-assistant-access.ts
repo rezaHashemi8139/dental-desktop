@@ -6,7 +6,7 @@ import {
   isRefusal,
   needsReading,
   nextAccess,
-  refusedBySwitch,
+  refusedByState,
   type AccessState,
   type AssistantAccess,
   type Disclosure,
@@ -31,7 +31,7 @@ export interface AssistantAccessControl {
 
 /**
  * Follows whether the assistant is on for the clinic while the page is open: read when it opens,
- * after a reconnect, after each switch, when a request is refused because of the switch, and every
+ * after a reconnect, after each switch, when a request is refused because of the state, and every
  * 15 seconds while the state is unknown (AC-131, AC-138).
  */
 export function useAssistantAccess(language: string, offline: boolean): AssistantAccessControl {
@@ -88,7 +88,7 @@ export function useAssistantAccess(language: string, offline: boolean): Assistan
     let gone = false;
     onAssistantEvents((_, event) => {
       if (event.kind === "sent") dispatch({ type: "messageSent" });
-      if (event.kind === "notice" && refusedBySwitch(event.key)) void readRef.current();
+      if (event.kind === "notice" && refusedByState(event.key)) void readRef.current();
     }).then((stop) => {
       if (gone) stop();
       else unlisten = stop;

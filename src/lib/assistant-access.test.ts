@@ -8,7 +8,8 @@ import {
   isRefusal,
   needsReading,
   nextAccess,
-  refusedBySwitch,
+  refusedByState,
+  shownBalance,
   voiceSwitch,
   type AccessContext,
   type AccessEvent,
@@ -19,9 +20,10 @@ import {
 const DISCLOSURE = { version: 1, text: "Title\n\nSample", language: "en" };
 const NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
 const PAUSED = "assistant.reasons.ai_disabled";
-const BUDGET = "assistant.reasons.ai_budget_reached";
+const DAILY_CAP = "assistant.reasons.ai_daily_cap_reached";
+const BALANCE_EMPTY = "assistant.reasons.ai_balance_empty";
 
-const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0 };
+const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0, balanceRials: 0 };
 const OFF: AssistantAccess = { available: false, reason: NOT_ENABLED, clinicEnabled: false, ...TEXT_ONLY, disclosure: DISCLOSURE };
 const ON: AssistantAccess = { available: true, reason: null, clinicEnabled: true, ...TEXT_ONLY, disclosure: DISCLOSURE };
 const NOT_LISTED: AssistantAccess = { ...OFF, disclosure: null };
@@ -73,7 +75,7 @@ describe("the owner", () => {
 
   test("on but not usable: the reason, a locked message box, and turning off stays (AC-136, AC-142)", () => {
     for (const [reason, key] of [
-      [BUDGET, BUDGET],
+      [BALANCE_EMPTY, BALANCE_EMPTY],
       [PAUSED, "assistant.access.paused"],
     ]) {
       const state = after(read({ ...ON, available: false, reason }));
@@ -231,9 +233,20 @@ describe("a colleague", () => {
   });
 });
 
-test("only refusals because of the switch have the state read again", () => {
-  assert.ok([NOT_ENABLED, DISCLOSURE_OUTDATED, PAUSED].every(refusedBySwitch));
-  assert.equal(refusedBySwitch(BUDGET), false);
+test("only refusals because of the state have the state read again", () => {
+  assert.ok([NOT_ENABLED, DISCLOSURE_OUTDATED, PAUSED, BALANCE_EMPTY].every(refusedByState));
+  assert.equal(refusedByState(DAILY_CAP), false);
+});
+
+test("only the owner sees the balance, and only as the server just gave it", () => {
+  const charged: AssistantAccess = { ...ON, balanceRials: 1_500_000 };
+  assert.equal(shownBalance(after(read(charged)), true), 1_500_000);
+  assert.equal(shownBalance(after(read({ ...ON, available: false, reason: BALANCE_EMPTY, balanceRials: -200 })), true), -200);
+  assert.equal(shownBalance(after(read(OFF)), true), 0, "also before it is turned on");
+  assert.equal(shownBalance(after(read(charged)), false), null);
+  assert.equal(shownBalance(after(read(NOT_LISTED)), true), null);
+  assert.equal(shownBalance(after(read(charged), { type: "connectionLost" }), true), null);
+  assert.equal(shownBalance(after(read(charged), { type: "turnedOn", disclosure: DISCLOSURE }), true), null);
 });
 
 describe("disclosureBlocks", () => {

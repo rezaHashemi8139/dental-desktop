@@ -54,6 +54,8 @@ pub struct AssistantAccess {
     /// How many photos a message may have now. 0: none, as long as the owner has not accepted a text
     /// that covers photos.
     pub max_photos: u32,
+    /// The owner's prepaid balance in whole rials, which can be below 0; 0 for anyone else.
+    pub balance_rials: i64,
     /// For the owner only.
     pub disclosure: Option<Disclosure>,
 }
@@ -70,6 +72,7 @@ impl From<proto::GetAssistantAccessResponse> for AssistantAccess {
             voice_enabled: access.voice_enabled,
             voice_offered,
             max_photos: if access.available { access.max_images.min(MAX_PHOTOS as u32) } else { 0 },
+            balance_rials: access.balance_rials,
             disclosure: has_disclosure.then_some(Disclosure {
                 version: access.disclosure_version,
                 text: access.disclosure_text,
@@ -147,6 +150,7 @@ mod tests {
             disclosure_version: 3,
             disclosure_text: text.into(),
             disclosure_language: "fa".into(),
+            balance_rials: -1_500,
             ..Default::default()
         };
         let staff = proto::GetAssistantAccessResponse { available: true, clinic_enabled: true, ..Default::default() };
@@ -155,6 +159,7 @@ mod tests {
 
         let access = tauri::async_runtime::block_on(get(&ctx, "token", "de")).unwrap();
         assert_eq!(access.reason.as_deref(), Some("assistant.reasons.ai_clinic_not_enabled"));
+        assert_eq!(access.balance_rials, -1_500);
         assert_eq!(access.disclosure, Some(Disclosure { version: 3, text: text.into(), language: "fa".into() }));
         let sent = proto::GetAssistantAccessRequest::decode(fake.received()[0].body.as_slice()).unwrap();
         assert_eq!(sent.language, "de");
@@ -163,7 +168,17 @@ mod tests {
         let (voice, voice_enabled, voice_offered) = (false, false, false);
         assert_eq!(
             access,
-            AssistantAccess { available: true, reason: None, clinic_enabled: true, voice, voice_enabled, voice_offered, max_photos: 0, disclosure: None }
+            AssistantAccess {
+                available: true,
+                reason: None,
+                clinic_enabled: true,
+                voice,
+                voice_enabled,
+                voice_offered,
+                max_photos: 0,
+                balance_rials: 0,
+                disclosure: None,
+            }
         );
     }
 

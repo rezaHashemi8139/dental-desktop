@@ -27,23 +27,28 @@ export interface AssistantAccess {
   voiceOffered: boolean;
   /** How many photos a message may have now; 0 as long as the owner has not accepted a text that covers photos. */
   maxPhotos: number;
+  /** The owner's prepaid balance in whole rials, which can be below 0; 0 for anyone else, null while not known. */
+  balanceRials: number | null;
   /** For the owner only; null while the clinic cannot be turned on. */
   disclosure: Disclosure | null;
 }
 
-/** After a switch voice and photos are not known yet; the read that follows tells. */
-const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0 };
+/** After a switch voice, photos and the balance are not known yet; the read that follows tells. */
+const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0, balanceRials: null };
 
 export const DISCLOSURE_OUTDATED = "assistant.reasons.ai_disclosure_outdated";
 const CLINIC_NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
 /** Paused by the provider, or the clinic left the server's list while the owner's yes is valid. */
 const PAUSED = "assistant.reasons.ai_disabled";
 
-/** Refusals of a request which say that the switch, not the request, is the reason. */
-const SWITCH_REFUSALS = [CLINIC_NOT_ENABLED, DISCLOSURE_OUTDATED, PAUSED];
+/** The owner's prepaid balance is used up. */
+const BALANCE_EMPTY = "assistant.reasons.ai_balance_empty";
 
-export function refusedBySwitch(key: string): boolean {
-  return SWITCH_REFUSALS.includes(key);
+/** Refusals of a request which say that the state, not the request, is the reason. */
+const STATE_REFUSALS = [CLINIC_NOT_ENABLED, DISCLOSURE_OUTDATED, PAUSED, BALANCE_EMPTY];
+
+export function refusedByState(key: string): boolean {
+  return STATE_REFUSALS.includes(key);
 }
 
 /** Whether a failed acceptance was clearly refused; after any other failure the server may have stored it. */
@@ -214,6 +219,12 @@ function offView(state: AccessState, access: AssistantAccess, tab: AccessContext
 export function voiceSwitch({ status, access }: AccessState, isOwner: boolean): "on" | "off" | null {
   if (!isOwner || status !== "known" || !access?.clinicEnabled || !access.disclosure || !access.voiceOffered) return null;
   return access.voiceEnabled ? "on" : "off";
+}
+
+/** The prepaid balance as it can be shown: only to the owner, and only as the server just gave it. */
+export function shownBalance({ status, access }: AccessState, isOwner: boolean): number | null {
+  if (!isOwner || status !== "known" || !access?.disclosure) return null;
+  return access.balanceRials;
 }
 
 export interface DisclosureBlock {

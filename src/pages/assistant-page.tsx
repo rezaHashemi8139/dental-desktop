@@ -18,7 +18,7 @@ import { useTranslation } from "react-i18next";
 import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
 import { useCalendar, useFormatDate } from "@/i18n/calendar";
-import { useFormatMoney } from "@/i18n/currency";
+import { useFormatMoney, useFormatRials } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
 import {
@@ -41,7 +41,7 @@ import {
   type ConversationItem,
   type LoggedAction,
 } from "@/lib/assistant";
-import { accessView, voiceSwitch, type AccessView } from "@/lib/assistant-access";
+import { accessView, shownBalance, voiceSwitch, type AccessView } from "@/lib/assistant-access";
 import {
   applyEvent,
   EMPTY_CHAT,
@@ -121,6 +121,8 @@ export function AssistantPage() {
   const access = useAssistantAccess(language.code, offline);
   const isOwner = session?.isOwner ?? false;
   const shown = accessView(access.state, { isOwner, offline, tab: view });
+  const balance = shownBalance(access.state, isOwner);
+  const formatRials = useFormatRials();
 
   const lineRef = useRef<HTMLParagraphElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -182,6 +184,9 @@ export function AssistantPage() {
         )}
       </div>
       {shown.line && <AccessLineText line={shown.line} ref={lineRef} />}
+      {balance !== null && (
+        <p className="text-sm text-muted-foreground">{t("assistant.access.balance", { amount: formatRials(balance) })}</p>
+      )}
       <PhoneLine />
       {view === "chat" ? (
         <Chat

@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn refusals_keep_their_reason() {
         let cases = [
-            ("resource_exhausted", "ai_budget_reached", ServerError::Refused("ai_budget_reached".into())),
+            ("resource_exhausted", "ai_balance_empty", ServerError::Refused("ai_balance_empty".into())),
             ("failed_precondition", "ai_disabled", ServerError::Refused("ai_disabled".into())),
             ("unauthenticated", UNAUTHENTICATED, ServerError::SessionRejected),
         ];
