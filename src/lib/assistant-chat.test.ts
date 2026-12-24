@@ -113,16 +113,16 @@ describe("applyEvent", () => {
 describe("fromStored", () => {
   test("cards come back as their tool and outcome only (FR-13)", () => {
     const state = fromStored([
-      { kind: "user", text: "سلام", tool: "", outcome: "" },
-      { kind: "card", text: "", tool: "create_appointment", outcome: "succeeded" },
-      { kind: "assistant", text: "انجام شد", tool: "", outcome: "" },
+      { kind: "user", text: "سلام", images: 2, tool: "", outcome: "" },
+      { kind: "card", text: "", images: 0, tool: "create_appointment", outcome: "succeeded" },
+      { kind: "assistant", text: "انجام شد", images: 0, tool: "", outcome: "" },
     ]);
     assert.deepEqual(state.items, [
-      { id: 1, kind: "user", text: "سلام" },
+      { id: 1, kind: "user", text: "سلام", images: 2 },
       { id: 2, kind: "past", tool: "create_appointment", outcome: "succeeded" },
       { id: 3, kind: "assistant", text: "انجام شد" },
     ]);
     const next = applyEvent(state, { kind: "sent", text: "x" }).items;
-    assert.equal(next[next.length - 1].id, 4);
+    assert.deepEqual(next[next.length - 1], { id: 4, kind: "user", text: "x", images: 0 });
   });
 });

@@ -94,7 +94,8 @@ export type AssistantCard =
   | { type: "timeChoice"; options: string[] };
 
 export type AssistantEvent =
-  | { kind: "sent"; text: string }
+  /** `images`: how many photos went with it; not there for none. */
+  | { kind: "sent"; text: string; images?: number }
   | { kind: "working"; tool: string }
   | { kind: "card"; callId: string; card: AssistantCard }
   | { kind: "text"; text: string }
@@ -103,7 +104,9 @@ export type AssistantEvent =
 
 /** One line of the conversation as the page shows it. */
 export type ChatItem =
-  | { id: number; kind: "user" | "assistant"; text: string }
+  /** Of the photos only the number is kept (FR-13). */
+  | { id: number; kind: "user"; text: string; images: number }
+  | { id: number; kind: "assistant"; text: string }
   | { id: number; kind: "card"; callId: string; card: AssistantCard }
   | { id: number; kind: "notice"; key: string; retry: boolean }
   /** A tool the turn ran, kept in the transcript as a status line (design: step lines). */
@@ -127,7 +130,7 @@ export function applyEvent(state: ChatState, event: AssistantEvent): ChatState {
   const next = { ...state, nextId: id + 1 };
   switch (event.kind) {
     case "sent":
-      return { ...next, items: [...state.items, { id, kind: "user", text: event.text }] };
+      return { ...next, items: [...state.items, { id, kind: "user", text: event.text, images: event.images ?? 0 }] };
     case "text":
       return { ...next, working: null, items: [...state.items, { id, kind: "assistant", text: event.text }] };
     case "working":
@@ -165,11 +168,12 @@ export function workingKey(tool: string): string {
 }
 
 /** A stored conversation as the page shows it (FR-13): texts, and each card as its tool and outcome. */
-export function fromStored(messages: { kind: string; text: string; tool: string; outcome: string }[]): ChatState {
+export function fromStored(messages: { kind: string; text: string; images: number; tool: string; outcome: string }[]): ChatState {
   const items: ChatItem[] = messages.map((message, index) => {
     const id = index + 1;
     if (message.kind === "card") return { id, kind: "past", tool: message.tool, outcome: message.outcome };
-    return { id, kind: message.kind === "user" ? "user" : "assistant", text: message.text };
+    if (message.kind === "user") return { id, kind: "user", text: message.text, images: message.images };
+    return { id, kind: "assistant", text: message.text };
   });
   return { ...EMPTY_CHAT, items, nextId: items.length + 1 };
 }

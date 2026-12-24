@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import {
   CheckIcon,
   CloudOffIcon,
+  ImageIcon,
   LoaderCircleIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -52,14 +53,17 @@ import {
   type PatientView,
   type SlotView,
 } from "@/lib/assistant-chat";
+import { photoData, sortFiles } from "@/lib/assistant-photo";
 import { MAX_MESSAGE_CHARS, STOPPED, withTranscript, type VoiceClip } from "@/lib/assistant-voice";
 import { attachedConversation, onPhoneConversation } from "@/lib/mobile";
 import type { Patient } from "@/lib/patients";
 import { useAssistantAccess } from "@/lib/use-assistant-access";
+import { usePhotos } from "@/lib/use-photos";
 import { useVoiceClip } from "@/lib/use-voice-clip";
 import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
-import { VoiceButtons, VoicePanel } from "@/components/assistant-voice";
+import { AttachButton, PhotoStrip } from "@/components/assistant-attachments";
+import { RecordButton, VoicePanel } from "@/components/assistant-voice";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
@@ -158,7 +162,14 @@ export function AssistantPage() {
       </div>
       {shown.line && <AccessLineText line={shown.line} ref={lineRef} />}
       {view === "chat" ? (
-        <Chat access={shown} voiceUsable={access.state.access?.voice ?? false} offline={offline} onReadText={openText} boxRef={boxRef} />
+        <Chat
+          access={shown}
+          voiceUsable={access.state.access?.voice ?? false}
+          maxPhotos={access.state.access?.maxPhotos ?? 0}
+          offline={offline}
+          onReadText={openText}
+          boxRef={boxRef}
+        />
       ) : (
         <ActionLog />
       )}
@@ -171,13 +182,15 @@ interface ChatProps {
   access: AccessView;
   /** The clinic's owner switched voice on and it can be used now. */
   voiceUsable: boolean;
+  /** How many photos a message may have now (`AssistantAccess`). */
+  maxPhotos: number;
   offline: boolean;
   /** Opens the text the owner reads before turning the assistant on. */
   onReadText: () => void;
   boxRef: RefObject<HTMLTextAreaElement | null>;
 }
 
-function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
+function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: ChatProps) {
   const { t } = useTranslation();
   const { calendar } = useCalendar();
   const { language } = useLanguage();
@@ -216,10 +229,21 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
   const [hearing, setHearing] = useState(false);
   const [heard, setHeard] = useState(false);
   const { discard } = voice;
-  const noVoice = readOnly || access.foot !== "chat";
+  const nothingToSend = readOnly || access.foot !== "chat";
   useEffect(() => {
-    if (noVoice) discard();
-  }, [noVoice, discard]);
+    if (nothingToSend) discard();
+  }, [nothingToSend, discard]);
+
+  // The photos of the next message, and files held over the page.
+  const tooManyPhotos = () =>
+    setError({ key: "assistant.photo.errors.limit", params: { max: new Intl.NumberFormat(language.code).format(maxPhotos) } });
+  const photos = usePhotos(maxPhotos, tooManyPhotos, setError);
+  const [dragging, setDragging] = useState(false);
+  const { clear: clearPhotos } = photos;
+  const noPhotos = nothingToSend || maxPhotos === 0;
+  useEffect(() => {
+    if (noPhotos) clearPhotos();
+  }, [noPhotos, clearPhotos]);
   // The words of a recording are there to be corrected: the cursor goes behind them.
   const correcting = heard && voice.state.kind === "none";
   useEffect(() => {
@@ -311,6 +335,7 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
       if (event.kind === "sent") {
         setText("");
         setHeard(false);
+        if (event.images) clearPhotos();
         atEnd.current = true;
       }
       setChat((state) => applyEvent(state, event));
@@ -322,7 +347,7 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
       gone = true;
       unlisten?.();
     };
-  }, []);
+  }, [clearPhotos]);
 
   /** Runs a turn command; the box stays locked until it waits for a click or ends. */
   const run = useCallback(
@@ -380,11 +405,27 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
   const message = text.trim();
   // Only the words of a recording can be longer than the box takes.
   const tooLong = message.length > MAX_MESSAGE_CHARS;
+  const sendable = (message !== "" || photos.photos.length > 0) && !tooLong && !photos.busy && !running && !locked;
 
   async function send() {
-    if (!message || tooLong || running || locked) return;
+    if (!sendable) return;
     const id = await conversation();
-    if (id) await run(() => sendMessage(id, message, [], calendar, language.code));
+    if (id) await run(() => sendMessage(id, message, photos.photos.map(photoData), calendar, language.code));
+  }
+
+  const attachable = (maxPhotos > 0 || voiceUsable) && !nothingToSend && !chat.ended && !running && !locked && voice.state.kind === "none";
+
+  /** Files that were picked, dropped or pasted. */
+  function attach(files: File[]) {
+    setError(null);
+    const { photos: pictures, audio, refused } = sortFiles(files, { photos: maxPhotos > 0, audio: voiceUsable });
+    if (pictures.length > 0) void photos.add(pictures);
+    if (audio) voice.pick(audio);
+    else boxRef.current?.focus();
+    if (refused) {
+      const accepted = maxPhotos === 0 ? "onlyAudio" : voiceUsable ? "photoOrAudio" : "onlyPhotos";
+      setError({ key: `assistant.photo.errors.${accepted}`, params: { name: refused.name } });
+    }
   }
 
   /** The words go into the box, to be corrected and sent by hand; the recording is kept if there are none. */
@@ -512,7 +553,24 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
         />
       </aside>
 
-      <section className="flex min-h-0 min-w-0 max-w-[720px] flex-1 flex-col gap-3">
+      <section
+        className={cn("flex min-h-0 min-w-0 max-w-[720px] flex-1 flex-col gap-3 rounded-lg", dragging && "outline-2 outline-offset-4 outline-primary outline-dashed")}
+        onDragOver={(event) => {
+          if (!attachable || !event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setDragging(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(event) => {
+          setDragging(false);
+          if (!attachable || event.dataTransfer.files.length === 0) return;
+          event.preventDefault();
+          attach([...event.dataTransfer.files]);
+        }}
+      >
         {readOnly && (
           <Badge variant="outline" className="self-start">
             <SmartphoneIcon aria-hidden />
@@ -578,9 +636,16 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
                     {t(tooLong ? "assistant.voice.shorten" : "assistant.voice.check")}
                   </p>
                 )}
+                <PhotoStrip control={photos} disabled={running} onRemoved={() => boxRef.current?.focus()} />
                 <Textarea
                   ref={boxRef}
                   value={text}
+                  onPaste={(event) => {
+                    // Copied text can come with a picture of itself: then the text counts.
+                    if (!attachable || event.clipboardData.files.length === 0 || event.clipboardData.getData("text/plain")) return;
+                    event.preventDefault();
+                    attach([...event.clipboardData.files]);
+                  }}
                   onChange={(e) => write(e.target.value)}
                   onKeyDown={onKeyDown}
                   placeholder={t("assistant.placeholder")}
@@ -592,10 +657,13 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
                   disabled={locked}
                 />
                 <div className="flex gap-2">
-                  <Button onClick={() => void send()} disabled={running || locked || !message || tooLong}>
+                  <Button onClick={() => void send()} disabled={!sendable}>
                     {t("assistant.send")}
                   </Button>
-                  {voiceUsable && <VoiceButtons voice={voice} disabled={running || locked} />}
+                  {voiceUsable && <RecordButton voice={voice} disabled={running || locked} />}
+                  {(maxPhotos > 0 || voiceUsable) && (
+                    <AttachButton photos={maxPhotos > 0} audio={voiceUsable} disabled={running || locked} onFiles={attach} />
+                  )}
                   {stop}
                   {!running && !locked && current && retryOffered(chat) && (
                     <Button variant="outline" onClick={() => void run(() => retryTurn(current, calendar))}>
@@ -631,7 +699,12 @@ function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | nu
   const dt = t as unknown as DynamicT;
   switch (item.kind) {
     case "user":
-      return <p className="ms-auto max-w-[85%] whitespace-pre-wrap rounded-lg bg-muted px-3 py-2 text-sm">{item.text}</p>;
+      return (
+        <div className="ms-auto flex max-w-[85%] flex-col gap-1 rounded-lg bg-muted px-3 py-2 text-sm">
+          {item.images > 0 && <PhotoCount count={item.images} />}
+          {item.text && <p className="whitespace-pre-wrap">{item.text}</p>}
+        </div>
+      );
     case "assistant":
       return (
         <div className="flex flex-col gap-1">
@@ -666,6 +739,18 @@ function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | nu
     case "card":
       return <ActionCard card={item.card} actions={actions} />;
   }
+}
+
+/** «۲ تصویر»: all that is kept of the photos of a message (FR-13). */
+function PhotoCount({ count }: { count: number }) {
+  const { t } = useTranslation();
+  const { language } = useLanguage();
+  return (
+    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <ImageIcon className="size-3.5 shrink-0" aria-hidden />
+      {t("assistant.photo.count", { count, number: new Intl.NumberFormat(language.code).format(count) })}
+    </p>
+  );
 }
 
 function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActions | null }) {

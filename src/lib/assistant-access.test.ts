@@ -21,9 +21,9 @@ const NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
 const PAUSED = "assistant.reasons.ai_disabled";
 const BUDGET = "assistant.reasons.ai_budget_reached";
 
-const NO_VOICE = { voice: false, voiceEnabled: false, voiceOffered: false };
-const OFF: AssistantAccess = { available: false, reason: NOT_ENABLED, clinicEnabled: false, ...NO_VOICE, disclosure: DISCLOSURE };
-const ON: AssistantAccess = { available: true, reason: null, clinicEnabled: true, ...NO_VOICE, disclosure: DISCLOSURE };
+const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0 };
+const OFF: AssistantAccess = { available: false, reason: NOT_ENABLED, clinicEnabled: false, ...TEXT_ONLY, disclosure: DISCLOSURE };
+const ON: AssistantAccess = { available: true, reason: null, clinicEnabled: true, ...TEXT_ONLY, disclosure: DISCLOSURE };
 const NOT_LISTED: AssistantAccess = { ...OFF, disclosure: null };
 
 const OWNER: AccessContext = { isOwner: true, offline: false, tab: "chat" };

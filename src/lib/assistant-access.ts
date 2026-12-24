@@ -25,12 +25,14 @@ export interface AssistantAccess {
   voiceEnabled: boolean;
   /** Voice can be switched on: the text covers it and the server takes recordings. */
   voiceOffered: boolean;
+  /** How many photos a message may have now; 0 as long as the owner has not accepted a text that covers photos. */
+  maxPhotos: number;
   /** For the owner only; null while the clinic cannot be turned on. */
   disclosure: Disclosure | null;
 }
 
-/** After a switch voice is not known yet; the read that follows tells. */
-const NO_VOICE = { voice: false, voiceEnabled: false, voiceOffered: false };
+/** After a switch voice and photos are not known yet; the read that follows tells. */
+const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0 };
 
 export const DISCLOSURE_OUTDATED = "assistant.reasons.ai_disclosure_outdated";
 const CLINIC_NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
@@ -105,7 +107,7 @@ export function nextAccess(state: AccessState, event: AccessEvent): AccessState 
     case "turnedOn":
       return {
         status: "known",
-        access: { available: true, reason: null, clinicEnabled: true, ...NO_VOICE, disclosure: event.disclosure },
+        access: { available: true, reason: null, clinicEnabled: true, ...TEXT_ONLY, disclosure: event.disclosure },
         note: "turnedOn",
         unansweredAcceptance: false,
         incomplete: true,
@@ -119,7 +121,7 @@ export function nextAccess(state: AccessState, event: AccessEvent): AccessState 
       const disclosure = state.access?.reason === PAUSED ? null : (state.access?.disclosure ?? null);
       return {
         status: "known",
-        access: { available: false, reason: CLINIC_NOT_ENABLED, clinicEnabled: false, ...NO_VOICE, disclosure },
+        access: { available: false, reason: CLINIC_NOT_ENABLED, clinicEnabled: false, ...TEXT_ONLY, disclosure },
         note: "turnedOff",
         unansweredAcceptance: false,
         incomplete: true,

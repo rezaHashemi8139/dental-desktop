@@ -1,50 +1,25 @@
-import { useRef, type ReactNode } from "react";
-import { FileAudioIcon, InfoIcon, LoaderCircleIcon, MicIcon, PaperclipIcon, SquareIcon, Trash2Icon } from "lucide-react";
+import type { ReactNode } from "react";
+import { FileAudioIcon, InfoIcon, LoaderCircleIcon, MicIcon, SquareIcon, Trash2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useLanguage } from "@/i18n/use-language";
-import { AUDIO_FILES, clock, MAX_RECORDING_MS, type VoiceClip } from "@/lib/assistant-voice";
+import { clock, MAX_RECORDING_MS, type VoiceClip } from "@/lib/assistant-voice";
 import type { VoiceClipControl } from "@/lib/use-voice-clip";
 import { Button } from "@/components/ui/button";
 
-/** «ضبط پیام صوتی» and the audio file button, beside the send button. */
-export function VoiceButtons({ voice, disabled }: { voice: VoiceClipControl; disabled: boolean }) {
+/** «ضبط پیام صوتی», beside the send button. */
+export function RecordButton({ voice, disabled }: { voice: VoiceClipControl; disabled: boolean }) {
   const { t } = useTranslation();
-  const fileRef = useRef<HTMLInputElement>(null);
   return (
-    <>
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label={t("assistant.voice.record")}
-        title={t("assistant.voice.record")}
-        disabled={disabled}
-        onClick={() => void voice.record()}
-      >
-        <MicIcon />
-      </Button>
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label={t("assistant.voice.pick")}
-        title={t("assistant.voice.pick")}
-        disabled={disabled}
-        onClick={() => fileRef.current?.click()}
-      >
-        <PaperclipIcon />
-      </Button>
-      <input
-        ref={fileRef}
-        type="file"
-        accept={AUDIO_FILES}
-        className="hidden"
-        onChange={({ currentTarget: input }) => {
-          const file = input.files?.[0];
-          // So that the same file can be picked again.
-          input.value = "";
-          if (file) voice.pick(file);
-        }}
-      />
-    </>
+    <Button
+      size="icon"
+      variant="ghost"
+      aria-label={t("assistant.voice.record")}
+      title={t("assistant.voice.record")}
+      disabled={disabled}
+      onClick={() => void voice.record()}
+    >
+      <MicIcon />
+    </Button>
   );
 }
 

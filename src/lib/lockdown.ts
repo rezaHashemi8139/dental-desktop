@@ -20,6 +20,16 @@ export function lockDown() {
     if (!target?.closest?.("input, textarea, [contenteditable='true']")) event.preventDefault();
   });
 
+  // A file dropped where nothing takes it would open in place of the app.
+  for (const type of ["dragover", "drop"] as const) {
+    window.addEventListener(type, (event) => {
+      if (event.dataTransfer?.types.includes("Files") && !event.defaultPrevented) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "none";
+      }
+    });
+  }
+
   if (import.meta.env.DEV) {
     // The browser's F12 is off; keep DevTools reachable while developing.
     window.addEventListener("keydown", (event) => {
