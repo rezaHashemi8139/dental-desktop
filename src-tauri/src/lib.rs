@@ -1855,23 +1855,6 @@ async fn assistant_set_enabled(
     result
 }
 
-/// Turns voice on or off for the clinic, whose assistant is on. `disclosure`: the text the owner has
-/// before him. Returns whether voice is on now.
-#[tauri::command]
-async fn assistant_set_voice(
-    app: AppHandle,
-    state: State<'_, AuthState>,
-    enabled: bool,
-    disclosure: assistant_access::AcceptedDisclosure,
-) -> Result<bool, Message> {
-    let token = with_session(&state, |session| assistant_access_token(session, true))?;
-    let result = assistant_access::set_voice(&state.ctx, &token, enabled, disclosure)
-        .await
-        .inspect_err(|e| check_server_error(&app, &state, &token, e));
-    refresh_media(&app);
-    result
-}
-
 /// Tidies up empty conversations and the action log past its keeping time (db-design: at login,
 /// after a restore, daily). Conversations are deleted only by their own colleague (D-136).
 /// The action log is purged only by the server's time, never by this computer's clock alone.
@@ -3587,7 +3570,6 @@ pub fn run() {
             save_closeout,
             assistant_access,
             assistant_set_enabled,
-            assistant_set_voice,
             assistant_transcribe,
             assistant_discard_transcript,
             assistant_new_conversation,

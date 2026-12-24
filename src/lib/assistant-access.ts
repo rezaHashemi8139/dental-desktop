@@ -10,6 +10,8 @@ export interface Disclosure {
   text: string;
   /** The language of `text`; not the app's if the server has no text in that. */
   language: string;
+  /** This owner accepted this version for the clinic before, also if it was turned off since. */
+  accepted: boolean;
 }
 
 /** The server's answer (src-tauri/src/assistant_access.rs `AssistantAccess`). */
@@ -21,10 +23,6 @@ export interface AssistantAccess {
   clinicEnabled: boolean;
   /** Recordings can be sent now. */
   voice: boolean;
-  /** The owner's own switch for voice. */
-  voiceEnabled: boolean;
-  /** Voice can be switched on: the text covers it and the server takes recordings. */
-  voiceOffered: boolean;
   /** How many photos a message may have now; 0 as long as the owner has not accepted a text that covers photos. */
   maxPhotos: number;
   /** The owner's prepaid balance in whole rials, which can be below 0; 0 for anyone else, null while not known. */
@@ -34,7 +32,7 @@ export interface AssistantAccess {
 }
 
 /** After a switch voice, photos and the balance are not known yet; the read that follows tells. */
-const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0, balanceRials: null };
+const TEXT_ONLY = { voice: false, maxPhotos: 0, balanceRials: null };
 
 export const DISCLOSURE_OUTDATED = "assistant.reasons.ai_disclosure_outdated";
 const CLINIC_NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
@@ -112,7 +110,7 @@ export function nextAccess(state: AccessState, event: AccessEvent): AccessState 
     case "turnedOn":
       return {
         status: "known",
-        access: { available: true, reason: null, clinicEnabled: true, ...TEXT_ONLY, disclosure: event.disclosure },
+        access: { available: true, reason: null, clinicEnabled: true, ...TEXT_ONLY, disclosure: { ...event.disclosure, accepted: true } },
         note: "turnedOn",
         unansweredAcceptance: false,
         incomplete: true,
@@ -213,10 +211,9 @@ function offView(state: AccessState, access: AssistantAccess): AccessView {
   return { ...off, bar: "off", line: turnedOff ?? outdated, foot: "off" };
 }
 
-/** The owner's switch for voice as it can be shown: null unless the assistant is on and voice can be switched. */
-export function voiceSwitch({ status, access }: AccessState, isOwner: boolean): "on" | "off" | null {
-  if (!isOwner || status !== "known" || !access?.clinicEnabled || !access.disclosure || !access.voiceOffered) return null;
-  return access.voiceEnabled ? "on" : "off";
+/** Whether the page opens with the text: it is off, and this owner never accepted the text as it is now. */
+export function beginsWithText({ access }: AccessState, { foot }: AccessView): boolean {
+  return foot === "off" && access?.disclosure?.accepted === false;
 }
 
 /** The prepaid balance as it can be shown: only to the owner, and only as the server just gave it. */

@@ -70,11 +70,6 @@ export function setAssistantEnabled(enabled: boolean, disclosure: { version: num
   return invoke<boolean>("assistant_set_enabled", { enabled, disclosure });
 }
 
-/** The owner's own switch for voice, with the text he has before him. Resolves to whether voice is on now. */
-export function setVoiceEnabled(enabled: boolean, disclosure: { version: number; language: string }): Promise<boolean> {
-  return invoke<boolean>("assistant_set_voice", { enabled, disclosure });
-}
-
 export function newConversation(): Promise<string> {
   return invoke<string>("assistant_new_conversation");
 }
