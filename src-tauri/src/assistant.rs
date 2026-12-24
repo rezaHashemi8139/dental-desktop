@@ -1461,7 +1461,7 @@ mod tests {
         assert_eq!(appointments(&db), 0);
         let last = submitted(&server).pop().unwrap();
         assert_eq!((last.status(), last.error_code.as_str()), (ResultStatus::Cancelled, ""));
-        let logged = history::list_actions(&db, 0, false).unwrap();
+        let logged = history::list_actions(&db, 0, false, false).unwrap();
         assert_eq!(logged.iter().map(|a| a.outcome.as_str()).collect::<Vec<_>>(), vec!["cancelled"]);
     }
 
@@ -1888,8 +1888,9 @@ mod tests {
     #[test]
     fn a_tool_the_role_lacks_shows_a_card_naming_the_permission() {
         let db = database("lacks-permission");
-        // Booking needs finding a patient (roles.rs), so this role has neither.
-        let without = [roles::AI_PATIENTS_SEARCH, roles::AI_APPOINTMENTS_CREATE, roles::AI_APPOINTMENTS_AUTO_CREATE];
+        // Bookings and payments need finding a patient (roles.rs), so this role has none of them.
+        let without =
+            [roles::AI_PATIENTS_SEARCH, roles::AI_APPOINTMENTS_CREATE, roles::AI_APPOINTMENTS_AUTO_CREATE, roles::AI_PAYMENTS_RECORD];
         let user = colleague_with(&db, roles::all().into_iter().filter(|p| !without.contains(&p.as_str())).collect());
         let env = env(&db, &user, now());
         let search = call("c1", "search_patients", json!({ "name": "سارا نمونه" }));
@@ -2426,7 +2427,7 @@ mod tests {
                 conversation.decide(&env, &token, confirm, Some(Freshness::Fresh)).unwrap();
             }
         }
-        let logged = history::list_actions(&db, 0, false).unwrap();
+        let logged = history::list_actions(&db, 0, false, false).unwrap();
         assert_eq!(logged.len(), 3);
         assert!(logged.iter().all(|row| row.recorded_at == now() + OFFSET));
     }

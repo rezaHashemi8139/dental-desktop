@@ -639,7 +639,23 @@ const MIGRATIONS: &[Migration] = &[
     // 41: where an assistant conversation started and where an action's turn came from, one of
     // assistant_history::ORIGINS. Local only. Checks the columns first, for a test database that ran it as 39 (migrate).
     Migration::Code(assistant_origin_columns),
+    // 42: the payment an assistant action recorded or removed, and its amount (assistant_history.rs). Financial: local only.
+    // Checks the columns first, as 41 does, so that running it again adds nothing.
+    Migration::Code(assistant_payment_columns),
 ];
+
+fn assistant_payment_columns(db: &Connection) -> rusqlite::Result<()> {
+    let columns = column_names(db, "main", "ai_actions")?;
+    for (name, kind) in [
+        ("payment_id", "BLOB"), // patient_payments.id; still set after an undo removed that row
+        ("amount", "REAL"),     // stored amount, as in patient_payments.amount
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            db.execute_batch(&format!("ALTER TABLE ai_actions ADD COLUMN {name} {kind};"))?;
+        }
+    }
+    Ok(())
+}
 
 /// The `origin` migration (mobile db-design.md): existing rows read 'desktop', which is right, since
 /// no phone existed before. SQLite's ADD COLUMN has no IF NOT EXISTS, hence the check.
@@ -796,7 +812,7 @@ pub fn schema_version(conn: &Connection, schema: &str) -> rusqlite::Result<i64> 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let mut applied = schema_version(conn, "main")?;
     // A test database of a development build whose own changes were numbered 38 and 39 before they were
-    // merged (D-072): without the real 38 it runs again from there. The steps 38 to 41 only add what is missing.
+    // merged (D-072): without the real 38 it runs again from there. The steps 38 to 42 only add what is missing.
     // Only those two numbers: a later version never goes back.
     if (BEFORE_APPOINTMENT_STATUS + 1..=BEFORE_APPOINTMENT_STATUS + 2).contains(&applied) && !has_appointment_status(conn)? {
         applied = BEFORE_APPOINTMENT_STATUS;
@@ -1250,6 +1266,48 @@ mod tests {
             }
             conn.pragma_update(None, "user_version", before as i64).unwrap();
         }
+    }
+
+    /// Payment db-design test 1: a clinic's log from before the payment columns keeps every row, with
+    /// neither a payment nor an amount; the same when the step runs again.
+    #[test]
+    fn assistant_payment_migration_keeps_existing_rows() {
+        let dir = std::env::temp_dir().join(format!("dental-localdb-payment-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join(DATABASE_FILE)).unwrap();
+        apply_key(&conn, &[16u8; 32]).unwrap();
+        // Everything before the payment step (42).
+        let before = 41;
+        for migration in &MIGRATIONS[..before] {
+            match migration {
+                Migration::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Migration::Code(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.pragma_update(None, "user_version", before as i64).unwrap();
+        conn.execute_batch(
+            "INSERT INTO ai_actions (id, turn_id, call_id, user_id, tool, outcome, confirmed, patient_id, appointment_id,
+                scheduled_at, clash_warning, check_not_run, missing_permission, recorded_at, origin)
+             VALUES (x'02', x'03', 'c1', x'0a', 'create_appointment', 'succeeded', 1, x'04', x'05', 13, 1, 1, 'p', 14, 'phone');",
+        )
+        .unwrap();
+        let row = |columns: &str| -> Vec<rusqlite::types::Value> {
+            let mut statement = conn.prepare(&format!("SELECT {columns} FROM ai_actions")).unwrap();
+            let count = statement.column_count();
+            statement.query_row([], |row| (0..count).map(|i| row.get(i)).collect()).unwrap()
+        };
+        const OLD: &str = "id, turn_id, call_id, user_id, tool, outcome, confirmed, patient_id, appointment_id, scheduled_at,
+            clash_warning, check_not_run, missing_permission, recorded_at, origin";
+        let old = row(OLD);
+        for _ in 0..2 {
+            migrate(&conn).unwrap();
+            assert_eq!(schema_version(&conn, "main").unwrap() as usize, MIGRATIONS.len());
+            assert_eq!(row(OLD), old, "nothing else changed");
+            assert_eq!(row("payment_id, amount"), [rusqlite::types::Value::Null, rusqlite::types::Value::Null]);
+            conn.pragma_update(None, "user_version", before as i64).unwrap();
+        }
+        assert_eq!(column_names(&conn, "main", "ai_actions").unwrap().len(), 17, "each column once");
     }
 
     /// The origin migration (mobile db-design test 1) adds the columns once and is harmless when

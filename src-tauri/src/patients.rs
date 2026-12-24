@@ -1126,6 +1126,7 @@ mod tests {
             patient_id: Some(patient_id(SARA)),
             appointment_id: None,
             scheduled_at: None,
+            payment: None,
             clash_warning: false,
             check_not_run: false,
             missing_permission: "",
@@ -1135,7 +1136,7 @@ mod tests {
 
         // A typo fixed before syncing: new id, treatments and the assistant's log follow.
         let fixed = save_patient(&db, Some(&saved.id), &input(OTHER), 3).unwrap();
-        assert_eq!(assistant_history::list_actions(&db, 1, true).unwrap()[0].file_number, Some(fixed.file_number));
+        assert_eq!(assistant_history::list_actions(&db, 1, true, false).unwrap()[0].file_number, Some(fixed.file_number));
         assert_eq!(fixed.id, hex::encode(patient_id(OTHER)));
         assert!(get_patient(&db, &parse_id(&saved.id, "x").unwrap()).unwrap().is_none());
         assert_eq!(list_treatments(&db, &fixed.id).unwrap().len(), 1);

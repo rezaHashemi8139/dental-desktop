@@ -1713,13 +1713,15 @@ fn assistant_delete_conversation(state: State<'_, AuthState>, conversation: Stri
     Ok(())
 }
 
-/// The assistant's action log (FR-53): `ai.audit`; patient names only with `patients.view`.
+/// The assistant's action log (FR-53): `ai.audit`; patient names only with `patients.view`, amounts only
+/// with `finance.view`.
 #[tauri::command]
 fn assistant_actions(state: State<'_, AuthState>, page: u32) -> Result<Vec<assistant_history::LoggedAction>, Message> {
     with_session(&state, |session| {
         require_fresh(session, roles::AI_AUDIT)?;
         let with_names = require_fresh(session, roles::PATIENTS_VIEW).is_ok();
-        assistant_history::list_actions(&session.db, page, with_names)
+        let with_amounts = require_fresh(session, roles::FINANCE_VIEW).is_ok();
+        assistant_history::list_actions(&session.db, page, with_names, with_amounts)
     })
 }
 
@@ -2708,6 +2710,7 @@ fn record_phone_event(session: Option<&Session>, user_id: &str, event: phone_bri
         patient_id: None,
         appointment_id: None,
         scheduled_at: None,
+        payment: None,
         clash_warning: false,
         check_not_run: false,
         missing_permission: "",
@@ -3458,7 +3461,7 @@ mod tests {
 
     /// The outcomes of the phone events in the log, oldest first.
     fn phone_events(session: &Session) -> Vec<String> {
-        let mut events: Vec<_> = assistant_history::list_actions(&session.db, 0, false)
+        let mut events: Vec<_> = assistant_history::list_actions(&session.db, 0, false, false)
             .unwrap()
             .into_iter()
             .filter(|row| row.tool == assistant_history::PHONE_EVENT)
