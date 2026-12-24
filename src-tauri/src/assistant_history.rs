@@ -163,7 +163,7 @@ pub struct ConversationItem {
     pub origin: String,
 }
 
-/// The colleague's own conversations, newest first.
+/// The colleague's own conversations that have a message, newest first.
 pub fn list_conversations(db: &Connection, user_id: &str, page: u32) -> Result<Vec<ConversationItem>, Message> {
     let offset = (i64::from(page.max(1)) - 1) * PAGE_SIZE;
     let mut statement = db
@@ -171,7 +171,8 @@ pub fn list_conversations(db: &Connection, user_id: &str, page: u32) -> Result<V
             "SELECT c.id, c.updated_at, c.origin,
                 coalesce((SELECT substr(m.text, 1, ?4) FROM ai_messages m
                     WHERE m.conversation_id = c.id AND m.kind = 'user' ORDER BY m.seq LIMIT 1), '')
-             FROM (SELECT id, updated_at, origin FROM ai_conversations WHERE user_id = ?1
+             FROM (SELECT id, updated_at, origin FROM ai_conversations
+                WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM ai_messages WHERE conversation_id = ai_conversations.id)
                 ORDER BY updated_at DESC, id LIMIT ?2 OFFSET ?3) c
              ORDER BY c.updated_at DESC, c.id",
         )
@@ -518,6 +519,7 @@ mod tests {
         let now = 1_000 * DAY_MS;
         let new = create_conversation(&db, A, ORIGIN_DESKTOP, now).unwrap();
         purge(&db, now, Some(now)).unwrap();
+        assert!(list_conversations(&db, A, 0).unwrap().is_empty(), "listed only with a message");
         add_message(&db, &new, A, &NewMessage::Assistant { text: "first" }, now).unwrap();
         assert_eq!(list_conversations(&db, A, 0).unwrap().len(), 1);
     }
@@ -595,10 +597,13 @@ mod tests {
         assert_eq!(old, ORIGIN_DESKTOP);
 
         let phone = create_conversation(&db, A, ORIGIN_PHONE, 100).unwrap();
-        create_conversation(&db, A, ORIGIN_DESKTOP, 200).unwrap();
+        let desktop = create_conversation(&db, A, ORIGIN_DESKTOP, 200).unwrap();
         create_conversation(&db, B, ORIGIN_PHONE, 300).unwrap();
         assert_eq!(latest_phone_conversation(&db, A, 50).unwrap(), Some(phone));
         assert_eq!(latest_phone_conversation(&db, A, 101).unwrap(), None, "idle too long");
+        for (id, at) in [([1u8; 16], 1), (phone, 100), (desktop, 200)] {
+            add_message(&db, &id, A, &NewMessage::Assistant { text: "x" }, at).unwrap();
+        }
         let listed = list_conversations(&db, A, 1).unwrap();
         assert_eq!(listed.iter().map(|c| c.origin.as_str()).collect::<Vec<_>>(), ["desktop", "phone", "desktop"]);
         assert!(listed.iter().all(|c| ORIGINS.contains(&c.origin.as_str())));

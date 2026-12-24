@@ -410,6 +410,8 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
         setHeard(false);
         if (event.images) clearPhotos();
         atEnd.current = true;
+        // Its first message puts a new conversation into the list.
+        reload();
       }
       setChat((state) => applyEvent(state, event));
     }).then((stop) => {
@@ -420,7 +422,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
       gone = true;
       unlisten?.();
     };
-  }, [clearPhotos]);
+  }, [clearPhotos, reload]);
 
   /** Runs a turn command; the box stays locked until it waits for a click or ends. */
   const run = useCallback(
@@ -450,18 +452,13 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
     }
   }
 
-  async function start(carried = "") {
+  /** Shows an empty conversation; it is stored only once something is sent in it (`conversation`). */
+  function start(carried = "") {
     setError(null);
-    try {
-      const id = await newConversation();
-      setChat(EMPTY_CHAT);
-      setCurrent(id);
-      // AC-83: unsent text moves to the new conversation; nothing is sent by itself.
-      setText(carried);
-      reload();
-    } catch (e) {
-      setError(toRustMessage(e));
-    }
+    setChat(EMPTY_CHAT);
+    setCurrent(null);
+    // AC-83: unsent text moves to the new conversation; nothing is sent by itself.
+    setText(carried);
   }
 
   /** The open conversation, or a new one; null if nothing may be sent (any more). */
@@ -588,7 +585,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
     attached,
     running,
     blocked: access.blocked,
-    onStart: () => void start(),
+    onStart: () => start(),
     onOpen: (id) => void open(id),
     onDelete: askDelete,
   };
@@ -685,7 +682,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
         ) : chat.ended ? (
           <div className="flex flex-col items-start gap-2 rounded-lg border p-3">
             <p className="text-sm">{t("assistant.ended")}</p>
-            <Button onClick={() => void start(text)} disabled={access.blocked}>
+            <Button onClick={() => start(text)} disabled={access.blocked}>
               {t("assistant.startNew")}
             </Button>
           </div>
