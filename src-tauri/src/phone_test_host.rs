@@ -192,6 +192,7 @@ fn script() -> ScriptedServer {
             assistant_message: text.into(),
             tool_calls,
             failure_reason: String::new(),
+            transcript: String::new(),
             expires_at: i64::MAX,
         })
     };

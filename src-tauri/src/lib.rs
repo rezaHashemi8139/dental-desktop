@@ -8,6 +8,7 @@ mod assistant_history;
 mod assistant_run;
 mod assistant_server;
 mod assistant_tools;
+mod assistant_voice;
 mod auth;
 mod backup;
 mod billing;
@@ -1518,13 +1519,91 @@ async fn send_turn(
     language: &str,
     time_zone: &str,
 ) -> Result<(), Message> {
-    let role = with_session(&app.state::<AuthState>(), |session| Ok(session.info.role.clone()))?;
+    let state = app.state::<AuthState>();
+    let role = with_session(&state, |session| Ok(session.info.role.clone()))?;
+    let heard = state.assistant.lock().unwrap().heard.get(caller.origin()).copied();
     let (step, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
         let unanswered = c.drop_unanswered();
+        c.heard = heard;
         Ok((c.send(env, text, true, &role, language, time_zone), unanswered))
     })?;
-    cancel_open_turns(&app.state::<AuthState>(), unanswered);
-    assistant_drive(app, conversation, calendar, step?).await
+    cancel_open_turns(&state, unanswered);
+    let step = step?;
+    if matches!(step, assistant::Step::Send(_)) {
+        // The message took the text; one that was refused leaves it in the box, still as heard.
+        state.assistant.lock().unwrap().heard.remove(caller.origin());
+    }
+    assistant_drive(app, conversation, calendar, step).await
+}
+
+/// Turns the recording in the request's body into text for the message box. The headers hold the
+/// other arguments: conversation, source, calendar, language and time-zone.
+#[tauri::command]
+async fn assistant_transcribe(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<assistant_voice::Transcript, Message> {
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
+    let bad = |e: serde_json::Error| Message::error("errors.unknown", e);
+    let source = serde_json::from_value(header("source").into()).map_err(bad)?;
+    let calendar = serde_json::from_value(header("calendar").into()).map_err(bad)?;
+    let data = match request.body() {
+        tauri::ipc::InvokeBody::Raw(data) => data.clone(),
+        // The web view's slower way, when its usual one fails: a list of numbers.
+        tauri::ipc::InvokeBody::Json(list) => serde_json::from_value(list.clone()).map_err(bad)?,
+    };
+    let clip = assistant_voice::Clip::new(source, data)?;
+    transcribe_audio(&app, Caller::Desktop, &header("conversation"), clip, calendar, &header("language"), &header("time-zone")).await
+}
+
+/// Has the server turn `clip` into text and returns it, for the colleague to correct and send
+/// himself: nothing is shown, stored or done with it here (company: ai-assistant/dev-notes-voice.md).
+async fn transcribe_audio(
+    app: &AppHandle,
+    caller: Caller<'_>,
+    conversation: &str,
+    clip: assistant_voice::Clip,
+    calendar: assistant_dates::Calendar,
+    language: &str,
+    time_zone: &str,
+) -> Result<assistant_voice::Transcript, Message> {
+    let state = app.state::<AuthState>();
+    let source = clip.source;
+    let role = with_session(&state, |session| Ok(session.info.role.clone()))?;
+    let (request, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
+        let unanswered = c.drop_unanswered();
+        Ok((c.transcribe(env, clip, &role, language, time_zone), unanswered))
+    })?;
+    cancel_open_turns(&state, unanswered);
+    let request = request?;
+    let token = session_token(state.session.lock().unwrap().as_ref());
+    let time_left =
+        || with_conversation(app, Caller::Turn, conversation, calendar, |c, env| Ok(c.transcription_time_left(&request, env.now)));
+    let Some(reply) = state.assistant_server.ask(token.as_ref(), &request, time_left).await? else {
+        return Err(Message::new(assistant_voice::STOPPED));
+    };
+    let error = reply.as_ref().err().cloned();
+    let transcript = with_conversation(app, Caller::Turn, conversation, calendar, |c, env| Ok(c.on_transcript(env, &request, reply)))?;
+    if transcript.is_ok() {
+        state.assistant.lock().unwrap().add_heard(caller.origin(), source);
+    } else if !matches!(error, Some(assistant_server::ServerError::Refused(_))) {
+        // It may still run there, and nobody waits for it any more.
+        cancel_open_turns(&state, <[u8; 16]>::try_from(request.turn_id()));
+    }
+    // Last: it may end the session the recording just used.
+    if let (Some(error), Some(token)) = (error, token) {
+        assistant_refused(app, &state, &token, &error);
+    }
+    transcript
+}
+
+/// The colleague dropped the text he got from a recording: what he sends next is typed.
+#[tauri::command]
+fn assistant_discard_transcript(app: AppHandle, conversation: String) -> Result<(), Message> {
+    discard_transcript(&app, Caller::Desktop, &conversation)
+}
+
+fn discard_transcript(app: &AppHandle, caller: Caller, conversation: &str) -> Result<(), Message> {
+    with_conversation(app, caller, conversation, assistant_dates::Calendar::Persian, |_, _| Ok(()))?;
+    app.state::<AuthState>().assistant.lock().unwrap().heard.remove(caller.origin());
+    Ok(())
 }
 
 /// A click on a card's button (`confirm`) or on «انصراف».
@@ -1652,6 +1731,21 @@ async fn assistant_set_enabled(
 ) -> Result<bool, Message> {
     let token = with_session(&state, |session| assistant_access_token(session, true))?;
     assistant_access::set_enabled(&state.ctx, &token, enabled, disclosure)
+        .await
+        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// Turns voice on or off for the clinic, whose assistant is on. `disclosure`: the text the owner has
+/// before him. Returns whether voice is on now.
+#[tauri::command]
+async fn assistant_set_voice(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    enabled: bool,
+    disclosure: assistant_access::AcceptedDisclosure,
+) -> Result<bool, Message> {
+    let token = with_session(&state, |session| assistant_access_token(session, true))?;
+    assistant_access::set_voice(&state.ctx, &token, enabled, disclosure)
         .await
         .inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
@@ -3198,6 +3292,9 @@ pub fn run() {
             save_closeout,
             assistant_access,
             assistant_set_enabled,
+            assistant_set_voice,
+            assistant_transcribe,
+            assistant_discard_transcript,
             assistant_new_conversation,
             assistant_send,
             assistant_decide,

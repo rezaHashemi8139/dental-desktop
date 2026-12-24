@@ -19,9 +19,10 @@ use crate::assistant_history::{self as history, CardRow, NewMessage};
 use crate::assistant_run::{self as run, Action, Card, Decided, Env, Freshness, Outcome, PendingAction, TurnFacts};
 use crate::assistant_server::{
     ClientContext, ContextCalendar, ContextMessage, ContextRole, Request, ResultStatus, ServerError, ToolCall, ToolResult,
-    TurnReply, TurnStatus, INVALID_REPLY, REQUEST_TIMEOUT,
+    TurnReply, TurnStatus, INVALID_REPLY, REQUEST_TIMEOUT, TRANSCRIPTION_TIMEOUT,
 };
 use crate::assistant_tools::{self as tools, Handles, Kind, Tool};
+use crate::assistant_voice::{self as voice, AudioSource, Clip, Transcript};
 use crate::message::Message;
 use crate::proto;
 use crate::roles;
@@ -211,6 +212,15 @@ impl Turn {
     }
 }
 
+/// A recording that is being turned into text. It is no turn of the conversation: it runs no tools
+/// and leaves nothing in the history.
+struct Transcribing {
+    turn_id: [u8; 16],
+    started_at: i64,
+    /// One of `history::ORIGINS`.
+    origin: &'static str,
+}
+
 /// One live conversation.
 pub struct Conversation {
     /// The id the server knows: new each time the conversation is opened (FR-16).
@@ -224,8 +234,17 @@ pub struct Conversation {
     auto_bookings: u32,
     ended: bool,
     turn: Option<Turn>,
+    /// Never together with a turn.
+    transcribing: Option<Transcribing>,
+    /// Set right before a `send` whose text was heard, not only typed; `send` takes it.
+    pub heard: Option<AudioSource>,
     events: Vec<Event>,
     undo: HashMap<String, (Stored, i64)>,
+}
+
+/// Whether the colleague's role still has `mobile.use` (D-100).
+fn may_use_phone(env: &Env) -> Result<bool, Message> {
+    Ok(tools::fresh_permissions(env.db, env.user_id)?.iter().any(|p| p == roles::MOBILE_USE))
 }
 
 fn random_id() -> [u8; 16] {
@@ -297,6 +316,8 @@ impl Conversation {
             auto_bookings: 0,
             ended: false,
             turn: None,
+            transcribing: None,
+            heard: None,
             events: Vec::new(),
             undo: HashMap::new(),
         }
@@ -318,7 +339,7 @@ impl Conversation {
         if self.turn.as_ref().is_none_or(|turn| turn.origin != history::ORIGIN_PHONE) {
             return Ok(false);
         }
-        Ok(!tools::fresh_permissions(env.db, env.user_id)?.iter().any(|p| p == roles::MOBILE_USE))
+        Ok(!may_use_phone(env)?)
     }
 
     /// Whether the conversation can take no more turns (FR-16).
@@ -354,10 +375,13 @@ impl Conversation {
         time_zone: &str,
     ) -> Result<Step, Message> {
         let text = text.trim();
+        let heard = self.heard.take();
+        // The words of a file may be someone else's: what they ask for always waits on a card.
+        let plain_input = plain_input && heard != Some(AudioSource::File);
         if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
             return Err(Message::new("assistant.errors.badText"));
         }
-        if self.turn.is_some() {
+        if self.turn.is_some() || self.transcribing.is_some() {
             return Err(Message::new("assistant.errors.busy"));
         }
         if self.is_over(env.now) {
@@ -369,7 +393,7 @@ impl Conversation {
         if offered.is_empty() {
             return Err(Message::new("assistant.errors.notAllowed"));
         }
-        history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::User { text, images: 0, voice_notes: 0 }, env.now)?;
+        history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::User { text, images: 0, voice_notes: heard.is_some().into() }, env.now)?;
         self.events.push(Event::Sent { text: text.to_owned() });
         let id = random_id();
         let request = Request::StartTurn(proto::StartTurnRequest {
@@ -413,6 +437,69 @@ impl Conversation {
         Ok(Step::Send(request))
     }
 
+    /// Starts turning `clip` into text. The request holds nothing of the conversation; the words come
+    /// back through `on_transcript`.
+    pub fn transcribe(&mut self, env: &Env, clip: Clip, role_id: &str, language: &str, time_zone: &str) -> Result<Request, Message> {
+        if self.turn.is_some() || self.transcribing.is_some() {
+            return Err(Message::new("assistant.errors.busy"));
+        }
+        if self.is_over(env.now) {
+            self.end();
+            return Err(Message::new(reason_key(CONVERSATION_EXPIRED)));
+        }
+        let offered = tools::allowed_tools(&tools::fresh_permissions(env.db, env.user_id)?);
+        if offered.is_empty() {
+            return Err(Message::new("assistant.errors.notAllowed"));
+        }
+        let turn_id = random_id();
+        self.transcribing = Some(Transcribing { turn_id, started_at: env.now, origin: env.origin });
+        self.last_turn_at = env.now;
+        Ok(Request::StartTurn(proto::StartTurnRequest {
+            turn_id: turn_id.to_vec(),
+            conversation_id: self.server_id.to_vec(),
+            text: String::new(),
+            attachments: vec![clip.into_attachment()],
+            context: Vec::new(),
+            allowed_tools: offered.iter().map(|name| (*name).to_owned()).collect(),
+            tool_catalog_version: tools::CATALOG_VERSION,
+            role: Some(proto::AssistantRoleSnapshot { role_id: role_id.to_owned(), role_name: String::new() }),
+            client_context: Some(client_context(env, language, time_zone)),
+        }))
+    }
+
+    /// How long the transcription of `request` may still take; None once it is over: it is not sent.
+    pub fn transcription_time_left(&self, request: &Request, now: i64) -> Option<Duration> {
+        let running = self.transcribing.as_ref().filter(|running| running.turn_id == request.turn_id())?;
+        let taken = Duration::from_millis(u64::try_from(now - running.started_at).unwrap_or(0));
+        Some(TRANSCRIPTION_TIMEOUT.saturating_sub(taken))
+    }
+
+    /// The server's answer to the recording in `request`: its words, or why there are none. They are
+    /// only given back, so a word misheard never does anything by itself.
+    pub fn on_transcript(&mut self, env: &Env, request: &Request, reply: Result<TurnReply, ServerError>) -> Result<Transcript, Message> {
+        let stopped = || Message::new(voice::STOPPED);
+        let running = self.transcribing.take_if(|running| running.turn_id == request.turn_id()).ok_or_else(stopped)?;
+        if running.origin == history::ORIGIN_PHONE && !may_use_phone(env)? {
+            return Err(stopped());
+        }
+        let reason = match reply {
+            Ok(reply) if answers(&reply, request) => match reply.status {
+                TurnStatus::Completed if reply.transcript.trim().is_empty() => return Err(Message::new(voice::NOTHING_HEARD)),
+                TurnStatus::Completed => return Ok(Transcript { text: reply.transcript.trim().to_owned() }),
+                TurnStatus::Cancelled => return Err(stopped()),
+                TurnStatus::Failed => reply.failure_reason,
+                TurnStatus::ToolCallsRequired => INVALID_REPLY.to_owned(),
+            },
+            Ok(_) => INVALID_REPLY.to_owned(),
+            Err(ServerError::Refused(reason)) => reason,
+            Err(ServerError::Unreachable | ServerError::SessionRejected) => return Err(Message::new("assistant.reasons.unreachable")),
+        };
+        if reason == CONVERSATION_EXPIRED || reason == CONVERSATION_MISMATCH {
+            self.end();
+        }
+        Err(Message::new(reason_key(&reason)))
+    }
+
     /// The same request again, with the same turn id (FR-46, AC-62), if the turn waits for that:
     /// a second click sends nothing.
     pub fn retry(&mut self, now: i64) -> Option<Request> {
@@ -429,9 +516,9 @@ impl Conversation {
         self.turn.take_if(|turn| matches!(turn.waits, Waits::Retry { .. })).map(|turn| turn.id)
     }
 
-    /// The turn that runs or waits, if any.
+    /// The turn or transcription that runs or waits, if any.
     pub fn open_turn(&self) -> Option<[u8; 16]> {
-        self.turn.as_ref().map(|turn| turn.id)
+        self.turn.as_ref().map(|turn| turn.id).or(self.transcribing.as_ref().map(|running| running.turn_id))
     }
 
     /// How long `request` may take: never past the turn's own limit (AC-87). None once its turn is
@@ -444,6 +531,9 @@ impl Conversation {
 
     /// The colleague pressed «توقف» (FR-44): the turn is over; a write already done stays.
     pub fn stop(&mut self) -> Option<[u8; 16]> {
+        if let Some(running) = self.transcribing.take() {
+            return Some(running.turn_id);
+        }
         let turn = self.turn.take()?;
         self.notice("assistant.status.stopped", false);
         Some(turn.id)
@@ -913,6 +1003,9 @@ fn client_context(env: &Env, language: &str, time_zone: &str) -> ClientContext {
 pub struct Live {
     owner: Option<(String, u64)>,
     conversations: HashMap<[u8; 16], Conversation>,
+    /// By origin (`history::ORIGINS`): the text in that side's message box was heard, and how. It goes
+    /// with the box, so it counts in whichever conversation the text is sent.
+    pub heard: HashMap<&'static str, AudioSource>,
 }
 
 impl Live {
@@ -920,9 +1013,19 @@ impl Live {
     pub fn of(&mut self, user_id: &str, epoch: u64) -> &mut HashMap<[u8; 16], Conversation> {
         if self.owner.as_ref().is_none_or(|(user, e)| user != user_id || *e != epoch) {
             self.conversations.clear();
+            self.heard.clear();
             self.owner = Some((user_id.to_owned(), epoch));
         }
         &mut self.conversations
+    }
+
+    /// Notes that `origin`'s message box got the words of a recording. With those of a file in it, it
+    /// stays a file's, whatever is added.
+    pub fn add_heard(&mut self, origin: &'static str, source: AudioSource) {
+        let heard = self.heard.entry(origin).or_insert(source);
+        if source == AudioSource::File {
+            *heard = source;
+        }
     }
 
     /// Whether conversation `id` is live and can take no more turns (FR-16).
@@ -944,6 +1047,9 @@ impl Live {
     ) -> Result<Option<[u8; 16]>, Message> {
         let Some(conversation) = self.conversations.get_mut(id) else { return Ok(None) };
         conversation.undo.clear();
+        if conversation.transcribing.is_some() {
+            return Ok(conversation.stop());
+        }
         let Some(turn) = &mut conversation.turn else { return Ok(None) };
         let turn_id = turn.id;
         if let Some(holding) = &turn.holding {
@@ -962,6 +1068,7 @@ impl Live {
     /// Drops everything. Returns the turns that were open, to cancel them on the server.
     pub fn clear(&mut self) -> Vec<[u8; 16]> {
         self.owner = None;
+        self.heard.clear();
         self.conversations.drain().filter_map(|(_, conversation)| conversation.open_turn()).collect()
     }
 }
@@ -1059,6 +1166,7 @@ mod tests {
             assistant_message: text.into(),
             tool_calls,
             failure_reason: String::new(),
+            transcript: String::new(),
             expires_at: i64::MAX,
         })
     }
@@ -2473,6 +2581,7 @@ mod tests {
             assistant_message: String::new(),
             tool_calls: vec![call("c1", "list_doctors", json!({}))],
             failure_reason: String::new(),
+            transcript: String::new(),
             expires_at: i64::MAX,
         };
         type Change = fn(&mut TurnReply);
@@ -2553,5 +2662,160 @@ mod tests {
         }
         assert_eq!(live.clear(), vec![turn]);
         assert!(live.of(&user, 1).is_empty());
+    }
+
+    fn recording(source: AudioSource) -> Clip {
+        Clip::new(source, b"\x1a\x45\xdf\xa3 the sound".to_vec()).unwrap()
+    }
+
+    fn hears(words: &str) -> ScriptedReply {
+        let ScriptedReply::Reply(reply) = says("") else { unreachable!() };
+        ScriptedReply::Reply(TurnReply { transcript: words.into(), ..reply })
+    }
+
+    /// What a recording gets from a server that answers with `replies`: its words, or the error's key.
+    fn heard_from(conversation: &mut Conversation, env: &Env, reply: ScriptedReply) -> Result<String, String> {
+        let server = ScriptedServer::new(vec![ScriptedTurn { replies: vec![reply] }]);
+        let request = conversation.transcribe(env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap();
+        conversation.on_transcript(env, &request, ask(&server, &request)).map(|t| t.text).map_err(|e| e.key)
+    }
+
+    /// Voice, step one: the words only come back. Nothing is shown, stored or done, whatever was said,
+    /// and the request holds nothing but the recording.
+    #[test]
+    fn a_recording_only_gives_back_its_words() {
+        let db = database("voice");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        conversation.context.push(ContextMessage { role: ContextRole::User.into(), text: "پیام قبلی".into() });
+        let request = conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap();
+        let Request::StartTurn(start) = &request else { panic!("a start") };
+        assert_eq!((start.text.as_str(), start.context.len(), start.attachments.len()), ("", 0, 1));
+        assert_eq!(start.attachments[0].mime_type, "audio/webm");
+
+        let words = "سارا نمونه فردا ساعت ۱۰ صبح";
+        let server = ScriptedServer::new(vec![ScriptedTurn { replies: vec![hears(&format!(" {words}\n"))] }]);
+        let transcript = conversation.on_transcript(&env, &request, ask(&server, &request)).unwrap();
+        assert_eq!(transcript.text, words);
+        assert_eq!(conversation.drain_events(), vec![]);
+        assert_eq!((appointments(&db), conversation.open_turn()), (0, None));
+        assert!(history::open(&db, &hex::encode(conversation.stored_id), &user).unwrap().is_empty());
+    }
+
+    /// Voice, step two: words spoken just now count as typed; those of a file always wait on a card.
+    #[test]
+    fn the_words_of_a_file_book_nothing_without_a_card() {
+        for (name, source, end, booked) in
+            [("voice-own", AudioSource::Recorded, Step::Finished, 1), ("voice-file", AudioSource::File, Step::Hold, 0)]
+        {
+            let db = database(name);
+            patient(&db, "0012345679", "سارا", "نمونه");
+            let user = hex::encode(BOSS);
+            let env = env(&db, &user, now());
+            let mut conversation = Conversation::new(&env).unwrap();
+            conversation.heard = Some(source);
+            let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+            assert_eq!(conversation.heard, None, "for one message only");
+            assert_eq!(drive(&mut conversation, &env, &ScriptedServer::new(search_then_book()), step), end);
+            assert_eq!(appointments(&db), booked);
+            let messages = history::open(&db, &hex::encode(conversation.stored_id), &user).unwrap();
+            assert_eq!(messages[0].voice_notes, 1);
+        }
+    }
+
+    #[test]
+    fn a_recording_without_words_says_why() {
+        let db = database("voice-errors");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let failed = |reason: &str| {
+            let ScriptedReply::Reply(reply) = reply(TurnStatus::Failed, 1, "", Vec::new()) else { unreachable!() };
+            ScriptedReply::Reply(TurnReply { failure_reason: reason.into(), ..reply })
+        };
+        for (reply, key) in [
+            (hears("  "), voice::NOTHING_HEARD),
+            (ScriptedReply::Unreachable, "assistant.reasons.unreachable"),
+            (ScriptedReply::Refuse("ai_voice_not_enabled".into()), "assistant.reasons.ai_voice_not_enabled"),
+            (failed("ai_no_model"), "assistant.reasons.ai_no_model"),
+            // A turn with audio never runs a tool.
+            (calls(1, vec![book_tomorrow()]), REASON_UNKNOWN),
+        ] {
+            assert_eq!(heard_from(&mut conversation, &env, reply), Err(key.to_owned()));
+            assert_eq!(conversation.open_turn(), None, "{key}: another recording can follow");
+        }
+        assert!(!conversation.is_over(env.now));
+        assert_eq!(
+            heard_from(&mut conversation, &env, ScriptedReply::Refuse(CONVERSATION_EXPIRED.into())),
+            Err("assistant.reasons.ai_conversation_expired".into())
+        );
+        assert_eq!(conversation.drain_events(), vec![Event::Ended]);
+        let refused = conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap_err();
+        assert_eq!(refused.key, "assistant.reasons.ai_conversation_expired");
+    }
+
+    /// One thing at a time, and what was stopped or left behind never comes back as text.
+    #[test]
+    fn a_stopped_recording_gives_no_words() {
+        let db = database("voice-stop");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let key = |result: Result<Transcript, Message>| result.unwrap_err().key;
+        let words = |request: &Request| ask(&ScriptedServer::new(vec![ScriptedTurn { replies: vec![hears("سلام")] }]), request);
+
+        let mut conversation = Conversation::new(&env).unwrap();
+        let first = conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap();
+        assert_eq!(conversation.transcription_time_left(&first, env.now + 5_000), Some(TRANSCRIPTION_TIMEOUT - Duration::from_secs(5)));
+        assert_eq!(conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap_err().key, "assistant.errors.busy");
+        assert_eq!(conversation.send(&env, "سلام", true, "manager", "fa", "").unwrap_err().key, "assistant.errors.busy");
+        assert_eq!(conversation.stop().map(Vec::from).as_deref(), Some(first.turn_id()));
+        assert_eq!(conversation.transcription_time_left(&first, env.now), None);
+
+        // An answer to the first never counts for the second.
+        let second = conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap();
+        assert_eq!(key(conversation.on_transcript(&env, &first, words(&first))), voice::STOPPED);
+        assert!(conversation.on_transcript(&env, &second, words(&second)).is_ok());
+        started(&mut conversation, &env, "سلام");
+        assert_eq!(conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap_err().key, "assistant.errors.busy");
+        conversation.stop();
+
+        // The phone comes or goes, or the computer is locked.
+        let id = conversation.stored_id;
+        let third = conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap();
+        let mut live = Live::default();
+        live.of(&user, 1).insert(id, conversation);
+        assert_eq!(live.void_buttons(&db, &id, &user, env.now).unwrap().map(Vec::from).as_deref(), Some(third.turn_id()));
+        let conversation = live.of(&user, 1).get_mut(&id).unwrap();
+        assert_eq!(key(conversation.on_transcript(&env, &third, words(&third))), voice::STOPPED);
+        let fourth = conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap();
+        live.add_heard(history::ORIGIN_DESKTOP, AudioSource::Recorded);
+        assert_eq!(live.clear().into_iter().map(Vec::from).collect::<Vec<_>>(), vec![fourth.turn_id().to_vec()]);
+        assert!(live.heard.is_empty());
+    }
+
+    /// D-100: a phone's recording gives nothing once its colleague's role lost `mobile.use`.
+    #[test]
+    fn a_phones_recording_needs_mobile_use() {
+        let db = database("voice-phone");
+        let user = colleague_with(&db, roles::all().into_iter().filter(|p| p != roles::MOBILE_USE).collect());
+        let phone = Env { origin: history::ORIGIN_PHONE, ..env(&db, &user, now()) };
+        let mut conversation = Conversation::new(&phone).unwrap();
+        assert_eq!(heard_from(&mut conversation, &phone, hears("سلام")), Err(voice::STOPPED.into()));
+    }
+
+    #[test]
+    fn text_with_the_words_of_a_file_stays_a_files() {
+        let mut live = Live::default();
+        live.of("a", 1);
+        live.add_heard(history::ORIGIN_DESKTOP, AudioSource::Recorded);
+        assert_eq!(live.heard[history::ORIGIN_DESKTOP], AudioSource::Recorded);
+        live.add_heard(history::ORIGIN_DESKTOP, AudioSource::File);
+        live.add_heard(history::ORIGIN_DESKTOP, AudioSource::Recorded);
+        assert_eq!(live.heard[history::ORIGIN_DESKTOP], AudioSource::File);
+        assert!(!live.heard.contains_key(history::ORIGIN_PHONE), "each side has its own box");
+        live.of("b", 1);
+        assert!(live.heard.is_empty(), "nor does it pass to another user");
     }
 }

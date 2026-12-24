@@ -3,7 +3,7 @@
 //!
 //! The switch is a condition of the server's own; nothing here grants or widens a permission of
 //! this computer (roles.rs). Turning it on needs the disclosure text the server gives, shown to
-//! the owner unchanged. Voice has a switch of its own, which stays untouched here.
+//! the owner unchanged. Voice has a switch of its own (`set_voice`), which `set_enabled` never touches.
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,12 @@ pub struct AssistantAccess {
     pub reason: Option<String>,
     /// The owner's switch for this clinic; on and still not available if something else is missing.
     pub clinic_enabled: bool,
+    /// Recordings can be sent now: the assistant is available and the owner switched voice on too.
+    pub voice: bool,
+    /// The owner's switch for voice.
+    pub voice_enabled: bool,
+    /// Voice can be switched on: the text covers it and the server takes recordings.
+    pub voice_offered: bool,
     /// For the owner only.
     pub disclosure: Option<Disclosure>,
 }
@@ -51,10 +57,14 @@ pub struct AssistantAccess {
 impl From<proto::GetAssistantAccessResponse> for AssistantAccess {
     fn from(access: proto::GetAssistantAccessResponse) -> Self {
         let has_disclosure = access.disclosure_version > 0 && !access.disclosure_text.is_empty();
+        let voice_offered = access.max_audio_files > 0;
         Self {
             available: access.available,
             reason: (!access.available).then(|| reason_key(&access.reason)),
             clinic_enabled: access.clinic_enabled,
+            voice: access.available && access.voice_enabled && voice_offered,
+            voice_enabled: access.voice_enabled,
+            voice_offered,
             disclosure: has_disclosure.then_some(Disclosure {
                 version: access.disclosure_version,
                 text: access.disclosure_text,
@@ -95,6 +105,21 @@ pub async fn set_enabled(
     Ok(ctx.api.set_clinic_ai_enabled(token, &request).await.map_err(api_error)?.enabled)
 }
 
+/// Turns voice on or off, if the assistant is on: the same call would turn that on too, so the server
+/// is asked first. Returns whether voice is on now.
+pub async fn set_voice(ctx: &Context, token: &str, enabled: bool, disclosure: AcceptedDisclosure) -> Result<bool, Message> {
+    if !get(ctx, token, &disclosure.language).await?.clinic_enabled {
+        return Err(Message::new(reason_key("ai_clinic_not_enabled")));
+    }
+    let request = proto::SetClinicAiEnabledRequest {
+        enabled: true,
+        disclosure_version: disclosure.version,
+        voice_enabled: Some(enabled),
+        disclosure_language: disclosure.language,
+    };
+    Ok(ctx.api.set_clinic_ai_enabled(token, &request).await.map_err(api_error)?.voice_enabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,7 +155,38 @@ mod tests {
         assert_eq!(sent.language, "de");
 
         let access = tauri::async_runtime::block_on(get(&ctx, "token", "fa")).unwrap();
-        assert_eq!(access, AssistantAccess { available: true, reason: None, clinic_enabled: true, disclosure: None });
+        let (voice, voice_enabled, voice_offered) = (false, false, false);
+        assert_eq!(
+            access,
+            AssistantAccess { available: true, reason: None, clinic_enabled: true, voice, voice_enabled, voice_offered, disclosure: None }
+        );
+    }
+
+    #[test]
+    fn voice_needs_the_assistant_the_switch_and_a_server_that_takes_recordings() {
+        let usable = |available, voice_enabled, max_audio_files| {
+            AssistantAccess::from(proto::GetAssistantAccessResponse { available, voice_enabled, max_audio_files, ..Default::default() }).voice
+        };
+        assert!(usable(true, true, 1));
+        assert!(!usable(false, true, 1) && !usable(true, false, 1) && !usable(true, true, 0));
+    }
+
+    #[test]
+    fn switching_voice_never_turns_the_assistant_on() {
+        let access = |clinic_enabled| Answer::Message(proto::GetAssistantAccessResponse { clinic_enabled, ..Default::default() }.encode_to_vec());
+        let switched = Answer::Message(proto::SetClinicAiEnabledResponse { enabled: true, voice_enabled: true }.encode_to_vec());
+        let fake = Loopback::new(vec![access(false), access(true), switched]);
+        let ctx = context(&fake);
+        let set = |enabled| {
+            let accepted = AcceptedDisclosure { version: 2, language: "fa".into() };
+            tauri::async_runtime::block_on(set_voice(&ctx, "token", enabled, accepted)).map_err(|e| e.key)
+        };
+        assert_eq!(set(false), Err("assistant.reasons.ai_clinic_not_enabled".into()));
+        assert_eq!(fake.received().len(), 1, "only the question whether it is on");
+
+        assert_eq!(set(true), Ok(true));
+        let sent = proto::SetClinicAiEnabledRequest::decode(fake.received()[1].body.as_slice()).unwrap();
+        assert_eq!((sent.enabled, sent.voice_enabled, sent.disclosure_version), (true, Some(true), 2));
     }
 
     #[test]

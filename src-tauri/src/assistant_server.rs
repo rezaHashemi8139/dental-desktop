@@ -32,6 +32,8 @@ pub use crate::proto::{
 /// The longest wait for one answer: the server ends a step after 110 s, plus the trip. A request
 /// never outlasts what is left of its turn (`Conversation::time_left`).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(115);
+/// The same for a recording: the server first reads it, for at most 90 s.
+pub const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(205);
 /// Cancelling is best effort: the server drops a turn nobody continues by itself.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Contract limits of one step: calls, and the length of a call id.
@@ -65,6 +67,9 @@ pub struct TurnReply {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default)]
     pub failure_reason: String,
+    /// The words of a recording, for the colleague to check; never a request.
+    #[serde(default)]
+    pub transcript: String,
     /// Unix milliseconds, server time: no confirmed write after this, minus a margin.
     pub expires_at: i64,
 }
@@ -95,6 +100,7 @@ impl TryFrom<proto::AssistantTurn> for TurnReply {
             assistant_message: turn.assistant_message,
             tool_calls: turn.tool_calls,
             failure_reason: turn.failure_reason,
+            transcript: turn.transcript,
             // Missing: already over, so no write runs on it.
             expires_at: turn.expires_at.map_or(0, |t| t.seconds.saturating_mul(1000).saturating_add(i64::from(t.nanos) / 1_000_000)),
         })
@@ -333,7 +339,7 @@ mod scripted {
 
         fn record(&self, state: &mut ScriptState, request: Request) {
             if let Some(path) = &self.log {
-                let line = serde_json::to_string(&request).unwrap_or_default() + "\n";
+                let line = without_sound(&request) + "\n";
                 let written = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut file| {
                     use std::io::Write;
                     file.write_all(line.as_bytes())
@@ -348,7 +354,7 @@ mod scripted {
         /// The reply to `request`, and how long the script holds it back.
         fn answer(&self, request: &Request) -> (Duration, Result<TurnReply, ServerError>) {
             let mut state = self.state.lock().unwrap();
-            let key = serde_json::to_string(request).unwrap_or_default();
+            let key = without_sound(request);
             self.record(&mut state, request.clone());
             if let Some(earlier) = state.answered.get(&key) {
                 return (Duration::ZERO, earlier.clone());
@@ -391,6 +397,15 @@ mod scripted {
         }
     }
 
+    /// `request` as JSON, without the bytes of a recording.
+    fn without_sound(request: &Request) -> String {
+        let mut request = request.clone();
+        if let Request::StartTurn(start) = &mut request {
+            start.attachments.iter_mut().for_each(|attachment| attachment.data = Vec::new());
+        }
+        serde_json::to_string(&request).unwrap_or_default()
+    }
+
     fn cancelled(request: &Request) -> TurnReply {
         TurnReply {
             turn_id: request.turn_id().to_vec(),
@@ -399,6 +414,7 @@ mod scripted {
             assistant_message: String::new(),
             tool_calls: Vec::new(),
             failure_reason: String::new(),
+            transcript: String::new(),
             expires_at: 0,
         }
     }
@@ -426,6 +442,14 @@ mod scripted {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn the_log_never_gets_the_sound() {
+            let attachment = proto::AssistantAttachment { mime_type: "audio/webm".into(), data: vec![201, 202, 203] };
+            let request = Request::StartTurn(proto::StartTurnRequest { attachments: vec![attachment], ..Default::default() });
+            let line = without_sound(&request);
+            assert!(line.contains("audio/webm") && !line.contains("201"), "{line}");
+        }
 
         /// O-3: `{"delayMs": N}` entries hold the next reply back, and add up.
         #[test]
