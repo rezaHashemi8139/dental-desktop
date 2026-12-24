@@ -11,6 +11,7 @@ pub mod certificate;
 pub mod channel;
 pub mod crypto;
 pub mod frames;
+pub mod media;
 pub mod pairing;
 pub mod proto;
 #[cfg(any(test, feature = "phone"))]

@@ -25,15 +25,16 @@ use std::time::{Duration, Instant};
 use prost::Message as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{self, ChannelCipher, KeyPair};
 use crate::frames::{self, ChannelError, Result};
+use crate::media::{Kind, Piece};
 use crate::proto::SignedPeerCertificate;
 
 const MAGIC: &[u8; 4] = b"DMOB";
 /// The bridge protocol's version: a phone of another version is told to update (FR-7, AC-59).
-pub const BRIDGE_VERSION: u8 = 1;
+pub const BRIDGE_VERSION: u8 = 2;
 const HELLO_LEN: usize = MAGIC.len() + 1 + 32;
 const READY: u8 = 0;
 /// Nobody is logged in and unlocked here: the phone shows "found, but no account open".
@@ -66,12 +67,32 @@ pub enum FromPhone {
     QrRequest,
     /// The scanned code's secret (hex), on the link that asked for it.
     QrSubmit { code: String },
-    /// A silent reconnect within `PHONE_RESUME_SECONDS` with the single-use secret (RC-5).
-    /// `last_seq`: the last numbered frame the phone received; the later ones are sent again.
-    Resume { secret: String, last_seq: u64 },
+    /// A silent return to the phone's session with its single-use secret (RC-5, FR-19). `last_seq`: the
+    /// last numbered frame the phone received; the later ones are sent again. None: the phone holds
+    /// nothing any more and gets its conversation anew.
+    Resume { secret: ResumeSecret, last_seq: Option<u64> },
     NewConversation,
+    /// The colleague's conversations, newest first; the page after `after` (FR-32).
+    Conversations { after: Option<ListedAt> },
+    /// Shows this conversation on the phone (FR-33).
+    Open { conversation: String },
+    /// The messages of the conversation the phone shows before number `before` (FR-33).
+    Messages { conversation: String, before: i64 },
+    /// Deletes one of the colleague's conversations (FR-34).
+    Delete { conversation: String },
     Send { text: String, time_zone: String },
-    Decide { token: String, confirm: bool },
+    /// A photo or recording of `size` bytes follows in pieces (media.rs). `Done` when all of it arrived and is
+    /// what it says; what is refused gets `Failed`, and its pieces already on their way are ignored.
+    Attach { kind: Kind, size: usize },
+    /// The computer forgets what was attached and not used: the colleague stopped, or a part of it failed.
+    DropAttachments,
+    /// `payment` only with a payment card's «ثبت دریافتی» (spec-payment-doctor FR-117).
+    Decide {
+        token: String,
+        confirm: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payment: Option<PaymentTap>,
+    },
     Recheck { token: String },
     Retry,
     Stop,
@@ -81,7 +102,29 @@ pub enum FromPhone {
     Ping,
 }
 
-/// A frame of a connected phone. `id`, chosen by the phone, comes back in the `Done` or `Failed`
+/// All the phone may add to the tap on a payment card. Any other field ends the link, so a changed app cannot name an amount or
+/// a patient (AC-227).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct PaymentTap {
+    /// A key under `payments.methods`; the computer checks it.
+    pub method: String,
+    /// The tick that an amount above the debt is an advance (FR-106).
+    pub advance: bool,
+}
+
+/// A conversation's place in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
+#[serde(rename_all = "camelCase")]
+pub struct ListedAt {
+    /// Unix milliseconds.
+    pub updated_at: i64,
+    pub id: String,
+}
+
+/// A frame of a connected phone. `id`, counted up by the phone from 1 in a phone session, comes back in the `Done` or `Failed`
 /// that ends the request (`Ping` and `Disconnect` need none).
 #[derive(Debug, PartialEq, Deserialize)]
 #[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
@@ -92,8 +135,17 @@ pub struct Request {
     pub frame: FromPhone,
 }
 
-/// A password the phone sent: never printed (`Debug` hides it) and wiped when dropped.
-#[derive(PartialEq, Deserialize)]
+/// What a connected phone sends.
+pub enum Incoming<T> {
+    Frame(T),
+    Piece(Piece),
+}
+
+/// The secret of a phone session's next link, in hex.
+pub type ResumeSecret = Password;
+
+/// A password or another secret the phone sent: never printed (`Debug` hides it) and wiped when dropped.
+#[derive(Clone, PartialEq, Deserialize)]
 #[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
 #[serde(transparent)]
 pub struct Password(String);
@@ -139,7 +191,7 @@ pub struct Sender {
 
 impl Sender {
     pub fn send<T: Serialize>(&mut self, frame: &T) -> io::Result<()> {
-        self.send_plain(&zeroize::Zeroizing::new(serde_json::to_vec(frame).map_err(io::Error::other)?))
+        self.send_plain(&Zeroizing::new(serde_json::to_vec(frame).map_err(io::Error::other)?))
     }
 
     /// Sends an already serialized frame.
@@ -175,9 +227,20 @@ impl Receiver {
 
     /// The next frame, all of it by `deadline`.
     pub fn receive_by<T: DeserializeOwned>(&mut self, deadline: Instant) -> Result<T> {
+        parse(&self.open_by(deadline)?)
+    }
+
+    /// The next frame or piece, all of it by `deadline`.
+    pub fn receive_incoming_by<T: DeserializeOwned>(&mut self, deadline: Instant) -> Result<Incoming<T>> {
+        match Piece::open(self.open_by(deadline)?) {
+            Ok(piece) => Ok(Incoming::Piece(piece)),
+            Err(plain) => parse(&plain).map(Incoming::Frame),
+        }
+    }
+
+    fn open_by(&mut self, deadline: Instant) -> Result<Zeroizing<Vec<u8>>> {
         let sealed = read_frame_by(&mut self.stream, self.max_frame, deadline)?;
-        let plain = self.cipher.open(&sealed)?;
-        serde_json::from_slice(&plain).map_err(|_| ChannelError::Refused("invalid frame"))
+        Ok(self.cipher.open(&sealed)?)
     }
 
     /// Waits up to `timeout` for the next frame to start, without reading any of it (so no frame is
@@ -196,6 +259,10 @@ impl Receiver {
     pub fn connected(&mut self) {
         self.max_frame = frames::MAX_FRAME;
     }
+}
+
+fn parse<T: DeserializeOwned>(plain: &[u8]) -> Result<T> {
+    serde_json::from_slice(plain).map_err(|_| ChannelError::Refused("invalid frame"))
 }
 
 /// Runs the computer's side of the handshake on a link a phone opened, whose hello must have arrived
@@ -260,7 +327,7 @@ fn status(code: u8) -> Vec<u8> {
 
 /// (phone to computer, computer to phone), bound to both ephemeral keys and the certificate.
 fn channel_keys(ee: &[u8; 32], es: &[u8; 32], phone_ephemeral: &[u8; 32], computer_ephemeral: &[u8; 32], signed: &[u8]) -> crypto::ChannelKeys {
-    let shared = zeroize::Zeroizing::new([ee.as_slice(), es.as_slice()].concat());
+    let shared = Zeroizing::new([ee.as_slice(), es.as_slice()].concat());
     let transcript = crypto::sha256(&[MAGIC.as_slice(), &[BRIDGE_VERSION], phone_ephemeral, computer_ephemeral, signed].concat());
     crypto::channel_keys(&shared, &transcript, CHANNEL_INFO)
 }
@@ -323,7 +390,7 @@ mod tests {
 
     /// The first frame of the computer.
     fn welcome() -> serde_json::Value {
-        serde_json::json!({ "type": "welcome", "computer": "DESKTOP-TEST", "mobileAllowed": true, "acceptsMedia": false })
+        serde_json::json!({ "type": "welcome", "computer": "DESKTOP-TEST", "mobileAllowed": true })
     }
 
     /// The computer's thread of a test link: joined, and its panic reported, when dropped.

@@ -263,11 +263,21 @@ pub struct Conversation {
     undo: HashMap<String, (Stored, i64)>,
     /// Payments that can still be taken back, as they were saved.
     undo_payments: HashMap<String, (PaymentRecord, i64)>,
+    /// What the latest turn showed, and the turns since the oldest one that can still be undone: a phone that
+    /// comes back shows them again as they are now (mobile FR-29b). In memory only, as the cards' details are.
+    recent: Vec<Recent>,
 }
 
 /// Whether the colleague's role still has `mobile.use` (D-100).
 fn may_use_phone(env: &Env) -> Result<bool, Message> {
     Ok(tools::fresh_permissions(env.db, env.user_id)?.iter().any(|p| p == roles::MOBILE_USE))
+}
+
+/// What one turn showed.
+struct Recent {
+    /// The number of its first message in the history.
+    from: i64,
+    events: Vec<Event>,
 }
 
 fn random_id() -> [u8; 16] {
@@ -349,11 +359,63 @@ impl Conversation {
             events: Vec::new(),
             undo: HashMap::new(),
             undo_payments: HashMap::new(),
+            recent: Vec::new(),
         }
     }
 
     pub fn drain_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+        let events = std::mem::take(&mut self.events);
+        if let Some(turn) = self.recent.last_mut() {
+            turn.events.extend(events.iter().cloned());
+        }
+        events
+    }
+
+    /// A turn starts with message `from` of the history.
+    fn begin_recent(&mut self, from: i64, now: i64) {
+        let undoable = |event: &Event| self.undo_of(event).is_some_and(|until| now <= until);
+        let kept = self.recent.iter().position(|turn| turn.events.iter().any(undoable)).unwrap_or(self.recent.len());
+        self.recent.drain(..kept);
+        self.recent.push(Recent { from, events: Vec::new() });
+    }
+
+    /// Until when the booking `event` shows can be undone, if it still can.
+    fn undo_of(&self, event: &Event) -> Option<i64> {
+        let Event::Card { card: Card::Done { undo_token: Some(token), .. }, .. } = event else { return None };
+        self.undo.get(token).map(|(_, until)| *until)
+    }
+
+    /// The latest turns as they are now: the number of their first message, and what they showed. An
+    /// «برگرداندن» that no longer works is left out.
+    fn live_part(&self, now: i64) -> Option<(i64, Vec<Event>)> {
+        let from = self.recent.first()?.from;
+        let mut events: Vec<Event> = self.recent.iter().flat_map(|turn| turn.events.iter().cloned()).collect();
+        for event in &mut events {
+            let works = self.undo_of(event).is_some_and(|until| now <= until);
+            if let Event::Card { card: Card::Done { undo_token, undo_until, .. }, .. } = event {
+                if !works {
+                    (*undo_token, *undo_until) = (None, None);
+                }
+            }
+        }
+        Some((from, events))
+    }
+
+    /// Whether its waiting card ran out (`CONFIRMATION_TTL_MS`).
+    fn card_ran_out(&self, now: i64) -> bool {
+        let holding = self.turn.as_ref().and_then(|turn| turn.holding.as_ref());
+        holding.is_some_and(|holding| now - holding.issued_at > CONFIRMATION_TTL_MS)
+    }
+
+    /// Whether a turn runs in it: it waits for nobody's click.
+    pub fn turn_runs(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| matches!(turn.waits, Waits::Reply | Waits::Sync))
+    }
+
+    /// Whether a turn runs in it, or a card waits that can still be answered.
+    fn is_busy(&self, now: i64) -> bool {
+        let card_waits = self.turn.as_ref().is_some_and(|turn| turn.holding.is_some()) && !self.card_ran_out(now);
+        self.turn_runs() || card_waits
     }
 
     /// The origin of what happens now, asked for from `caller` (one of `history::ORIGINS`): a running
@@ -424,7 +486,9 @@ impl Conversation {
         }
         let (offered, unavailable) = tools_here(env)?;
         let images = u32::try_from(photos.len()).unwrap_or(u32::MAX);
+        let from = history::next_seq(env.db, &self.stored_id)?;
         history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::User { text, images, voice_notes: heard.is_some().into() }, env.now)?;
+        self.begin_recent(from, env.now);
         self.events.push(Event::Sent { text: text.to_owned(), images });
         let id = random_id();
         let request = Request::StartTurn(proto::StartTurnRequest {
@@ -1199,6 +1263,25 @@ impl Live {
     /// Whether conversation `id` is live and can take no more turns (FR-16).
     pub fn is_over(&self, id: &[u8; 16], now: i64) -> bool {
         self.conversations.get(id).is_some_and(|conversation| conversation.is_over(now))
+    }
+
+    /// Whether a turn runs in conversation `id`, or a card waits that can still be answered.
+    pub fn is_busy(&self, id: &[u8; 16], now: i64) -> bool {
+        self.conversations.get(id).is_some_and(|conversation| conversation.is_busy(now))
+    }
+
+    pub fn turn_runs(&self, id: &[u8; 16]) -> bool {
+        self.conversations.get(id).is_some_and(Conversation::turn_runs)
+    }
+
+    /// Whether the card waiting in conversation `id` ran out.
+    pub fn card_ran_out(&self, id: &[u8; 16], now: i64) -> bool {
+        self.conversations.get(id).is_some_and(|conversation| conversation.card_ran_out(now))
+    }
+
+    /// What the latest turns of conversation `id` showed, and the number of their first message.
+    pub fn live_part(&self, id: &[u8; 16], now: i64) -> Option<(i64, Vec<Event>)> {
+        self.conversations.get(id)?.live_part(now)
     }
 
     /// Voids what conversation `id` was waiting for when it moves between the phone and the desktop

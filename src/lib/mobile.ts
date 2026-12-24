@@ -33,3 +33,23 @@ export function attachedConversation(): Promise<string | null> {
 export function onPhoneConversation(handle: (conversation: string) => void): Promise<() => void> {
   return listen<string>("mobile-conversation", ({ payload }) => handle(payload));
 }
+
+/** Calls `handle` with a conversation's id when the phone deleted it (FR-34). */
+export function onPhoneDeleted(handle: (conversation: string) => void): Promise<() => void> {
+  return listen<string>("mobile-conversation-deleted", ({ payload }) => handle(payload));
+}
+
+/** Whether a phone is connected to the user's account here, also while it is locked or away (FR-31). */
+export function phoneConnected(): Promise<boolean> {
+  return invoke<boolean>("mobile_connected");
+}
+
+/** Calls `handle` when `phoneConnected` changed. */
+export function onPhoneConnection(handle: (connected: boolean) => void): Promise<() => void> {
+  return listen<boolean>("mobile-connection", ({ payload }) => handle(payload));
+}
+
+/** «قطع اتصال گوشی»: the phone comes back only with a new login. */
+export function disconnectPhone(): Promise<void> {
+  return invoke("mobile_disconnect");
+}
