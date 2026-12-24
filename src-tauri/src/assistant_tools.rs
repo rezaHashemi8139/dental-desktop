@@ -16,12 +16,15 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::assistant_dates::DateParts;
+use crate::assistant_history as history;
+use crate::assistant_payment::{self as payment, Currency};
 use crate::message::Message;
+use crate::payments;
 use crate::roles;
 use crate::secure;
 
 /// The catalog version this build implements (contract section 1.4).
-pub const CATALOG_VERSION: u32 = 1;
+pub const CATALOG_VERSION: u32 = 2;
 /// Largest arguments object accepted (contract: 16 KiB).
 const MAX_ARGUMENTS_BYTES: usize = 16 * 1024;
 /// Patient handles one conversation may hold (contract 1.5 g).
@@ -32,6 +35,10 @@ const MIN_NAME_CHARS: usize = 2;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_FILE_NUMBER: i64 = 99_999_999;
 const MAX_CHOOSER_CANDIDATES: usize = 5;
+/// The new colleague's details (catalog limits; the form checks them again).
+const MAX_FULL_NAME_CHARS: usize = 100;
+const MAX_MOBILE_CHARS: usize = 30;
+const MAX_MEDICAL_CODE_CHARS: usize = 40;
 pub const MAX_PATIENT_LIST_DAYS: u32 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,6 +53,8 @@ pub enum Tool {
     CreateAppointment,
     UpdateAppointment,
     CancelAppointment,
+    RecordPayment,
+    OpenMemberForm,
 }
 
 /// What a call counts toward in the turn's caps (FR-45).
@@ -117,6 +126,9 @@ pub const TOOLS: &[ToolSpec] = &[
         roles::AI_APPOINTMENTS_CANCEL,
         Kind::Write,
     ),
+    spec(Tool::RecordPayment, "record_payment", roles::FINANCE_RECORD, roles::AI_PAYMENTS_RECORD, Kind::Write),
+    // Saves nothing: the colleague saves the form.
+    spec(Tool::OpenMemberForm, "open_member_form", roles::EMPLOYEES_ADD, roles::AI_EMPLOYEES_ADD, Kind::Read),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
@@ -153,6 +165,19 @@ pub fn missing_permission(permissions: &[String], spec: &ToolSpec) -> Option<&'s
 /// The tools a colleague with `permissions` may use: offered at the start of a turn (FR-41).
 pub fn allowed_tools(permissions: &[String]) -> Vec<&'static str> {
     TOOLS.iter().filter(|spec| missing_permission(permissions, spec).is_none()).map(|spec| spec.name).collect()
+}
+
+/// The tools that cannot work here, whatever the role: the AI then says so instead of blaming the role
+/// (FR-104, FR-116). `currency` is what the page shows amounts in, if it is one a payment can be read in.
+pub fn unavailable_tools(origin: &str, currency: Option<Currency>) -> Vec<&'static str> {
+    let phone = origin == history::ORIGIN_PHONE;
+    let unavailable = |tool| match tool {
+        // From the phone also payments, until the phone app knows their cards.
+        Tool::RecordPayment => phone || currency.is_none(),
+        Tool::OpenMemberForm => phone,
+        _ => false,
+    };
+    TOOLS.iter().filter(|spec| unavailable(spec.tool)).map(|spec| spec.name).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -409,6 +434,53 @@ struct AppointmentArgs {
     appointment: String,
 }
 
+/// The unit the colleague said with an amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Unit {
+    Toman,
+    Rial,
+    Unstated,
+}
+
+/// What only the payment form can record (FR-113).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FormOnly {
+    Refund,
+    Discount,
+    OtherDay,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PaymentArgs {
+    patient: String,
+    amount: Option<i64>,
+    unit: Unit,
+    method: Option<String>,
+    form_only: Option<FormOnly>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MemberFormArgs {
+    doctor: bool,
+    full_name: Option<String>,
+    mobile: Option<String>,
+    medical_code: Option<String>,
+}
+
+/// A payment as the colleague said it: `amount` is not read yet (assistant_payment.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaymentCall {
+    pub patient: [u8; 16],
+    pub amount: Option<i64>,
+    pub unit: Unit,
+    pub method: Option<&'static str>,
+    pub form_only: Option<FormOnly>,
+}
+
 /// What the request said about the doctor (FR-25).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DoctorChoice {
@@ -440,6 +512,8 @@ pub enum Call {
     CreateAppointment { patient: [u8; 16], when: When, doctor: DoctorChoice },
     UpdateAppointment { appointment: [u8; 16], date: Option<DateParts>, time: Option<String>, day_part_missing: bool, doctor: Option<DoctorChoice> },
     CancelAppointment { appointment: [u8; 16] },
+    RecordPayment(PaymentCall),
+    OpenMemberForm { doctor: bool, full_name: Option<String>, mobile: Option<String>, medical_code: Option<String> },
 }
 
 fn args<T: DeserializeOwned>(json: &str) -> Result<T, CallError> {
@@ -458,6 +532,15 @@ fn check_name(name: &str) -> Result<String, CallError> {
         return Err(CallError::InvalidArguments);
     }
     Ok(name.to_owned())
+}
+
+/// `text` trimmed, if it is neither empty nor longer than `max`.
+fn check_text(text: &str, max: usize) -> Result<String, CallError> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > max {
+        return Err(CallError::InvalidArguments);
+    }
+    Ok(text.to_owned())
 }
 
 fn patient(handles: &Handles, handle: &str) -> Result<[u8; 16], CallError> {
@@ -573,6 +656,34 @@ pub fn parse(tool: Tool, json: &str, handles: &Handles) -> Result<Call, CallErro
             }
         }
         Tool::CancelAppointment => Call::CancelAppointment { appointment: appointment(handles, &args::<AppointmentArgs>(json)?.appointment)? },
+        Tool::RecordPayment => {
+            let a: PaymentArgs = args(json)?;
+            // Only the form can do without an amount.
+            let in_range = a.amount.map_or(a.form_only.is_some(), |amount| amount > 0 && amount as f64 <= payments::MAX_AMOUNT);
+            if !in_range {
+                return Err(CallError::InvalidArguments);
+            }
+            Call::RecordPayment(PaymentCall {
+                patient: patient(handles, &a.patient)?,
+                amount: a.amount,
+                unit: a.unit,
+                method: a.method.as_deref().map(payment::known_method).transpose().map_err(|_| CallError::InvalidArguments)?,
+                form_only: a.form_only,
+            })
+        }
+        Tool::OpenMemberForm => {
+            let a: MemberFormArgs = args(json)?;
+            let full_name = a.full_name.as_deref().map(|name| check_text(name, MAX_FULL_NAME_CHARS)).transpose()?;
+            if full_name.as_ref().is_some_and(|name| name.chars().any(char::is_numeric)) {
+                return Err(CallError::InvalidArguments);
+            }
+            Call::OpenMemberForm {
+                doctor: a.doctor,
+                full_name,
+                mobile: a.mobile.as_deref().map(|mobile| check_text(mobile, MAX_MOBILE_CHARS)).transpose()?,
+                medical_code: a.medical_code.as_deref().map(|code| check_text(code, MAX_MEDICAL_CODE_CHARS)).transpose()?,
+            }
+        }
     })
 }
 
@@ -588,7 +699,7 @@ mod tests {
 
     #[test]
     fn every_tool_needs_its_ai_and_app_permission() {
-        assert_eq!(TOOLS.len(), 10);
+        assert_eq!(TOOLS.len(), 12);
         for spec in TOOLS {
             assert!(PERMISSIONS.iter().any(|p| p.key == spec.ai_permission && p.paired == Some(spec.app_permission)), "{}", spec.name);
             let full = strings(&[roles::AI_USE, spec.ai_permission, spec.app_permission]);
@@ -751,6 +862,45 @@ mod tests {
         assert_eq!(parse_json(Tool::UpdateAppointment, &both, &handles), invalid);
         let choose = format!(r#"{{"candidates":["{patient}","{patient}"]}}"#);
         assert_eq!(parse_json(Tool::ChoosePatient, &choose, &handles), invalid);
+    }
+
+    /// AC-206, AC-207: whole positive amounts up to the app's maximum, known units and methods, and an
+    /// amount unless only the form is asked for.
+    #[test]
+    fn payment_arguments_are_parsed_strictly() {
+        let mut handles = Handles::default();
+        let patient = handles.handle(Target::Patient([1; 16])).unwrap();
+        let parse = |rest: &str| parse(Tool::RecordPayment, &format!(r#"{{"patient":"{patient}",{rest}}}"#), &handles);
+        assert_eq!(
+            parse(r#""amount":2000000,"unit":"toman","method":"pos""#),
+            Ok(Call::RecordPayment(PaymentCall { patient: [1; 16], amount: Some(2_000_000), unit: Unit::Toman, method: Some("pos"), form_only: None }))
+        );
+        assert!(parse(r#""unit":"unstated","formOnly":"refund""#).is_ok());
+        assert!(parse(r#""amount":1000000000000000,"unit":"rial""#).is_ok());
+        for rest in [
+            r#""amount":0,"unit":"toman""#,
+            r#""amount":-5,"unit":"toman""#,
+            r#""amount":2.5,"unit":"toman""#,
+            r#""amount":"2000000","unit":"toman""#,
+            r#""amount":1000000000000001,"unit":"rial""#,
+            r#""amount":2000000,"unit":"dollar""#,
+            r#""amount":2000000"#,
+            r#""unit":"toman""#,
+            r#""amount":2000000,"unit":"toman","method":"gold""#,
+            r#""amount":2000000,"unit":"toman","formOnly":"edit""#,
+            r#""amount":2000000,"unit":"toman","debt":1"#,
+        ] {
+            assert_eq!(parse(rest), Err(CallError::InvalidArguments), "{rest}");
+        }
+    }
+
+    /// AC-235: not possible here is told apart from not allowed.
+    #[test]
+    fn some_tools_cannot_work_everywhere() {
+        let desktop = history::ORIGIN_DESKTOP;
+        assert!(unavailable_tools(desktop, Some(Currency::Rial)).is_empty());
+        assert_eq!(unavailable_tools(desktop, None), ["record_payment"]);
+        assert_eq!(unavailable_tools(history::ORIGIN_PHONE, Some(Currency::Toman)), ["record_payment", "open_member_form"]);
     }
 
     /// TC-79: a patient's list covers 1 to 60 days.

@@ -11,8 +11,11 @@ use serde_json::json;
 use crate::assistant_booking::{self as booking, Checks, Flags, Stored, Write};
 use crate::assistant_dates::{self as dates, Calendar, DateParts, DateProblem, LocalZone, TimeProblem};
 use crate::assistant_history::{self as history, ActionRow};
+use crate::assistant_member_form as member_form;
+use crate::assistant_payment::{self as payment, Currency, PaymentCard};
 use crate::assistant_server::{ResultStatus, ToolResult};
 use crate::assistant_tools::{self as tools, Call, DoctorChoice, Handles, Honorific, Kind, Target, Tool, ToolSpec, When};
+use crate::auth::SessionInfo;
 use crate::calendar_events;
 use crate::medical_alerts::{self, AlertRecord};
 use crate::message::Message;
@@ -43,6 +46,9 @@ fn internal(details: impl std::fmt::Display) -> Message {
 pub struct Env<'a> {
     pub db: &'a Connection,
     pub user_id: &'a str,
+    /// The open session, of `user_id`: for writes that ask who does it. Its permissions may be old:
+    /// they are read fresh (`tools::fresh_permissions`).
+    pub session: &'a SessionInfo,
     pub zone: &'a dyn LocalZone,
     pub calendar: Calendar,
     /// Unix milliseconds (this computer's clock).
@@ -52,6 +58,8 @@ pub struct Env<'a> {
     pub server_offset: i64,
     /// Where the turn comes from: one of `history::ORIGINS` (mobile db-design.md).
     pub origin: &'static str,
+    /// What the page shows amounts in, if a payment can be read in it: a turn keeps the one it started with.
+    pub currency: Option<Currency>,
 }
 
 impl Env<'_> {
@@ -187,6 +195,9 @@ pub enum Card {
     Failed { key: String },
     DateChoice { options: Vec<String> },
     TimeChoice { options: Vec<String> },
+    Payment(PaymentCard),
+    /// Opens the "add colleague" form; empty where the colleague's message says nothing (FR-115).
+    MemberForm { doctor: bool, full_name: String, mobile: String, medical_code: String },
 }
 
 /// A card waiting for a click, and what the click does. Bound to everything it was built
@@ -204,6 +215,7 @@ pub enum PendingAction {
     ChooseBook { patient: [u8; 16], doctor: Option<[u8; 16]>, at: i64, checks: Checks },
     /// «هیچ‌کدام».
     ChooseNone,
+    Payment(payment::Pending),
 }
 
 /// The outcome of running one call.
@@ -219,7 +231,7 @@ pub enum Outcome {
     HandleLimit,
 }
 
-fn result(call_id: &str, status: ResultStatus, body: Option<serde_json::Value>, code: &str) -> ToolResult {
+pub fn result(call_id: &str, status: ResultStatus, body: Option<serde_json::Value>, code: &str) -> ToolResult {
     ToolResult {
         call_id: call_id.to_owned(),
         status: status.into(),
@@ -228,11 +240,11 @@ fn result(call_id: &str, status: ResultStatus, body: Option<serde_json::Value>, 
     }
 }
 
-fn succeeded(call_id: &str, body: serde_json::Value, cards: Vec<Card>) -> Outcome {
+pub fn succeeded(call_id: &str, body: serde_json::Value, cards: Vec<Card>) -> Outcome {
     Outcome::Result { result: result(call_id, ResultStatus::Succeeded, Some(body), ""), cards, stops_step: false }
 }
 
-fn stopped(call_id: &str, status: ResultStatus, code: &str, cards: Vec<Card>) -> Outcome {
+pub fn stopped(call_id: &str, status: ResultStatus, code: &str, cards: Vec<Card>) -> Outcome {
     Outcome::Result { result: result(call_id, status, None, code), cards, stops_step: true }
 }
 
@@ -338,6 +350,10 @@ pub struct TurnFacts<'a> {
     pub auto_bookings: u32,
     /// The colleague's own text of this turn: the new-patient form takes names from it only (FR-30).
     pub user_text: &'a str,
+    /// The message had a photo: its amount is checked in the form (FR-113).
+    pub photo: bool,
+    /// `Env::currency` when the turn started.
+    pub currency: Option<Currency>,
 }
 
 /// Records a refusal for a missing permission and builds its result (FR-29, FR-37).
@@ -404,7 +420,7 @@ fn resolve_when(env: &Env, call_id: &str, when: &When) -> Result<dates::Resolved
 
 /// The local day of `at` [start, end), and whether it is closed: a Friday, or a public holiday
 /// the app already knows (FR-36; unknown holidays are not claimed either way).
-fn local_day(env: &Env, at: i64) -> Result<((i64, i64), bool), Message> {
+pub fn local_day(env: &Env, at: i64) -> Result<((i64, i64), bool), Message> {
     let date = env.zone.to_local(at).date;
     let range = dates::day_range(date, env.zone).ok_or_else(|| internal("day without a midnight"))?;
     let friday = dates::weekday_from_saturday(dates::days_from_date(date)) == FRIDAY_FROM_SATURDAY;
@@ -486,6 +502,11 @@ pub fn run(
             update(env, call_id, appointment, date.as_ref(), time.as_deref(), *day_part_missing, *doctor, freshness)
         }
         Call::CancelAppointment { appointment } => cancel(env, call_id, appointment),
+        Call::RecordPayment(asked) => payment::start(env, turn, call_id, asked),
+        Call::OpenMemberForm { doctor, full_name, mobile, medical_code } => {
+            let card = member_form::card(turn.user_text, *doctor, full_name.as_deref(), mobile.as_deref(), medical_code.as_deref());
+            Ok(succeeded(call_id, json!({ "status": "shown" }), vec![card]))
+        }
     }
 }
 
@@ -535,6 +556,11 @@ fn matching_patients(
     }
     exact.extend(partial);
     Ok(exact)
+}
+
+/// `name` without the titles before it.
+pub fn without_titles(name: &str) -> String {
+    name.split_whitespace().skip_while(|word| TITLES.contains(&search_key(word).as_str())).collect::<Vec<_>>().join(" ")
 }
 
 /// The colleague's own words for the new-patient form: the searched name if the colleague
@@ -955,7 +981,7 @@ pub fn confirmation(
         PendingAction::Cancel { appointment } => {
             (Action::Cancel, appointment.patient, Some(appointment), appointment.doctor, appointment.scheduled_at)
         }
-        PendingAction::Choose { .. } | PendingAction::ChooseNone => return Err(internal("not a write")),
+        PendingAction::Choose { .. } | PendingAction::ChooseNone | PendingAction::Payment(_) => return Err(internal("not a booking")),
     };
     let checks = match kind {
         Action::Cancel => Checks::default(),
@@ -1002,10 +1028,14 @@ pub enum Decided {
 }
 
 fn denied_decision(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &ToolSpec, missing: &'static str) -> Result<Decided, Message> {
+    let (result, card) = denied_card(env, turn_id, call_id, spec, missing)?;
+    Ok(Decided::Ended { result, card })
+}
+
+/// `denied` for a click: the result and the card.
+pub fn denied_card(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &ToolSpec, missing: &'static str) -> Result<(ToolResult, Card), Message> {
     match denied(env, turn_id, call_id, spec, missing)? {
-        Outcome::Result { result, mut cards, .. } => {
-            Ok(Decided::Ended { result, card: cards.pop().unwrap_or(Card::Denied { permission: missing.to_owned() }) })
-        }
+        Outcome::Result { result, mut cards, .. } => Ok((result, cards.pop().unwrap_or(Card::Denied { permission: missing.to_owned() }))),
         _ => Err(internal("a refusal gives a result")),
     }
 }
@@ -1038,7 +1068,7 @@ pub fn confirm(
         PendingAction::ChooseBook { patient, doctor, at, checks } => (Write::Create { patient, doctor, at }, Action::Create, checks, true),
         PendingAction::Move { appointment, doctor, at, checks } => (Write::Move { appointment, doctor, at }, Action::Move, checks, false),
         PendingAction::Cancel { appointment } => (Write::Cancel { appointment }, Action::Cancel, Checks::default(), false),
-        PendingAction::Choose { .. } | PendingAction::ChooseNone => return Err(internal("not a write")),
+        PendingAction::Choose { .. } | PendingAction::ChooseNone | PendingAction::Payment(_) => return Err(internal("not a booking")),
     };
     let freshness = match (kind, freshness) {
         (Action::Cancel, _) => Freshness::Fresh,
@@ -1176,7 +1206,8 @@ pub fn record_cancelled(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &'sta
         PendingAction::Create { patient, at, checks, .. } => (Some(*patient), None, Some(*at), checks.clash()),
         PendingAction::Move { appointment, at, checks, .. } => (Some(appointment.patient), Some(appointment.id), Some(*at), checks.clash()),
         PendingAction::Cancel { appointment } => (Some(appointment.patient), Some(appointment.id), Some(appointment.scheduled_at), false),
-        PendingAction::Choose { .. } | PendingAction::ChooseBook { .. } | PendingAction::ChooseNone => return Ok(()),
+        PendingAction::Payment(payment::Pending::Record { asked, .. }) => (Some(asked.patient), None, None, false),
+        PendingAction::Choose { .. } | PendingAction::ChooseBook { .. } | PendingAction::ChooseNone | PendingAction::Payment(_) => return Ok(()),
     };
     history::record_action(
         env.db,

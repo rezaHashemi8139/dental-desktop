@@ -5,6 +5,8 @@ mod assistant_access;
 mod assistant_booking;
 mod assistant_dates;
 mod assistant_history;
+mod assistant_member_form;
+mod assistant_payment;
 mod assistant_run;
 mod assistant_server;
 mod assistant_tools;
@@ -107,6 +109,9 @@ struct AuthState {
     assistant: Mutex<assistant::Live>,
     /// When the assistant history was last purged, for the daily purge (`purge_assistant_daily`).
     assistant_purged: Mutex<Option<std::time::Instant>>,
+    /// What the page shows amounts in (`assistant_set_currency`); None until it said so, and for a
+    /// currency no payment can be read in.
+    assistant_currency: Mutex<Option<assistant_payment::Currency>>,
     assistant_server: assistant_server::Link,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
@@ -1329,12 +1334,18 @@ fn with_conversation<T>(
     let key = conversation_id(id)?;
     with_session(&state, |session| {
         let attached = attached_phone(&state, &key);
+        let currency = *state.assistant_currency.lock().unwrap();
         let mut live = state.assistant.lock().unwrap();
         let (result, events) =
-            in_conversation(session, &mut live, caller, attached.as_ref(), &key, calendar, state.watcher.server_now(), work)?;
+            in_conversation(session, &mut live, caller, attached.as_ref(), &key, calendar, state.watcher.server_now(), currency, work)?;
         // Under the lock, so two calls at once keep the order of their events. Nothing here waits.
         for event in events {
-            if let Some(phone) = &attached {
+            // The phone app does not know the payment and form cards yet; its turns cannot make any (assistant_tools.rs).
+            let known = !matches!(
+                event,
+                assistant::Event::Card { card: assistant_run::Card::Payment(_) | assistant_run::Card::MemberForm { .. }, .. }
+            );
+            if let Some(phone) = attached.as_ref().filter(|_| known) {
                 phone.send(phone_channel::ToPhone::Assistant { conversation: id.to_owned(), event: event.clone() });
             }
             let _ = app.emit(ASSISTANT_EVENT, AssistantEvent { conversation: id.to_owned(), event });
@@ -1353,6 +1364,7 @@ fn in_conversation<T>(
     key: &[u8; 16],
     calendar: assistant_dates::Calendar,
     server_now: Option<i64>,
+    currency: Option<assistant_payment::Currency>,
     work: impl FnOnce(&mut assistant::Conversation, &assistant_run::Env) -> Result<T, Message>,
 ) -> Result<(Result<T, Message>, Vec<assistant::Event>), Message> {
     caller.check(session)?;
@@ -1363,11 +1375,13 @@ fn in_conversation<T>(
     let mut env = assistant_run::Env {
         db: &session.db,
         user_id: &session.info.user_id,
+        session: &session.info,
         zone: &zone,
         calendar,
         now,
         server_offset: server_now.map_or(0, |seconds| seconds * 1000 - now),
         origin: caller.origin(),
+        currency,
     };
     let conversations = live.of(&session.info.user_id, session.data_epoch());
     if !conversations.contains_key(key) {
@@ -1483,11 +1497,13 @@ fn new_conversation(state: &AuthState, caller: Caller) -> Result<[u8; 16], Messa
         let env = assistant_run::Env {
             db: &session.db,
             user_id: &session.info.user_id,
+            session: &session.info,
             zone: &zone,
             calendar: assistant_dates::Calendar::Persian,
             now: clock::now_millis(),
             server_offset: 0,
             origin: caller.origin(),
+            currency: None,
         };
         let conversation = assistant::Conversation::new(&env)?;
         let id = conversation.stored_id;
@@ -1555,6 +1571,40 @@ async fn decide_card(
     assistant_drive(app, conversation, calendar, step).await
 }
 
+/// «ثبت دریافتی» on a payment card, with the method and the advance tick picked on it.
+#[tauri::command]
+async fn assistant_pay(
+    app: AppHandle,
+    conversation: String,
+    token: String,
+    click: assistant_payment::PaymentClick,
+    calendar: assistant_dates::Calendar,
+) -> Result<(), Message> {
+    let step = with_conversation(&app, Caller::Desktop, &conversation, calendar, |c, env| c.pay(env, &token, &click))?;
+    assistant_drive(&app, &conversation, calendar, step).await
+}
+
+/// «تغییر در فرم» on a payment card: the page opens the form, and the card stays behind it.
+#[tauri::command]
+async fn assistant_payment_form(
+    app: AppHandle,
+    conversation: String,
+    token: String,
+    method: Option<String>,
+    calendar: assistant_dates::Calendar,
+) -> Result<(), Message> {
+    let step =
+        with_conversation(&app, Caller::Desktop, &conversation, calendar, |c, env| c.payment_form(env, &token, method.as_deref()))?;
+    assistant_drive(&app, &conversation, calendar, step).await
+}
+
+/// The currency the page shows amounts in (src/i18n/currency.ts), told at its start and at every change:
+/// an amount without a unit is read in it.
+#[tauri::command]
+fn assistant_set_currency(state: State<'_, AuthState>, currency: String) {
+    *state.assistant_currency.lock().unwrap() = assistant_payment::Currency::from_id(&currency);
+}
+
 /// «بررسی دوباره»: syncs and shows the waiting card again with the checks read now.
 #[tauri::command]
 async fn assistant_recheck(
@@ -1607,7 +1657,7 @@ fn stop_turn(app: &AppHandle, caller: Caller<'_>, conversation: &str) -> Result<
     Ok(())
 }
 
-/// Undoes the assistant's booking within 5 minutes (FR-28).
+/// Undoes the assistant's booking, or a payment confirmed on its card, within 5 minutes (FR-28, FR-110).
 #[tauri::command]
 fn assistant_undo(app: AppHandle, conversation: String, token: String) -> Result<(), Message> {
     undo_booking(&app, Caller::Desktop, &conversation, &token)
@@ -3124,6 +3174,7 @@ pub fn run() {
                 syncer: sync::Syncer::new(),
                 assistant: Mutex::new(assistant::Live::default()),
                 assistant_purged: Mutex::new(None),
+                assistant_currency: Mutex::new(None),
                 assistant_server,
                 phone: std::sync::OnceLock::new(),
             });
@@ -3204,6 +3255,9 @@ pub fn run() {
             assistant_new_conversation,
             assistant_send,
             assistant_decide,
+            assistant_pay,
+            assistant_payment_form,
+            assistant_set_currency,
             assistant_recheck,
             assistant_retry,
             assistant_stop,
@@ -3443,6 +3497,7 @@ mod tests {
                 &self.conversation,
                 assistant_dates::Calendar::Persian,
                 None,
+                None,
                 |c, env| c.send(env, "سلام", true, localdb::ROLE_MANAGER, PHONE_LANGUAGE, ""),
             )?
             .0
@@ -3541,7 +3596,7 @@ mod tests {
             let guard = connected.session.lock().unwrap();
             let work = |_: &mut assistant::Conversation, env: &assistant_run::Env| Ok(env.origin);
             let calendar = assistant_dates::Calendar::Persian;
-            in_conversation(guard.as_ref().unwrap(), &mut connected.live.lock().unwrap(), caller, None, &connected.conversation, calendar, None, work)
+            in_conversation(guard.as_ref().unwrap(), &mut connected.live.lock().unwrap(), caller, None, &connected.conversation, calendar, None, None, work)
                 .unwrap()
                 .0
                 .unwrap()

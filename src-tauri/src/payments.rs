@@ -130,7 +130,7 @@ fn from_row(row: &Row) -> rusqlite::Result<PaymentRecord> {
     })
 }
 
-fn get(db: &Connection, id: &[u8]) -> Result<Option<PaymentRecord>, Message> {
+pub(crate) fn get(db: &Connection, id: &[u8]) -> Result<Option<PaymentRecord>, Message> {
     db.query_row(&format!("SELECT {COLUMNS} FROM patient_payments WHERE id = ?1"), [id], from_row)
         .optional()
         .map_err(internal)

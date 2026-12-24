@@ -79,7 +79,7 @@ impl Clinic {
         let attached = Some(phone).filter(|phone| phone.conversation() == Some(*key));
         let calendar = assistant_dates::Calendar::Persian;
         let (result, events) =
-            in_conversation(unlocked(guard.as_ref())?, &mut self.live.lock().unwrap(), caller, attached, key, calendar, None, work)?;
+            in_conversation(unlocked(guard.as_ref())?, &mut self.live.lock().unwrap(), caller, attached, key, calendar, None, None, work)?;
         for event in events {
             if let Some(phone) = attached {
                 phone.send(ToPhone::Assistant { conversation: hex::encode(key), event });
