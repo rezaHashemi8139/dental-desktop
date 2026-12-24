@@ -4,10 +4,11 @@
 //! app runs, and completes a handshake only while a colleague is logged in and unlocked.
 //!
 //! - One phone per computer session (FR-16): a new connection replaces the old one.
-//! - The connection ends at once when the session locks, logs out, switches user or ends (FR-17,
-//!   `apply`), when the phone disconnects (FR-18), or 2 minutes after its link dropped (FR-19).
-//!   Within those 2 minutes the phone reconnects with a single-use resume secret (RC-5), and gets the
-//!   frames it missed: they are numbered and kept in memory (`Outbox`).
+//! - The connection ends at once when the session locks, logs out, switches user or ends, when the
+//!   role loses `mobile.use` (FR-17, `apply`), or when either side disconnects it (FR-18, FR-31). A dropped
+//!   link does not end it: the phone, locked or out of reach for hours, comes back with a single-use resume secret
+//!   (FR-19, RC-5) and gets the frames it missed, numbered and kept in memory (`Outbox`), or its
+//!   conversation anew. Away for 5 minutes, it lets go of its conversation (FR-29d).
 //! - Phone password attempts and QR codes follow phone_guard.rs.
 //! - Before a phone is connected: at most `MAX_UNCONNECTED` links, small frames, 10 s for the handshake
 //!   and the first request together (RC-6).
@@ -27,7 +28,9 @@ use zeroize::Zeroizing;
 use crate::lan_channel::ChannelError;
 use crate::message::Message;
 use crate::peer_identity::PeerIdentity;
-use crate::phone_channel::{self, Conversation, FromPhone, Numbered, Password, Receiver, Request, Sender, Status, ToPhone, HANDSHAKE_TIMEOUT};
+use crate::phone_channel::{
+    self, Conversation, FromPhone, Numbered, Password, Receiver, Request, ResumeSecret, Sender, Status, ToPhone, HANDSHAKE_TIMEOUT,
+};
 use crate::phone_guard::{self, LoginGuard, QrFailure, QrGuard};
 use crate::phone_link::Link;
 use crate::secure;
@@ -36,16 +39,15 @@ use crate::secure;
 const PORT: u16 = 47616;
 /// Links not connected yet, at most (RC-6).
 const MAX_UNCONNECTED: usize = 8;
-/// A dropped phone may resume within this (FR-19, `PHONE_RESUME_SECONDS`).
-pub const PHONE_RESUME_SECONDS: u64 = 120;
+/// A phone away this long lets go of its idle conversation (FR-29d, `PHONE_HOLD_MINUTES`).
+const HOLD_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// A connected phone pings every 10 s; silent this long, its link counts as dropped.
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 /// How often the listener and a link waiting for a QR scan look at the state.
 const POLL: Duration = Duration::from_millis(250);
 const QR_POLL: Duration = Duration::from_secs(1);
 const RESUME_SECRET_BYTES: usize = 32;
-/// Frames kept for a phone that drops and resumes: far more than the turns of the resume window
-/// send. A phone further behind gets its conversation from the history instead.
+/// Frames kept for a phone whose link drops. A phone further behind gets its conversation anew instead.
 const KEPT_FRAMES: usize = 256;
 /// Requests of one phone running at the same time, at most.
 const MAX_RUNNING_REQUESTS: usize = 8;
@@ -66,6 +68,7 @@ pub const QR_CANCELLED: &str = "mobile.errors.qrCancelled";
 pub const ENDED_LOCKED: &str = "mobile.ended.locked";
 pub const ENDED_LOST: &str = "mobile.ended.lost";
 pub const ENDED_REPLACED: &str = "mobile.ended.replaced";
+pub const ENDED_BY_COMPUTER: &str = "mobile.ended.byComputer";
 
 /// The role message of FR-7, naming the permission (AC-53, AC-54).
 pub fn role_not_allowed() -> Message {
@@ -81,6 +84,8 @@ pub struct Wanted {
     pub full_name: String,
     /// The session's data epoch: a restore or merge ends the phone session like a new login.
     pub epoch: u64,
+    /// Whether the colleague's stored role has `mobile.use` now; without it a phone session ends (FR-17).
+    pub mobile_allowed: bool,
 }
 
 impl Wanted {
@@ -110,10 +115,10 @@ pub enum Event {
     Connected(Method),
     /// «قطع اتصال» on the phone.
     DisconnectedByPhone,
+    /// «قطع اتصال گوشی» on the computer (FR-31).
+    DisconnectedByComputer,
     /// The desktop session locked, logged out, switched user or ended.
     DisconnectedSessionEnded,
-    /// The link dropped and the phone did not resume within 2 minutes.
-    DisconnectedLost,
     /// `mobile.use` was removed while connected.
     DisconnectedRole,
     Replaced,
@@ -128,8 +133,8 @@ impl Event {
             Event::Connected(Method::Password) => "connected_password",
             Event::Connected(Method::Qr) => "connected_qr",
             Event::DisconnectedByPhone => "disconnected_phone",
+            Event::DisconnectedByComputer => "disconnected_computer",
             Event::DisconnectedSessionEnded => "disconnected_session",
-            Event::DisconnectedLost => "disconnected_lost",
             Event::DisconnectedRole => "disconnected_role",
             Event::Replaced => "replaced",
             Event::PasswordLocked => "password_locked",
@@ -147,14 +152,23 @@ pub struct QrScreen {
     pub seconds: u64,
 }
 
+/// What a phone starts with after a login, or when it comes back holding nothing.
+#[derive(Default)]
+pub struct Opened {
+    /// The conversation it shows (FR-22), already its own (`Phone::show`) unless it is busy here.
+    pub conversation: Option<Conversation>,
+    /// The last frame `conversation` holds already (`Phone::last_seq`, read with it).
+    pub seen: u64,
+}
+
 /// What the bridge needs from the app (lib.rs).
 pub trait Host: Send + Sync + 'static {
     /// Checks `password` against the open session of `user` (never the desktop's counting path).
     fn verify_password(&self, user: &Wanted, password: &str) -> Result<(), Message>;
     /// Whether the session's colleague has `mobile.use` now, read from the stored role.
     fn mobile_allowed(&self) -> bool;
-    /// The phone connected: the conversation it shows (FR-22), attached with `Phone::attach`.
-    fn connected(&self, phone: &Phone) -> Option<Conversation>;
+    /// The phone logged in, or came back holding nothing: what it shows.
+    fn connected(&self, phone: &Phone) -> Opened;
     /// What the phone's screen needs to know of the session now.
     fn status(&self) -> Status;
     /// A request of the connected phone (the assistant's commands). What it shows, then its `Done`
@@ -167,9 +181,13 @@ pub trait Host: Send + Sync + 'static {
     fn show_qr(&self, screen: Option<QrScreen>);
     /// Brings the window with the QR screen to the front, or makes its taskbar button flash (FR-11).
     fn call_attention(&self);
-    /// The phone let go of `conversation` (it disconnected or started another): the desktop may
-    /// continue it, and a card still waiting there is dropped (FR-29b, FR-29d).
+    /// The phone let go of `conversation` (it disconnected, was away too long or shows another): the
+    /// desktop may continue it, and a card still waiting there is dropped (FR-29b, FR-29d).
     fn detached(&self, conversation: [u8; 16]);
+    /// Whether no turn runs in `conversation` and no card waits there that can still be answered.
+    fn is_idle(&self, conversation: [u8; 16]) -> bool;
+    /// The phone shows `Phone::shown`, which is not its own: it gets it unless the desktop is busy in it.
+    fn take_over(&self, phone: &Phone);
 }
 
 /// The phone connected to this computer's session, as the app talks to it.
@@ -193,17 +211,51 @@ impl Phone {
         !self.session.over.load(Ordering::SeqCst) && binding.user_id == user_id && binding.epoch == epoch
     }
 
-    /// The conversation the phone shows, if any.
+    /// The conversation the phone has: the desktop only reads it (FR-29d).
     pub fn conversation(&self) -> Option<[u8; 16]> {
-        *self.session.conversation.lock().unwrap()
+        self.session.shown.lock().unwrap().filter(|shown| shown.held).map(|shown| shown.conversation)
     }
 
-    /// Makes `conversation` the one the phone shows; the previous one is detached. The host is
-    /// called: never while holding the session's lock.
+    /// The conversation on the phone's screen, its own or not.
+    pub fn shown(&self) -> Option<[u8; 16]> {
+        self.session.shown.lock().unwrap().map(|shown| shown.conversation)
+    }
+
+    /// The phone shows `conversation` from now on, as its own when `held`, or nothing. Returns the one it had
+    /// and lets go of, for `let_go`. Calls nobody: safe while holding the session's lock.
+    #[must_use]
+    pub fn show(&self, conversation: Option<[u8; 16]>, held: bool) -> Option<[u8; 16]> {
+        let next = conversation.map(|conversation| Shown { conversation, held });
+        let previous = std::mem::replace(&mut *self.session.shown.lock().unwrap(), next);
+        previous.filter(|previous| previous.held && next != Some(*previous)).map(|previous| previous.conversation)
+    }
+
+    /// Tells the host that the phone no longer has `conversation`. Never while holding the session's lock.
+    pub fn let_go(&self, conversation: Option<[u8; 16]>) {
+        if let Some(conversation) = conversation {
+            self.shared.host.detached(conversation);
+        }
+    }
+
+    /// Makes `conversation` the phone's own; the previous one is let go of. Never while holding the
+    /// session's lock.
     pub fn attach(&self, conversation: [u8; 16]) {
-        let previous = self.session.conversation.lock().unwrap().replace(conversation);
-        if let Some(previous) = previous.filter(|previous| *previous != conversation) {
-            self.shared.host.detached(previous);
+        self.let_go(self.show(Some(conversation), true));
+    }
+
+    /// The number of the last frame so far.
+    pub fn last_seq(&self) -> u64 {
+        self.session.outbox.lock().unwrap().last_seq
+    }
+
+    /// Lets go of the conversation of a phone away for `HOLD_LIMIT`, and gives a phone that is here the
+    /// conversation it waits for (FR-29d, FR-33).
+    fn follow(&self, now: Instant) {
+        let Some(shown) = *self.session.shown.lock().unwrap() else { return };
+        match (shown.held, self.session.is_away(now)) {
+            (true, true) if self.shared.host.is_idle(shown.conversation) => self.let_go(self.session.release(now)),
+            (false, false) => self.shared.host.take_over(self),
+            _ => {}
         }
     }
 
@@ -217,13 +269,40 @@ struct PhoneSession {
     id: u64,
     binding: Binding,
     outbox: Mutex<Outbox>,
-    /// When its link dropped, for the resume window; None while connected.
+    /// Since when its link is down; None while connected.
     dropped_at: Mutex<Option<Instant>>,
-    resume_secret: Mutex<Zeroizing<[u8; RESUME_SECRET_BYTES]>>,
-    conversation: Mutex<Option<[u8; 16]>>,
+    secrets: Mutex<Secrets>,
+    shown: Mutex<Option<Shown>>,
     /// The connection ended (`Shared::finish`): nothing of this phone runs any more.
     over: AtomicBool,
     running: AtomicUsize,
+}
+
+/// The conversation on a phone's screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Shown {
+    conversation: [u8; 16],
+    /// Whether it is the phone's own; otherwise the desktop has it.
+    held: bool,
+}
+
+type Secret = Zeroizing<[u8; RESUME_SECRET_BYTES]>;
+
+/// What a phone comes back with (RC-5).
+struct Secrets {
+    current: Secret,
+    /// The link that carries `current` to the phone; 0: the one of the login.
+    link: u64,
+    /// The one that opened `link`: still good until the phone is heard on it, because the answer may be lost
+    /// with it (FR-19, AC-82). Never after.
+    previous: Option<Secret>,
+}
+
+impl Secrets {
+    /// The secret that `submitted` is, if it still works.
+    fn matching(&self, submitted: &[u8]) -> Option<&Secret> {
+        self.previous.iter().chain([&self.current]).find(|secret| phone_guard::same_secret(submitted, secret.as_slice()))
+    }
 }
 
 /// A request of a phone that is running, for `MAX_RUNNING_REQUESTS`: counted until dropped.
@@ -247,31 +326,54 @@ impl Drop for Running {
 struct Outbox {
     /// The link's number and its queue; None while dropped.
     link: Option<(u64, Link)>,
+    /// The number of the newest link: requests of an earlier one are no longer taken.
+    newest_link: u64,
     last_seq: u64,
     kept: VecDeque<(u64, ToPhone)>,
+    /// The last frame that was dropped because too many were kept.
+    lost_seq: u64,
+    /// The last request taken from the phone, and those not ended yet.
+    last_request: u64,
+    running: Vec<u64>,
     /// The last frame, once the connection ended: a link opened after that gets only this.
     ended: Option<ToPhone>,
 }
 
 impl Outbox {
-    /// Keeps `frame` and queues it on the link; false when the link is broken.
+    /// Keeps `frame` and queues it on the link; false when the link is broken. What the phone only reads is
+    /// not kept: it asks again.
     fn push(&mut self, frame: ToPhone) -> bool {
         if self.ended.is_some() {
             return true;
         }
+        if matches!(frame, ToPhone::Conversations { .. } | ToPhone::Messages { .. }) {
+            return self.link.as_ref().is_none_or(|(_, link)| link.send(&frame));
+        }
+        if let ToPhone::Done { request } | ToPhone::Failed { request, .. } = &frame {
+            self.running.retain(|running| running != request);
+        }
+        if matches!(frame, ToPhone::Conversation(_)) {
+            // It replaces everything shown so far, so of that only answers are still needed.
+            self.kept.retain(|(_, frame)| is_answer(frame));
+        }
         self.last_seq += 1;
         if self.kept.len() == KEPT_FRAMES {
-            self.kept.pop_front();
+            self.lost_seq = self.kept.pop_front().map_or(0, |(seq, _)| seq);
         }
         self.kept.push_back((self.last_seq, frame));
         let (seq, frame) = self.kept.back().expect("just pushed");
         self.link.as_ref().is_none_or(|(_, link)| link.send(&Numbered { seq: *seq, frame }))
     }
 
-    /// Whether every frame after `seq` is still kept.
+    /// Whether every frame after `seq` that is still needed is kept.
     fn reaches_back_to(&self, seq: u64) -> bool {
-        self.last_seq.checked_sub(seq).is_some_and(|missed| missed <= self.kept.len() as u64)
+        (self.lost_seq..=self.last_seq).contains(&seq)
     }
+}
+
+/// Whether `frame` ends a request of the phone.
+fn is_answer(frame: &ToPhone) -> bool {
+    matches!(frame, ToPhone::Done { .. } | ToPhone::Failed { .. })
 }
 
 impl PhoneSession {
@@ -281,26 +383,44 @@ impl PhoneSession {
             binding,
             outbox: Mutex::default(),
             dropped_at: Mutex::default(),
-            resume_secret: Mutex::new(secure::random_bytes()),
-            conversation: Mutex::default(),
+            secrets: Mutex::new(Secrets { current: secure::random_bytes(), link: 0, previous: None }),
+            shown: Mutex::default(),
             over: AtomicBool::new(false),
             running: AtomicUsize::new(0),
         }
     }
 
-    /// Opens link `number` to the phone: `connected` first, then the frames after `seen`. An earlier
-    /// link is cut. A session that ended meanwhile only says so.
-    fn open(&self, number: u64, sender: Sender, connected: &ToPhone, seen: u64) -> std::io::Result<()> {
+    /// Opens link `number` to the phone: `hello` first, then the frames after `seen`, and to a phone that
+    /// shows its conversation anew also every answer kept. An earlier link is cut. A session that ended
+    /// meanwhile only says so.
+    fn open(&self, number: u64, sender: Sender, hello: Hello) -> std::io::Result<()> {
         let link = Link::start(sender)?;
         let mut outbox = self.outbox.lock().unwrap();
         if let Some(ended) = &outbox.ended {
             link.end_with(ended);
             return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
-        link.send(connected);
-        for (seq, frame) in outbox.kept.iter().filter(|(seq, _)| *seq > seen) {
+        // The phone tried again meanwhile and has a newer secret: this link would only cut that one.
+        let secret_link = self.secrets.lock().unwrap().link;
+        if secret_link != 0 && secret_link != number {
+            link.cut();
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        link.send(&ToPhone::Connected {
+            full_name: hello.full_name,
+            computer: hello.computer,
+            resume_secret: hello.resume_secret,
+            resumed: hello.resumed,
+            last_seq: hello.opened.seen,
+            last_request: outbox.last_request,
+            running: outbox.running.clone(),
+            status: hello.status,
+            conversation: hello.opened.conversation,
+        });
+        for (seq, frame) in outbox.kept.iter().filter(|(seq, frame)| *seq > hello.opened.seen || (!hello.resumed && is_answer(frame))) {
             link.send(&Numbered { seq: *seq, frame });
         }
+        outbox.newest_link = number;
         *self.dropped_at.lock().unwrap() = None;
         if let Some((_, earlier)) = outbox.link.replace((number, link)) {
             earlier.cut();
@@ -308,8 +428,8 @@ impl PhoneSession {
         Ok(())
     }
 
-    /// Link `link` ended without the connection ending: the resume window counts from `at` (FR-19).
-    /// Nothing happens if the phone resumed on another link already.
+    /// Link `link` ended at `at` without the connection ending (FR-19). Nothing happens if the phone
+    /// came back on another link already.
     fn dropped(&self, link: u64, at: Instant) {
         let mut outbox = self.outbox.lock().unwrap();
         if outbox.ended.is_some() || outbox.link.as_ref().is_some_and(|(current, _)| *current != link) {
@@ -322,9 +442,32 @@ impl PhoneSession {
         self.dropped_at.lock().unwrap().get_or_insert(at);
     }
 
-    /// Whether its link dropped `PHONE_RESUME_SECONDS` ago or more.
-    fn is_lost(&self, now: Instant) -> bool {
-        self.dropped_at.lock().unwrap().is_some_and(|at| now.duration_since(at) >= Duration::from_secs(PHONE_RESUME_SECONDS))
+    /// Whether its link has been down for `HOLD_LIMIT`.
+    fn is_away(&self, now: Instant) -> bool {
+        self.dropped_at.lock().unwrap().is_some_and(|at| now.duration_since(at) >= HOLD_LIMIT)
+    }
+
+    /// The conversation of a phone still away is no longer its own; it stays the one it shows. Under the lock
+    /// of `dropped_at`, so not while the phone comes back (`renew_secret`).
+    fn release(&self, now: Instant) -> Option<[u8; 16]> {
+        let dropped_at = self.dropped_at.lock().unwrap();
+        dropped_at.filter(|at| now.duration_since(*at) >= HOLD_LIMIT)?;
+        let mut shown = self.shown.lock().unwrap();
+        let held = shown.as_mut().filter(|shown| shown.held)?;
+        held.held = false;
+        Some(held.conversation)
+    }
+
+    /// Takes request `id` that came on `link`; false when the phone has a newer link already and was told that
+    /// this one never arrived.
+    fn take_request(&self, link: u64, id: u64) -> bool {
+        let mut outbox = self.outbox.lock().unwrap();
+        if outbox.ended.is_some() || outbox.newest_link != link {
+            return false;
+        }
+        outbox.last_request = outbox.last_request.max(id);
+        outbox.running.push(id);
+        true
     }
 
     fn send(&self, frame: ToPhone) {
@@ -366,19 +509,37 @@ impl PhoneSession {
     }
 
     fn resume_secret(&self) -> String {
-        hex::encode(self.resume_secret.lock().unwrap().as_slice())
+        hex::encode(self.secrets.lock().unwrap().current.as_slice())
     }
 
-    /// Uses up the resume secret if `submitted` is it, and returns the next one (RC-5): checked and
-    /// replaced under one lock, so it works once even for two links at the same time.
-    fn renew_secret(&self, submitted: &[u8]) -> Option<String> {
-        let mut secret = self.resume_secret.lock().unwrap();
-        if self.is_lost(Instant::now()) || !phone_guard::same_secret(submitted, secret.as_slice()) {
-            return None;
-        }
-        *secret = secure::random_bytes();
-        Some(hex::encode(secret.as_slice()))
+    /// The phone comes back on `link`: the next secret if `submitted` still works (RC-5).
+    fn renew_secret(&self, submitted: &[u8], link: u64) -> Option<String> {
+        let mut secrets = self.secrets.lock().unwrap();
+        let used = secrets.matching(submitted)?.clone();
+        *secrets = Secrets { current: secure::random_bytes(), link, previous: Some(used) };
+        // Back from now on: its conversation is not taken away while its link opens.
+        *self.dropped_at.lock().unwrap() = None;
+        Some(hex::encode(secrets.current.as_slice()))
     }
+
+    /// The phone was heard on `link`, so it has the secret that link brought: only that one works now.
+    fn confirm_secret(&self, link: u64) {
+        let mut secrets = self.secrets.lock().unwrap();
+        if secrets.link == link {
+            secrets.previous = None;
+        }
+    }
+}
+
+/// The first frame of a link, but for what only the outbox knows.
+struct Hello {
+    full_name: String,
+    computer: String,
+    resume_secret: String,
+    /// The phone keeps its screen; otherwise it shows `opened`.
+    resumed: bool,
+    status: Status,
+    opened: Opened,
 }
 
 #[derive(Default)]
@@ -389,6 +550,8 @@ struct State {
     /// The link whose QR code «انصراف» burnt, until it is told.
     qr_cancelled_link: Option<u64>,
     session: Option<Arc<PhoneSession>>,
+    /// The session that ended last, and why: a phone that was away learns it (FR-17).
+    last_ended: Option<(Arc<PhoneSession>, Option<Message>)>,
 }
 
 struct Shared {
@@ -444,29 +607,36 @@ impl PhoneBridge {
     }
 
     /// Matches the bridge to the open session (None: logged out or locked). A session that is no
-    /// longer the same ends at once (FR-17), as does the QR screen. Called every second, it also
-    /// closes an expired QR code and a phone whose resume window is over. Never waits for a phone's
-    /// network. Calls the host, so never while holding the session's lock.
+    /// longer the same, or whose role lost `mobile.use`, ends at once (FR-17), as does the QR screen. Called
+    /// every second, it also closes an expired QR code and moves conversations between the phone and the
+    /// desktop (`Phone::follow`). Never waits for a phone's network. Calls the host, so never while holding
+    /// the session's lock.
     pub fn apply(&self, wanted: Option<Wanted>) {
-        let now = Instant::now();
-        let (ended, lost, qr_closed) = {
+        self.apply_at(wanted, Instant::now());
+    }
+
+    fn apply_at(&self, wanted: Option<Wanted>, now: Instant) {
+        let (ended, not_allowed, qr_closed) = {
             let mut state = self.shared.state.lock().unwrap();
             let binding = wanted.as_ref().map(Wanted::binding);
             let ended = state.session.take_if(|session| binding.as_ref() != Some(&session.binding));
-            let lost = state.session.take_if(|session| session.is_lost(now));
+            let not_allowed = state.session.take_if(|_| wanted.as_ref().is_some_and(|wanted| !wanted.mobile_allowed));
             let same_user = matches!((&state.wanted, &wanted), (Some(old), Some(new)) if old.binding() == new.binding());
             let qr_closed = if same_user { state.qr.expire(now) } else { state.qr.burn() };
             state.wanted = wanted;
-            (ended, lost, qr_closed)
+            (ended, not_allowed, qr_closed)
         };
         if let Some(session) = ended {
             self.shared.finish(&session, Some(Message::new(ENDED_LOCKED)), Event::DisconnectedSessionEnded);
         }
-        if let Some(session) = lost {
-            self.shared.finish(&session, None, Event::DisconnectedLost);
+        if let Some(session) = not_allowed {
+            self.shared.finish(&session, Some(role_not_allowed()), Event::DisconnectedRole);
         }
         if qr_closed {
             self.shared.close_qr_screen();
+        }
+        if let Some(phone) = self.phone() {
+            phone.follow(now);
         }
     }
 
@@ -483,10 +653,17 @@ impl PhoneBridge {
         }
     }
 
-    /// The phone connected now, if any (also during its resume window).
+    /// The phone of the open session, if any, also while it is away.
     pub fn phone(&self) -> Option<Phone> {
         let session = self.shared.state.lock().unwrap().session.clone()?;
         Some(Phone { session, shared: Arc::clone(&self.shared) })
+    }
+
+    /// «قطع اتصال گوشی» on the computer (FR-31): linked or away, the phone comes back only with a login.
+    pub fn disconnect(&self) {
+        if let Some(phone) = self.phone() {
+            self.shared.end_session(phone.session.id, Some(Message::new(ENDED_BY_COMPUTER)), Event::DisconnectedByComputer);
+        }
     }
 
     /// «انصراف» on the computer's QR screen (FR-13).
@@ -678,23 +855,23 @@ impl Shared {
         }
     }
 
-    /// FR-19: the phone comes back within 2 minutes with the single-use secret. Its earlier link may
-    /// still look open here: the phone notices a lost Wi-Fi first.
+    /// FR-19: the phone comes back with its secret, however long it was away. Its earlier link may still
+    /// look open here: the phone notices a lost Wi-Fi first.
     #[allow(clippy::too_many_arguments)]
     fn resume(
         self: &Arc<Self>,
         wanted: &Wanted,
-        secret: &str,
-        last_seq: u64,
+        secret: &ResumeSecret,
+        last_seq: Option<u64>,
         link: u64,
         mut sender: Sender,
         receiver: Receiver,
         counted: &mut Unconnected,
     ) -> Result<(), ChannelError> {
-        let submitted = Zeroizing::new(hex::decode(secret.trim()).unwrap_or_default());
+        let submitted = Zeroizing::new(hex::decode(secret.expose()).unwrap_or_default());
         let session = self.state.lock().unwrap().session.clone().filter(|session| session.binding == wanted.binding());
-        let Some((session, resume_secret)) = session.and_then(|session| session.renew_secret(&submitted).map(|next| (session, next))) else {
-            let _ = sender.send(&ToPhone::Refused { message: Message::new(ENDED_LOST) });
+        let Some((session, resume_secret)) = session.and_then(|session| session.renew_secret(&submitted, link).map(|next| (session, next))) else {
+            let _ = sender.send(&ToPhone::Refused { message: self.end_reason(&submitted) });
             sender.shutdown();
             return Ok(());
         };
@@ -706,14 +883,18 @@ impl Shared {
             return Ok(());
         }
         let phone = Phone { session, shared: Arc::clone(self) };
-        let (reaches, newest) = {
-            let outbox = phone.session.outbox.lock().unwrap();
-            (outbox.reaches_back_to(last_seq), outbox.last_seq)
-        };
-        // Too far behind: the conversation from the history, then only what comes after it.
-        let (conversation, seen) = if reaches { (None, last_seq) } else { (self.host.connected(&phone), newest) };
-        let connected = self.connected_frame(wanted, resume_secret, true, conversation);
-        self.serve_phone(&phone, link, sender, receiver, counted, &connected, seen)
+        // Too far behind, or holding nothing any more: its conversation anew.
+        let seen = last_seq.filter(|seen| phone.session.outbox.lock().unwrap().reaches_back_to(*seen));
+        let opened = seen.map_or_else(|| self.host.connected(&phone), |seen| Opened { seen, ..Opened::default() });
+        let hello = self.hello(wanted, resume_secret, seen.is_some(), opened);
+        self.serve_phone(&phone, link, sender, receiver, counted, hello)
+    }
+
+    /// Why the session of a phone with this secret ended, as far as this computer still knows.
+    fn end_reason(&self, submitted: &[u8]) -> Message {
+        let state = self.state.lock().unwrap();
+        let ended = state.last_ended.as_ref().filter(|(session, _)| session.secrets.lock().unwrap().matching(submitted).is_some());
+        ended.and_then(|(_, reason)| reason.clone()).unwrap_or_else(|| Message::new(ENDED_LOST))
     }
 
     /// A phone logged in: replaces the session's earlier phone (FR-16) and serves it.
@@ -750,25 +931,18 @@ impl Shared {
         }
         self.host.record(&wanted.user_id, Event::Connected(method));
         let phone = Phone { session, shared: Arc::clone(self) };
-        let conversation = self.host.connected(&phone);
-        let connected = self.connected_frame(wanted, phone.session.resume_secret(), false, conversation);
-        self.serve_phone(&phone, link, sender, receiver, counted, &connected, 0)
+        let opened = self.host.connected(&phone);
+        let hello = self.hello(wanted, phone.session.resume_secret(), false, opened);
+        self.serve_phone(&phone, link, sender, receiver, counted, hello)
     }
 
-    fn connected_frame(&self, wanted: &Wanted, resume_secret: String, resumed: bool, conversation: Option<Conversation>) -> ToPhone {
-        ToPhone::Connected {
-            full_name: wanted.full_name.clone(),
-            computer: self.computer.clone(),
-            resume_secret,
-            resumed,
-            status: self.host.status(),
-            conversation,
-        }
+    fn hello(&self, wanted: &Wanted, resume_secret: String, resumed: bool, opened: Opened) -> Hello {
+        let (full_name, computer) = (wanted.full_name.clone(), self.computer.clone());
+        Hello { full_name, computer, resume_secret, resumed, status: self.host.status(), opened }
     }
 
     /// Serves a connected phone on `link` until the link ends. Dropped without an end, the phone
-    /// session is kept for the resume window (FR-19).
-    #[allow(clippy::too_many_arguments)]
+    /// session stays (FR-19).
     fn serve_phone(
         &self,
         phone: &Phone,
@@ -776,16 +950,15 @@ impl Shared {
         sender: Sender,
         mut receiver: Receiver,
         counted: &mut Unconnected,
-        connected: &ToPhone,
-        seen: u64,
+        hello: Hello,
     ) -> Result<(), ChannelError> {
         receiver.connected();
         counted.release();
-        if let Err(e) = phone.session.open(link, sender, connected, seen) {
+        if let Err(e) = phone.session.open(link, sender, hello) {
             phone.session.dropped(link, Instant::now());
             return Err(e.into());
         }
-        if let Some(dropped_at) = self.read_loop(phone, receiver) {
+        if let Some(dropped_at) = self.read_loop(phone, link, receiver) {
             phone.session.dropped(link, dropped_at);
         }
         Ok(())
@@ -793,16 +966,20 @@ impl Shared {
 
     /// Runs a connected phone's requests until its link ends; returns when the link dropped, None if
     /// the phone disconnected.
-    fn read_loop(&self, phone: &Phone, mut receiver: Receiver) -> Option<Instant> {
+    fn read_loop(&self, phone: &Phone, link: u64, mut receiver: Receiver) -> Option<Instant> {
         let mut heard = Instant::now();
         loop {
-            match receiver.receive_by::<Request>(heard + SILENCE_LIMIT) {
+            let received = receiver.receive_by::<Request>(heard + SILENCE_LIMIT);
+            if received.is_ok() {
+                phone.session.confirm_secret(link);
+            }
+            match received {
                 Ok(Request { frame: FromPhone::Ping, .. }) => phone.session.pong(),
                 Ok(Request { frame: FromPhone::Disconnect, .. }) => {
                     self.end_session(phone.session.id, None, Event::DisconnectedByPhone);
                     return None;
                 }
-                Ok(request) if request.frame.is_pre_login() => return Some(Instant::now()),
+                Ok(request) if request.frame.is_pre_login() || !phone.session.take_request(link, request.id) => return Some(Instant::now()),
                 Ok(request) => match Running::start(&phone.session) {
                     Some(running) => self.host.request(phone.clone(), request, running),
                     None => phone.send(ToPhone::Failed { request: request.id, message: Message::new(BUSY) }),
@@ -825,13 +1002,14 @@ impl Shared {
 
     /// Closes a session already taken out of the state: tells the phone, logs, lets go of its
     /// conversation. Returns its link, still ending.
-    fn finish(&self, session: &PhoneSession, message: Option<Message>, event: Event) -> Option<Link> {
+    fn finish(&self, session: &Arc<PhoneSession>, message: Option<Message>, event: Event) -> Option<Link> {
         session.over.store(true, Ordering::SeqCst);
+        self.state.lock().unwrap().last_ended = Some((Arc::clone(session), message.clone()));
         let link = session.close(message);
         self.host.record(&session.binding.user_id, event);
-        let conversation = session.conversation.lock().unwrap().take();
-        if let Some(conversation) = conversation {
-            self.host.detached(conversation);
+        let shown = session.shown.lock().unwrap().take();
+        if let Some(shown) = shown.filter(|shown| shown.held) {
+            self.host.detached(shown.conversation);
         }
         link
     }
@@ -890,6 +1068,9 @@ pub mod tests {
         hold: AtomicBool,
         running: Mutex<Vec<Running>>,
         attention: AtomicUsize,
+        /// A turn runs or a card waits in the phone's conversation.
+        busy: AtomicBool,
+        taken_over: AtomicUsize,
     }
 
     impl Host for FakeHost {
@@ -900,9 +1081,9 @@ pub mod tests {
         fn mobile_allowed(&self) -> bool {
             !self.denied.load(Ordering::SeqCst)
         }
-        fn connected(&self, phone: &Phone) -> Option<Conversation> {
+        fn connected(&self, phone: &Phone) -> Opened {
             phone.attach([4; 16]);
-            None
+            Opened { conversation: Some(Conversation::empty("04".repeat(16))), seen: phone.last_seq() }
         }
         fn status(&self) -> Status {
             Status::default()
@@ -926,6 +1107,13 @@ pub mod tests {
         fn detached(&self, conversation: [u8; 16]) {
             self.detached.lock().unwrap().push(conversation);
         }
+        fn is_idle(&self, _: [u8; 16]) -> bool {
+            !self.busy.load(Ordering::SeqCst)
+        }
+        fn take_over(&self, phone: &Phone) {
+            self.taken_over.fetch_add(1, Ordering::SeqCst);
+            phone.attach(phone.shown().unwrap());
+        }
     }
 
     pub fn wanted(user: u8, epoch: u64) -> Wanted {
@@ -936,6 +1124,7 @@ pub mod tests {
             user_id: hex::encode(&identity.certificate.user_id),
             identity,
             epoch,
+            mobile_allowed: true,
         }
     }
 
@@ -965,9 +1154,9 @@ pub mod tests {
         fn request(&mut self, id: u64, frame: FromPhone) {
             self.sender.send(&Request { id, frame }).unwrap();
         }
-        fn resume(address: SocketAddr, secret: &str, last_seq: u64) -> (TestPhone, serde_json::Value) {
+        fn resume(address: SocketAddr, secret: &str, last_seq: impl Into<Option<u64>>) -> (TestPhone, serde_json::Value) {
             let mut phone = Self::open(address).unwrap();
-            phone.send(&FromPhone::Resume { secret: secret.into(), last_seq });
+            phone.send(&FromPhone::Resume { secret: secret.into(), last_seq: last_seq.into() });
             let answer = phone.next();
             (phone, answer)
         }
@@ -1108,40 +1297,200 @@ pub mod tests {
         assert_eq!(host.checked.load(Ordering::SeqCst), 0);
     }
 
-    /// AC-44, AC-65: a dropped phone resumes with its secret once; an old secret does not work.
+    /// The secret of a `connected` frame.
+    fn secret(connected: &serde_json::Value) -> String {
+        connected["resumeSecret"].as_str().unwrap().to_owned()
+    }
+
+    fn drop_link(bridge: &PhoneBridge, phone: TestPhone) {
+        phone.sender.shutdown();
+        wait_for(|| bridge.phone().is_some_and(|p| p.session.dropped_at.lock().unwrap().is_some()));
+    }
+
+    /// AC-44, AC-65: a dropped phone resumes with its secret. Once it was heard with the new one, the old one is dead.
     #[test]
-    fn a_dropped_phone_resumes_once_with_its_secret() {
+    fn a_dropped_phone_resumes_with_its_secret() {
         let (bridge, _, address) = bridge();
         bridge.apply(Some(wanted(10, 1)));
         let (phone, answer) = TestPhone::login(address, "user10", PASSWORD);
-        let secret = answer["resumeSecret"].as_str().unwrap().to_owned();
-        phone.sender.shutdown();
-        wait_for(|| bridge.phone().is_some_and(|p| p.session.dropped_at.lock().unwrap().is_some()));
+        let first = secret(&answer);
+        drop_link(&bridge, phone);
 
-        let (_resumed, answer) = TestPhone::resume(address, &secret, 0);
+        let (mut resumed, answer) = TestPhone::resume(address, &first, 0);
         assert_eq!((answer["type"].as_str(), answer["resumed"].as_bool()), (Some("connected"), Some(true)));
-        assert_ne!(answer["resumeSecret"].as_str().unwrap(), secret, "a new secret each time");
+        let second = secret(&answer);
+        assert_ne!(second, first, "a new secret each time");
         assert!(bridge.phone().unwrap().conversation() == Some([4; 16]), "the same phone session");
+        resumed.send(&FromPhone::Ping);
+        assert_eq!(resumed.next()["type"], "pong");
 
-        assert_eq!(TestPhone::resume(address, &secret, 0).1["message"]["key"], ENDED_LOST);
+        assert_eq!(TestPhone::resume(address, &first, 0).1["message"]["key"], ENDED_LOST);
         assert_eq!(TestPhone::resume(address, &"00".repeat(RESUME_SECRET_BYTES), 0).1["message"]["key"], ENDED_LOST);
+        resumed.send(&FromPhone::Ping);
+        assert_eq!(resumed.next()["type"], "pong", "neither disturbs the phone");
+        assert_eq!(TestPhone::resume(address, &second, 0).1["type"], "connected");
     }
 
-    /// AC-65: two links with the same secret at the same time: one resumes.
+    /// AC-82: the link breaks after the computer took the secret, before the phone got the answer: the same
+    /// secret works again, and only the last answer counts.
     #[test]
-    fn a_resume_secret_works_once_even_in_parallel() {
+    fn a_lost_answer_does_not_lock_the_phone_out() {
+        let (bridge, _, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let (phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        let first = secret(&answer);
+        drop_link(&bridge, phone);
+
+        let lost = secret(&TestPhone::resume(address, &first, 0).1);
+        let (mut resumed, answer) = TestPhone::resume(address, &first, 0);
+        assert_eq!(answer["type"], "connected");
+        assert_eq!(TestPhone::resume(address, &lost, 0).1["message"]["key"], ENDED_LOST, "nobody confirmed this one");
+        resumed.send(&FromPhone::Ping);
+        assert_eq!(resumed.next()["type"], "pong");
+        assert_eq!(TestPhone::resume(address, &first, 0).1["message"]["key"], ENDED_LOST);
+        assert_eq!(TestPhone::resume(address, &secret(&answer), 0).1["type"], "connected");
+    }
+
+    /// AC-73, FR-19: no time limit of its own: after 6 hours away the phone comes back, holding nothing, and
+    /// gets its conversation anew.
+    #[test]
+    fn a_phone_comes_back_after_hours() {
+        let (bridge, host, address) = bridge();
+        let user = wanted(10, 1);
+        bridge.apply(Some(user.clone()));
+        let (mut phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        phone.request(1, FromPhone::Stop);
+        assert_eq!(phone.next()["type"], "done");
+        drop_link(&bridge, phone);
+        for hours in 1..=6 {
+            bridge.apply_at(Some(user.clone()), Instant::now() + Duration::from_secs(hours * 3600));
+        }
+        let (mut resumed, answer) = TestPhone::resume(address, &secret(&answer), None);
+        assert_eq!((answer["type"].as_str(), answer["resumed"].as_bool()), (Some("connected"), Some(false)));
+        assert_eq!((answer["conversation"]["state"].as_str(), answer["lastSeq"].as_u64()), (Some("open"), Some(1)));
+        assert_eq!((answer["lastRequest"].as_u64(), answer["running"].as_array().unwrap().len()), (Some(1), 0));
+        assert_eq!(resumed.next()["request"], 1, "every answer again, in case it was lost");
+        let events = host.events.lock().unwrap().clone();
+        assert_eq!(events, [Event::Connected(Method::Password)], "drops and returns are not logged (AC-69)");
+    }
+
+    /// FR-29d, AC-77: away for 5 minutes, the phone lets go of an idle conversation; not while a turn runs or a card
+    /// waits. When it is back, it gets it again.
+    #[test]
+    fn a_phone_away_for_five_minutes_lets_go_of_its_conversation() {
+        let (bridge, host, address) = bridge();
+        let user = wanted(10, 1);
+        let after = |minutes: u64| bridge.apply_at(Some(user.clone()), Instant::now() + Duration::from_secs(minutes * 60));
+        after(0);
+        let (phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        after(60);
+        assert!(bridge.phone().unwrap().conversation().is_some(), "connected: never");
+        drop_link(&bridge, phone);
+        after(4);
+        assert!(bridge.phone().unwrap().conversation().is_some());
+        host.busy.store(true, Ordering::SeqCst);
+        after(6);
+        assert!(bridge.phone().unwrap().conversation().is_some());
+        host.busy.store(false, Ordering::SeqCst);
+        after(6);
+        assert_eq!((bridge.phone().unwrap().conversation(), bridge.phone().unwrap().shown()), (None, Some([4; 16])));
+        assert_eq!(*host.detached.lock().unwrap(), [[4; 16]]);
+        assert_eq!(host.taken_over.load(Ordering::SeqCst), 0, "not while it is away");
+
+        // It kept its screen: the conversation becomes its own again at the next look.
+        let _resumed = TestPhone::resume(address, &secret(&answer), 0);
+        after(0);
+        assert_eq!((host.taken_over.load(Ordering::SeqCst), bridge.phone().unwrap().conversation()), (1, Some([4; 16])));
+    }
+
+    /// AC-78, FR-17: what ended the session while the phone was away is told on its next try, only to that phone.
+    #[test]
+    fn a_phone_learns_why_its_session_ended() {
+        let (bridge, _, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let (phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        let first = secret(&answer);
+        drop_link(&bridge, phone);
+        bridge.apply(None);
+        assert_eq!(TestPhone::open(address).err().as_deref(), Some("NoAccount"));
+        bridge.apply(Some(wanted(10, 1)));
+        assert_eq!(TestPhone::resume(address, &first, None).1["message"]["key"], ENDED_LOCKED);
+        assert_eq!(TestPhone::resume(address, &"00".repeat(RESUME_SECRET_BYTES), None).1["message"]["key"], ENDED_LOST);
+
+        let (_replaced, answer) = TestPhone::login(address, "user10", PASSWORD);
+        let _another = TestPhone::login(address, "user10", PASSWORD);
+        assert_eq!(TestPhone::resume(address, &secret(&answer), None).1["message"]["key"], ENDED_REPLACED);
+        assert_eq!(TestPhone::resume(address, &first, None).1["message"]["key"], ENDED_LOST, "only the last one is kept");
+    }
+
+    /// AC-81: «قطع اتصال گوشی» on the computer ends the phone at once, linked or away; only a login brings it back.
+    #[test]
+    fn the_computer_disconnects_the_phone() {
+        let (bridge, host, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let (mut phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        bridge.disconnect();
+        assert_eq!(phone.next()["message"]["key"], ENDED_BY_COMPUTER);
+        assert!(bridge.phone().is_none());
+        assert_eq!(*host.detached.lock().unwrap(), [[4; 16]], "the desktop can continue the conversation");
+        assert!(host.events.lock().unwrap().contains(&Event::DisconnectedByComputer));
+        assert_eq!(TestPhone::resume(address, &secret(&answer), None).1["message"]["key"], ENDED_BY_COMPUTER);
+        bridge.disconnect();
+        assert_eq!(host.events.lock().unwrap().len(), 2, "nothing to disconnect");
+    }
+
+    /// AC-54: saving the role without `mobile.use` ends the phone within the next second, asked or not.
+    #[test]
+    fn a_role_without_mobile_use_ends_the_phone() {
+        let (bridge, host, address) = bridge();
+        let user = wanted(10, 1);
+        bridge.apply(Some(user.clone()));
+        let (mut phone, _) = TestPhone::login(address, "user10", PASSWORD);
+        bridge.apply(Some(Wanted { mobile_allowed: false, ..user }));
+        assert_eq!(phone.next()["message"]["key"], ROLE_NOT_ALLOWED);
+        assert!(bridge.phone().is_none());
+        assert!(host.events.lock().unwrap().contains(&Event::DisconnectedRole));
+    }
+
+    /// A renewed certificate of the same key keeps the phone (spec-changes-d136, section 5).
+    #[test]
+    fn a_renewed_certificate_keeps_the_phone() {
+        let (bridge, _, address) = bridge();
+        let mut user = wanted(10, 1);
+        bridge.apply(Some(user.clone()));
+        let (mut phone, _) = TestPhone::login(address, "user10", PASSWORD);
+        user.identity.certificate.expires_at.as_mut().unwrap().seconds += 86_400;
+        user.identity.signed.signature = vec![1; 64];
+        bridge.apply(Some(user));
+        phone.send(&FromPhone::Ping);
+        assert_eq!(phone.next()["type"], "pong");
+    }
+
+    /// AC-65: several links with the same secret at the same time, as after a lost answer: one phone stays.
+    #[test]
+    fn a_resume_secret_leaves_one_link() {
         let (bridge, _, address) = bridge();
         bridge.apply(Some(wanted(10, 1)));
         let (_phone, answer) = TestPhone::login(address, "user10", PASSWORD);
-        let secret = answer["resumeSecret"].as_str().unwrap().to_owned();
+        let first = secret(&answer);
         let links: Vec<_> = (0..4)
             .map(|_| {
-                let secret = secret.clone();
-                thread::spawn(move || TestPhone::resume(address, &secret, 0))
+                let secret = first.clone();
+                thread::spawn(move || {
+                    let mut phone = TestPhone::open(address).unwrap();
+                    phone.send(&FromPhone::Resume { secret: secret.as_str().into(), last_seq: Some(0) });
+                    // No answer when the next link came first.
+                    phone.receiver.receive::<serde_json::Value>(Duration::from_secs(5)).ok().map(|_| phone)
+                })
             })
             .collect();
-        let answers: Vec<_> = links.into_iter().map(|link| link.join().unwrap()).collect();
-        assert_eq!(answers.iter().filter(|(_, answer)| answer["type"] == "connected").count(), 1);
+        let mut links: Vec<_> = links.into_iter().filter_map(|link| link.join().unwrap()).collect();
+        let served = links.iter_mut().filter_map(|link| {
+            link.sender.send(&FromPhone::Ping).ok()?;
+            link.receiver.receive::<serde_json::Value>(Duration::from_secs(5)).ok()
+        });
+        assert_eq!(served.count(), 1);
+        assert_eq!(TestPhone::resume(address, &first, 0).1["message"]["key"], ENDED_LOST, "confirmed: never again");
     }
 
     /// AC-36, AC-45: the phone lost its Wi-Fi before this computer noticed; it resumes at once, gets
@@ -1160,7 +1509,7 @@ pub mod tests {
         wait_for(|| bridge.phone().unwrap().session.outbox.lock().unwrap().last_seq == 3);
 
         let (mut resumed, answer) = TestPhone::resume(address, &secret, 1);
-        assert_eq!(answer["type"], "connected");
+        assert_eq!((answer["type"].as_str(), answer["lastRequest"].as_u64()), (Some("connected"), Some(3)));
         for request in [2, 3] {
             let missed = resumed.next();
             assert_eq!((missed["seq"].as_u64(), missed["request"].as_u64()), (Some(request), Some(request)));
@@ -1180,25 +1529,29 @@ pub mod tests {
         }
         assert_eq!(outbox.kept.len(), KEPT_FRAMES);
         assert!(!outbox.reaches_back_to(0) && outbox.reaches_back_to(1));
+
+        // A conversation replaces what was shown before it; the answers stay.
+        outbox.push(ToPhone::Connectivity { offline: false });
+        outbox.push(ToPhone::Conversation(Conversation::empty("04".into())));
+        assert_eq!(outbox.kept.len(), KEPT_FRAMES);
+        assert!(!outbox.kept.iter().any(|(_, frame)| matches!(frame, ToPhone::Connectivity { .. })));
+        assert!(outbox.reaches_back_to(outbox.last_seq - 2));
     }
 
-    /// FR-19, AC-65: 2 minutes after the drop the secret is dead and the connection is over.
+    /// What a phone sent on a link it already replaced never runs: it was told that it did not arrive.
     #[test]
-    fn the_resume_window_ends() {
-        let (bridge, host, address) = bridge();
-        let user = wanted(10, 1);
-        bridge.apply(Some(user.clone()));
-        let (phone, answer) = TestPhone::login(address, "user10", PASSWORD);
-        phone.sender.shutdown();
-        wait_for(|| bridge.phone().is_some_and(|p| p.session.dropped_at.lock().unwrap().is_some()));
-        let long_ago = Instant::now().checked_sub(Duration::from_secs(PHONE_RESUME_SECONDS)).unwrap();
-        *bridge.phone().unwrap().session.dropped_at.lock().unwrap() = Some(long_ago);
-
-        let secret = answer["resumeSecret"].as_str().unwrap();
-        assert_eq!(TestPhone::resume(address, secret, 0).1["message"]["key"], ENDED_LOST);
-        bridge.apply(Some(user));
-        assert!(bridge.phone().is_none());
-        assert!(host.events.lock().unwrap().contains(&Event::DisconnectedLost));
+    fn requests_of_an_earlier_link_are_not_taken() {
+        let (bridge, _, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let (_phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        let session = bridge.phone().unwrap().session;
+        wait_for(|| session.outbox.lock().unwrap().link.is_some());
+        let first = session.outbox.lock().unwrap().newest_link;
+        assert!(session.take_request(first, 1));
+        let (_resumed, answer) = TestPhone::resume(address, &secret(&answer), 0);
+        assert_eq!((answer["lastRequest"].as_u64(), answer["running"][0].as_u64()), (Some(1), Some(1)));
+        assert!(!session.take_request(first, 2));
+        assert_eq!(session.outbox.lock().unwrap().last_request, 1);
     }
 
     /// FR-17: a phone still opening its link, or a request still running, when the session ends gets
@@ -1219,7 +1572,8 @@ pub mod tests {
 
         bridge.apply(Some(wanted(11, 1)));
         let late = TestPhone::open(address).unwrap();
-        assert!(running.session.open(99, late.sender, &ToPhone::Pong, 0).is_err());
+        let hello = bridge.shared.hello(&wanted(10, 1), String::new(), true, Opened::default());
+        assert!(running.session.open(99, late.sender, hello).is_err());
         assert!(running.session.outbox.lock().unwrap().link.is_none());
     }
 
@@ -1408,7 +1762,7 @@ pub mod tests {
             connected.send(ToPhone::Failed { request: 0, message: Message::new(text.clone()) });
         }
         wait_for(|| connected.session.dropped_at.lock().unwrap().is_some());
-        assert!(bridge.phone().is_some(), "kept for the resume window");
+        assert!(bridge.phone().is_some(), "it may come back");
     }
 
     /// AC-66, SEC D-1: a device sending one byte at a time, in the handshake or in its first request,

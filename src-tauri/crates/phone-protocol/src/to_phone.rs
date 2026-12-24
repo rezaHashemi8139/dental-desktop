@@ -6,6 +6,17 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::channel::ResumeSecret;
+
+/// A frame with its number in the phone session, if it has one: only those are sent again to a phone
+/// that comes back (`FromPhone::Resume`).
+#[derive(Deserialize)]
+pub struct Numbered {
+    pub seq: Option<u64>,
+    #[serde(flatten)]
+    pub frame: ToPhone,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ToPhone {
@@ -14,6 +25,8 @@ pub enum ToPhone {
     Refused { message: Message },
     Connected(Connected),
     Conversation(Conversation),
+    Conversations { request: u64, items: Vec<Listed>, more: bool },
+    Messages { request: u64, #[serde(flatten)] part: Part },
     Assistant { conversation: String, event: Event },
     Done { request: u64 },
     Failed { request: u64, message: Message },
@@ -31,11 +44,18 @@ pub struct Welcome {
     pub accepts_media: bool,
 }
 
-/// `resumeSecret` is left out until the phone resumes a dropped link.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connected {
     pub computer: String,
+    pub resume_secret: ResumeSecret,
+    /// The phone keeps its screen, and the frames it missed follow. Otherwise it shows `conversation`.
+    pub resumed: bool,
+    /// The last numbered frame that `conversation` or the phone's screen has already.
+    pub last_seq: u64,
+    /// The last request the computer took from this phone, 0 for none, and those of them not ended yet.
+    pub last_request: u64,
+    pub running: Vec<u64>,
     pub offline: bool,
     pub can_create_patients: bool,
     pub conversation: Option<Conversation>,
@@ -49,24 +69,64 @@ pub struct Message {
     pub params: Map<String, Value>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// A conversation with its newest messages, then the events of the turns still live.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Conversation {
     pub id: String,
-    pub messages: Vec<StoredMessage>,
+    pub state: ConversationState,
+    #[serde(flatten)]
+    pub part: Part,
+    pub live: Vec<Event>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// What the phone may do in a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationState {
+    Open,
+    /// It takes no more messages (desktop FR-16).
+    Ended,
+    /// A turn runs or a card waits on the computer: read-only until the computer sends it again.
+    Busy,
+    /// It is no longer on the computer.
+    Gone,
+}
+
+/// Messages in a row, oldest first.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Part {
+    pub messages: Vec<StoredMessage>,
+    /// The number of the first one.
+    pub from: i64,
+    /// Whether there are earlier ones.
+    pub more: bool,
+}
+
+/// A row of the list of conversations.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listed {
+    pub id: String,
+    /// The start of the first message; empty if it had no text.
+    pub title: String,
+    /// Unix milliseconds.
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredMessage {
     pub kind: String,
     pub text: String,
+    pub images: u32,
+    pub voice_notes: u32,
     pub tool: String,
     pub outcome: String,
     /// Unix milliseconds.
     pub created_at: i64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
     Sent { text: String },
@@ -77,7 +137,7 @@ pub enum Event {
     Ended,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Patient {
     pub id: String,
@@ -90,34 +150,34 @@ pub struct Patient {
 }
 
 /// Unix milliseconds, and the doctor's name.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Slot {
     pub at: i64,
     pub doctor_name: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Appointment {
     pub id: String,
     pub patient: Patient,
     pub slot: Slot,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Alert {
     pub severity: String,
     pub title: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Clash {
     Doctor { slot: Slot, patient_name: String, file_number: Option<i64>, taken: Vec<i64> },
     Patient { slot: Slot },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ChooserRow {
     pub token: String,
     pub patient: Patient,
@@ -125,7 +185,7 @@ pub struct ChooserRow {
     pub warnings: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Action {
     Create,
@@ -134,7 +194,7 @@ pub enum Action {
     Undo,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Card {
     Patient { patient: Patient, alerts: Vec<Alert> },

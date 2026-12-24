@@ -2,7 +2,8 @@
 //! moved to `crates/phone-protocol` (SEC-022, S-2). Both ends of a link use the same code, so a
 //! round-trip test would not notice a changed key, constant or context; these tests do. The other
 //! side of each handshake is written out here with the bare primitives and calls none of the code
-//! it checks. Keys and people are invented.
+//! it checks. Keys and people are invented. The phone's vectors are of bridge version 2: the version is
+//! part of its keys.
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -238,7 +239,7 @@ fn lan_handshake() {
     }
 }
 
-const PHONE: &[u8] = b"DMOB\x01";
+const PHONE: &[u8] = b"DMOB\x02";
 
 /// (phone to computer, computer to phone) of the phone's channel.
 fn phone_channel_keys(ee: &[u8], es: &[u8], e_p: &[u8], e_c: &[u8], signed: &[u8]) -> (Vec<u8>, Vec<u8>) {
@@ -259,7 +260,7 @@ fn phone_handshake_of_the_computer() {
     });
     write(&mut stream, &[PHONE, &public(ephemeral)].concat());
     let reply = read(&mut stream);
-    assert_eq!(reply[..6], *b"DMOB\x01\x00");
+    assert_eq!(reply[..6], *b"DMOB\x02\x00");
     let e_c = &reply[6..38];
     let ee = dh(ephemeral, e_c);
     let (_, to_phone) = keys(&ee, &[&public(ephemeral), e_c].concat(), b"dental/phone/v1/handshake");
@@ -277,7 +278,7 @@ fn phone_handshake_of_the_computer() {
 /// What the computer tells a phone when nobody is logged in, and a phone of another version.
 #[test]
 fn phone_refusals() {
-    for (hello, answer) in [(b"DMOB\x01", b"DMOB\x01\x01"), (b"DMOB\x02", b"DMOB\x01\x02")] {
+    for (hello, answer) in [(b"DMOB\x02", b"DMOB\x02\x01"), (b"DMOB\x01", b"DMOB\x02\x02")] {
         let (mut stream, theirs) = pair();
         let code = thread::spawn(move || phone_channel::accept(theirs, None, Instant::now() + HANDSHAKE_TIMEOUT).is_err());
         write(&mut stream, &[hello.as_slice(), &public([31; 32])].concat());
@@ -317,8 +318,8 @@ fn bare_side() {
     let (e_1, e_2) = (public([31; 32]), public([41; 32]));
     let (ee, es, se) = (dh([31; 32], &e_2), dh([31; 32], &public([5; 32])), dh([22; 32], &e_2));
     let (to_computer, to_phone) = phone_channel_keys(&ee, &es, &e_1, &e_2, b"certificate");
-    assert_eq!(hex::encode(to_computer), "58c19e8280a5eb003a1f68b2ee5bad6bc9668491766821d86cb71c25aa27b6da");
-    assert_eq!(hex::encode(to_phone), "592df9db71ada8292891108b0157e286f0ef7674a930785605237b616d4c56da");
+    assert_eq!(hex::encode(to_computer), "65a7c2a4bccd36cfc8c5e949fc7e579f06e4c8c4c1fdf8b74a119a137b832547");
+    assert_eq!(hex::encode(to_phone), "fa0fd5bfcd3b2cfd558894b21938a6b26378306e1b61e5f4d4a679a89cd46910");
     let (to_responder, to_initiator) = lan_channel_keys([&ee, &se, &es], &e_1, &e_2, b"responder", b"initiator");
     assert_eq!(hex::encode(to_responder), "f3abe60d34b51c93151c42d7b6085dbac86015cf8886f0ffa000b7021ef28348");
     assert_eq!(hex::encode(to_initiator), "338f2c9b9c3318e06be2d21ca4516d3a22ac1c0ee399e06e93bd61603fcf7d99");

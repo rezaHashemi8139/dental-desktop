@@ -9,13 +9,13 @@ use serde::Serialize;
 
 #[cfg(test)]
 pub use phone_protocol::channel::{phone, BRIDGE_VERSION};
-pub use phone_protocol::channel::{FromPhone, Password, Receiver, Request, Sender, HANDSHAKE_TIMEOUT};
+pub use phone_protocol::channel::{FromPhone, ListedAt, Password, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
 
 use crate::assistant;
-use crate::assistant_history::StoredMessage;
 use crate::lan_channel::{self, Result};
 use crate::message::Message;
 use crate::peer_identity::PeerIdentity;
+use crate::phone_history::{Listed, Part};
 
 /// Runs the computer's side of the handshake (`phone_protocol::channel::accept`) as the logged-in,
 /// unlocked colleague `me`, None when there is none.
@@ -34,20 +34,33 @@ pub enum ToPhone {
     QrShown,
     /// The request was refused; the link closes after it.
     Refused { message: Message },
-    /// Connected to the colleague's session (FR-6, FR-19, FR-22). With `conversation` the phone shows
-    /// it in place of what it shows; without one, a `resumed` phone keeps its screen (the frames it
-    /// missed follow), and a new one starts empty.
+    /// Connected to the colleague's session (FR-6, FR-19, FR-22). A `resumed` phone keeps its screen and
+    /// the frames it missed follow; any other shows `conversation`, or nothing.
     Connected {
         full_name: String,
         computer: String,
         resume_secret: String,
         resumed: bool,
+        /// The last numbered frame the phone has, or that `conversation` holds already.
+        last_seq: u64,
+        /// The last request taken from this phone (0: none), and the taken ones not ended yet: what the
+        /// phone sent after it never arrived.
+        last_request: u64,
+        running: Vec<u64>,
         #[serde(flatten)]
         status: Status,
         conversation: Option<Conversation>,
     },
-    /// A conversation the phone shows: its id and stored messages.
+    /// The conversation the phone shows from now on, in place of what it shows.
     Conversation(Conversation),
+    /// Rows of the list, for request `request` (FR-32).
+    Conversations { request: u64, items: Vec<Listed>, more: bool },
+    /// Earlier messages of the conversation the phone shows, for request `request` (FR-33).
+    Messages {
+        request: u64,
+        #[serde(flatten)]
+        part: Part,
+    },
     /// A thing the assistant screen shows as a turn goes on (assistant.rs).
     Assistant { conversation: String, event: assistant::Event },
     /// The turn or other work of request `request` ended, or waits for a card's button.
@@ -84,26 +97,51 @@ pub struct Numbered<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
     pub id: String,
-    pub messages: Vec<StoredMessage>,
+    pub state: ConversationState,
+    /// Its newest messages.
+    #[serde(flatten)]
+    pub part: Part,
+    /// What the turns after them showed, as it is now (FR-29b).
+    pub live: Vec<assistant::Event>,
 }
 
-/// The newest messages of a conversation that go to a connecting phone, at most.
-const MAX_MESSAGES: usize = 100;
-/// Their size as JSON, at most: with the rest of `Connected` they fit one sealed frame.
-const MAX_MESSAGES_BYTES: usize = lan_channel::MAX_FRAME - 64 * 1024;
+/// What the phone may do in a conversation (FR-33).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationState {
+    Open,
+    /// It takes no more messages (desktop FR-16).
+    Ended,
+    /// A turn runs or a card waits on this computer: read-only until it is sent again.
+    Busy,
+    /// It was deleted: the phone shows nothing of it any more.
+    Gone,
+}
+
+/// The size of one conversation frame as JSON, at most: with the rest of `Connected` it fits one sealed frame.
+const MAX_CONVERSATION_BYTES: usize = lan_channel::MAX_FRAME - 64 * 1024;
+/// Earlier messages come in smaller parts.
+pub const MAX_PART_BYTES: usize = 256 * 1024;
 
 impl Conversation {
-    /// Conversation `id` with its newest messages that fit one frame.
-    pub fn newest(id: String, mut messages: Vec<StoredMessage>) -> Self {
-        let mut bytes = 0;
-        let fitting = messages.iter().rev().take(MAX_MESSAGES).take_while(|message| {
-            // The comma between two messages counts too.
-            bytes += serde_json::to_vec(message).map_or(MAX_MESSAGES_BYTES, |json| json.len() + 1);
-            bytes <= MAX_MESSAGES_BYTES
-        });
-        let kept = fitting.count();
-        messages.drain(..messages.len() - kept);
-        Self { id, messages }
+    /// A conversation nobody wrote in yet.
+    pub fn empty(id: String) -> Self {
+        Self { id, state: ConversationState::Open, part: Part { messages: Vec::new(), from: 1, more: false }, live: Vec::new() }
+    }
+
+    /// Conversation `id` with the newest messages that fit one frame, read by `part` (the messages before a
+    /// number, within some bytes). `live`: the number of the first message of the live turns, and their
+    /// events; if they alone are too large, the history stands in for them.
+    pub fn newest<E>(
+        id: String,
+        state: ConversationState,
+        live: Option<(i64, Vec<assistant::Event>)>,
+        part: impl FnOnce(i64, usize) -> std::result::Result<Part, E>,
+    ) -> std::result::Result<Self, E> {
+        let size = |events: &[assistant::Event]| serde_json::to_vec(events).map_or(usize::MAX, |json| json.len());
+        let (before, live) = live.filter(|(_, events)| size(events) <= MAX_CONVERSATION_BYTES / 2).unwrap_or((i64::MAX, Vec::new()));
+        let part = part(before, MAX_CONVERSATION_BYTES - size(&live))?;
+        Ok(Self { id, state, part, live })
     }
 }
 
@@ -246,6 +284,9 @@ mod tests {
             computer: "DESKTOP-TEST".into(),
             resume_secret: "00".into(),
             resumed: false,
+            last_seq: 0,
+            last_request: 0,
+            running: Vec::new(),
             status: Status { offline: true, can_create_patients: false },
             conversation: None,
         };
@@ -253,6 +294,7 @@ mod tests {
             serde_json::to_value(&connected).unwrap(),
             serde_json::json!({
                 "type": "connected", "fullName": "User 10", "computer": "DESKTOP-TEST", "resumeSecret": "00", "resumed": false,
+                "lastSeq": 0, "lastRequest": 0, "running": [],
                 "offline": true, "canCreatePatients": false, "conversation": null
             })
         );
@@ -265,30 +307,22 @@ mod tests {
         );
     }
 
-    /// SEC N-5: the oldest messages go first, by number and by size, so a connect always fits one frame.
+    /// SEC N-5: whatever is live, a connect always fits one frame.
     #[test]
-    fn a_long_conversation_is_cut_to_one_frame() {
-        let message = |text: String| StoredMessage {
-            kind: "assistant".into(),
-            text,
-            images: 0,
-            voice_notes: 0,
-            tool: String::new(),
-            outcome: String::new(),
-            patient_id: None,
-            appointment_id: None,
-            clash_warning: false,
-            check_not_run: false,
-            missing_permission: String::new(),
-            created_at: 0,
+    fn a_conversation_fits_one_frame() {
+        let newest = |live| {
+            let mut asked = (0, 0);
+            let conversation = Conversation::newest("0a".into(), ConversationState::Open, live, |before, bytes| {
+                asked = (before, bytes);
+                Ok::<_, ()>(Part { messages: Vec::new(), from: before, more: false })
+            });
+            (conversation.unwrap(), asked)
         };
-        let short = Conversation::newest("0a".into(), (0..150).map(|i| message(i.to_string())).collect());
-        assert_eq!((short.messages.len(), short.messages[0].text.as_str(), short.messages[99].text.as_str()), (100, "50", "149"));
-
-        let long = Conversation::newest("0a".into(), (0..20).map(|i| message(format!("{i} {}", "ب".repeat(50_000)))).collect());
-        assert_eq!(long.messages.last().unwrap().text.split(' ').next(), Some("19"));
-        assert!((5..12).contains(&long.messages.len()), "{}", long.messages.len());
-        assert!(serde_json::to_vec(&long).unwrap().len() < lan_channel::MAX_FRAME - 16);
-        assert!(Conversation::newest("0a".into(), Vec::new()).messages.is_empty());
+        let text = |chars: usize| vec![assistant::Event::Text { text: "x".repeat(chars) }];
+        let (shown, (before, bytes)) = newest(Some((7, text(1000))));
+        assert_eq!((shown.live.len(), before), (1, 7));
+        assert!(bytes < MAX_CONVERSATION_BYTES - 1000);
+        let (shown, (before, _)) = newest(Some((7, text(MAX_CONVERSATION_BYTES))));
+        assert_eq!((shown.live.len(), before), (0, i64::MAX), "from the history instead");
     }
 }

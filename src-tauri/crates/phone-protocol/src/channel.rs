@@ -33,7 +33,7 @@ use crate::proto::SignedPeerCertificate;
 
 const MAGIC: &[u8; 4] = b"DMOB";
 /// The bridge protocol's version: a phone of another version is told to update (FR-7, AC-59).
-pub const BRIDGE_VERSION: u8 = 1;
+pub const BRIDGE_VERSION: u8 = 2;
 const HELLO_LEN: usize = MAGIC.len() + 1 + 32;
 const READY: u8 = 0;
 /// Nobody is logged in and unlocked here: the phone shows "found, but no account open".
@@ -66,10 +66,19 @@ pub enum FromPhone {
     QrRequest,
     /// The scanned code's secret (hex), on the link that asked for it.
     QrSubmit { code: String },
-    /// A silent reconnect within `PHONE_RESUME_SECONDS` with the single-use secret (RC-5).
-    /// `last_seq`: the last numbered frame the phone received; the later ones are sent again.
-    Resume { secret: String, last_seq: u64 },
+    /// A silent return to the phone's session with its single-use secret (RC-5, FR-19). `last_seq`: the
+    /// last numbered frame the phone received; the later ones are sent again. None: the phone holds
+    /// nothing any more and gets its conversation anew.
+    Resume { secret: ResumeSecret, last_seq: Option<u64> },
     NewConversation,
+    /// The colleague's conversations, newest first; the page after `after` (FR-32).
+    Conversations { after: Option<ListedAt> },
+    /// Shows this conversation on the phone (FR-33).
+    Open { conversation: String },
+    /// The messages of the conversation the phone shows before number `before` (FR-33).
+    Messages { conversation: String, before: i64 },
+    /// Deletes one of the colleague's conversations (FR-34).
+    Delete { conversation: String },
     Send { text: String, time_zone: String },
     Decide { token: String, confirm: bool },
     Recheck { token: String },
@@ -81,7 +90,17 @@ pub enum FromPhone {
     Ping,
 }
 
-/// A frame of a connected phone. `id`, chosen by the phone, comes back in the `Done` or `Failed`
+/// A conversation's place in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
+#[serde(rename_all = "camelCase")]
+pub struct ListedAt {
+    /// Unix milliseconds.
+    pub updated_at: i64,
+    pub id: String,
+}
+
+/// A frame of a connected phone. `id`, counted up by the phone from 1 in a phone session, comes back in the `Done` or `Failed`
 /// that ends the request (`Ping` and `Disconnect` need none).
 #[derive(Debug, PartialEq, Deserialize)]
 #[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
@@ -92,8 +111,11 @@ pub struct Request {
     pub frame: FromPhone,
 }
 
-/// A password the phone sent: never printed (`Debug` hides it) and wiped when dropped.
-#[derive(PartialEq, Deserialize)]
+/// The secret of a phone session's next link, in hex.
+pub type ResumeSecret = Password;
+
+/// A password or another secret the phone sent: never printed (`Debug` hides it) and wiped when dropped.
+#[derive(Clone, PartialEq, Deserialize)]
 #[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
 #[serde(transparent)]
 pub struct Password(String);

@@ -11,7 +11,7 @@
 
 use std::io::{self, BufRead as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -31,6 +31,8 @@ struct TestHost {
     /// The text of the QR code on this computer's screen.
     code: Mutex<Option<String>>,
     mobile_allowed: AtomicBool,
+    /// How long every request waits before it runs.
+    slow_ms: AtomicU64,
 }
 
 struct Clinic {
@@ -95,19 +97,57 @@ impl Clinic {
         result
     }
 
+    /// Runs `work` on the open session and its live conversations.
+    fn with_live<T>(&self, work: impl FnOnce(&Session, &mut assistant::Live) -> Result<T, Message>) -> Result<T, Message> {
+        let guard = self.session.lock().unwrap();
+        work(unlocked(guard.as_ref())?, &mut self.live.lock().unwrap())
+    }
+
+    fn new_conversation(&self, phone: &phone_bridge::Phone) -> Result<(), Message> {
+        let id = self.with_live(|session, live| {
+            Caller::Phone(phone).check(session)?;
+            phone_conversations::may_leave(session, live, phone, None)?;
+            assistant_history::create_conversation(&session.db, &session.info.user_id, assistant_history::ORIGIN_PHONE, clock::now_millis())
+        })?;
+        *self.server.lock().unwrap() = Arc::new(script());
+        phone.attach(id);
+        phone.send(ToPhone::Conversation(phone_channel::Conversation::empty(hex::encode(id))));
+        Ok(())
+    }
+
     /// `phone_request` without the app's window.
-    fn request(&self, phone: &phone_bridge::Phone, frame: FromPhone) -> Result<(), Message> {
+    fn request(&self, phone: &phone_bridge::Phone, id: u64, frame: FromPhone) -> Result<(), Message> {
         let caller = Caller::Phone(phone);
-        if frame == FromPhone::NewConversation {
-            let guard = self.session.lock().unwrap();
-            let session = unlocked(guard.as_ref())?;
-            caller.check(session)?;
-            let id = assistant_history::create_conversation(&session.db, &session.info.user_id, assistant_history::ORIGIN_PHONE, clock::now_millis())?;
-            drop(guard);
-            *self.server.lock().unwrap() = Arc::new(script());
-            phone.attach(id);
-            phone.send(ToPhone::Conversation(phone_channel::Conversation { id: hex::encode(id), messages: Vec::new() }));
-            return Ok(());
+        match &frame {
+            FromPhone::NewConversation => return self.new_conversation(phone),
+            FromPhone::Conversations { after } => {
+                let (items, more) = self.with_live(|session, _| phone_history::page(&session.db, &session.info.user_id, after.as_ref()))?;
+                phone.send(ToPhone::Conversations { request: id, items, more });
+                return Ok(());
+            }
+            FromPhone::Messages { conversation, before } => {
+                let key = conversation_id(conversation)?;
+                let part = self.with_live(|session, _| {
+                    phone_history::part(&session.db, &key, &session.info.user_id, *before, phone_channel::MAX_PART_BYTES)
+                })?;
+                phone.send(ToPhone::Messages { request: id, part });
+                return Ok(());
+            }
+            FromPhone::Open { conversation } => {
+                let key = conversation_id(conversation)?;
+                let (let_go, _) = self.with_live(|session, live| {
+                    phone_conversations::may_leave(session, live, phone, Some(key))?;
+                    Ok(send_opening(phone, phone_conversations::show(session, live, phone, key, clock::now_millis())?))
+                })?;
+                phone.let_go(let_go);
+                return Ok(());
+            }
+            FromPhone::Delete { conversation } => {
+                let key = conversation_id(conversation)?;
+                self.with_live(|session, live| phone_conversations::delete(session, live, key))?;
+                return if phone.shown() == Some(key) { self.new_conversation(phone) } else { Ok(()) };
+            }
+            _ => {}
         }
         let key = phone.conversation().ok_or_else(|| Message::new("assistant.errors.conversationNotFound"))?;
         let fresh = assistant_run::Freshness::Fresh;
@@ -162,17 +202,27 @@ impl phone_bridge::Host for TestHost {
     fn mobile_allowed(&self) -> bool {
         self.mobile_allowed.load(Ordering::SeqCst)
     }
-    fn connected(&self, _: &phone_bridge::Phone) -> Option<phone_channel::Conversation> {
-        None
+    fn connected(&self, phone: &phone_bridge::Phone) -> phone_bridge::Opened {
+        let (opening, seen) = self
+            .clinic
+            .with_live(|session, live| Ok((phone_conversations::on_connect(session, live, phone, clock::now_millis())?, phone.last_seq())))
+            .unwrap();
+        let conversation = opening.map(|opening| {
+            phone.let_go(opening.let_go);
+            opening.conversation
+        });
+        phone_bridge::Opened { conversation, seen }
     }
     fn status(&self) -> phone_channel::Status {
         phone_channel::Status { offline: false, can_create_patients: true }
     }
     fn request(&self, phone: phone_bridge::Phone, request: phone_channel::Request, running: phone_bridge::Running) {
         let clinic = Arc::clone(&self.clinic);
+        let slow = Duration::from_millis(self.slow_ms.load(Ordering::SeqCst));
         thread::spawn(move || {
             let phone_channel::Request { id, frame } = request;
-            let result = clinic.request(&phone, frame);
+            thread::sleep(slow);
+            let result = clinic.request(&phone, id, frame);
             println!("request {id}: {}, appointments: {}", if result.is_ok() { "done" } else { "failed" }, clinic.appointments());
             phone.send(match result {
                 Ok(()) => ToPhone::Done { request: id },
@@ -188,7 +238,22 @@ impl phone_bridge::Host for TestHost {
         *self.code.lock().unwrap() = screen.map(|screen| screen.text);
     }
     fn call_attention(&self) {}
-    fn detached(&self, _: [u8; 16]) {}
+    fn detached(&self, conversation: [u8; 16]) {
+        let voided = self.clinic.with_live(|session, live| live.void_buttons(&session.db, &conversation, &session.info.user_id, clock::now_millis()));
+        println!("detached: {}", if voided.is_ok() { "voided" } else { "locked" });
+    }
+    fn is_idle(&self, conversation: [u8; 16]) -> bool {
+        !self.clinic.live.lock().unwrap().is_busy(&conversation, clock::now_millis())
+    }
+    fn take_over(&self, phone: &phone_bridge::Phone) {
+        let taken = self.clinic.with_live(|session, live| {
+            let opening = phone_conversations::take_over(session, live, phone, clock::now_millis())?;
+            Ok(opening.map(|opening| send_opening(phone, opening)))
+        });
+        if let Ok(Some((let_go, _))) = taken {
+            phone.let_go(let_go);
+        }
+    }
 }
 
 /// Every message searches the patient and proposes a booking tomorrow, from 9:00 an hour later each time.
@@ -253,15 +318,17 @@ fn serve(installation: u8) -> Served {
         user_id: hex::encode(&identity.certificate.user_id),
         identity,
         epoch,
+        mobile_allowed: true,
     };
-    let host = Arc::new(TestHost { clinic, code: Mutex::default(), mobile_allowed: AtomicBool::new(true) });
+    let host = Arc::new(TestHost { clinic, code: Mutex::default(), mobile_allowed: AtomicBool::new(true), slow_ms: AtomicU64::new(0) });
     let bridge = phone_bridge::PhoneBridge::start(Arc::clone(&host) as Arc<dyn phone_bridge::Host>, "DESKTOP-TEST".into()).unwrap();
     bridge.apply(Some(user.clone()));
     Served { bridge, host, user, locked: false }
 }
 
 /// What the colleague does at a computer, for the phone's QR tests: `new` starts another computer and answers
-/// its port; `code`, `cancel`, `lock` and `role` (takes `mobile.use` away) are for the computer of that port.
+/// its port; `code`, `cancel`, `lock`, `unlock`, `role` (takes `mobile.use` away), `slow` (each request waits
+/// this many milliseconds first) and `appointments` (how many there are) are for the computer of that port.
 fn command(computers: &Mutex<Vec<Served>>, line: &str) -> String {
     let mut computers = computers.lock().unwrap();
     let mut words = line.split_whitespace();
@@ -281,7 +348,13 @@ fn command(computers: &Mutex<Vec<Served>>, line: &str) -> String {
             computer.locked = true;
             computer.bridge.apply(None);
         }
+        "unlock" => {
+            computer.locked = false;
+            computer.bridge.apply(Some(computer.user.clone()));
+        }
         "role" => computer.host.mobile_allowed.store(false, Ordering::SeqCst),
+        "slow" => computer.host.slow_ms.store(words.next().and_then(|ms| ms.parse().ok()).expect("milliseconds"), Ordering::SeqCst),
+        "appointments" => return computer.host.clinic.appointments().to_string(),
         _ => panic!("unknown command"),
     }
     String::new()
@@ -317,7 +390,8 @@ fn serve_a_phone() {
     for _ in 0..seconds {
         thread::sleep(Duration::from_secs(1));
         for computer in computers.lock().unwrap().iter().filter(|computer| !computer.locked) {
-            computer.bridge.apply(Some(computer.user.clone()));
+            let mobile_allowed = computer.host.mobile_allowed.load(Ordering::SeqCst);
+            computer.bridge.apply(Some(phone_bridge::Wanted { mobile_allowed, ..computer.user.clone() }));
         }
     }
 }

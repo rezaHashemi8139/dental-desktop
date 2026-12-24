@@ -18,7 +18,7 @@ pub const HISTORY_DAYS: i64 = 30;
 /// The action log is kept this long (FR-29: 2 years).
 pub const AUDIT_DAYS: i64 = 730;
 const DAY_MS: i64 = 86_400_000;
-const TITLE_CHARS: i64 = 80;
+pub(crate) const TITLE_CHARS: i64 = 80;
 pub const PAGE_SIZE: i64 = 20;
 
 pub const KIND_USER: &str = "user";
@@ -34,19 +34,19 @@ pub const ORIGINS: &[&str] = &[ORIGIN_DESKTOP, ORIGIN_PHONE];
 /// The `tool` of a phone connection event in the log (spec FR-29e, RC-9): no patient, no content.
 pub const PHONE_EVENT: &str = "phone";
 
-fn internal(details: impl std::fmt::Display) -> Message {
+pub(crate) fn internal(details: impl std::fmt::Display) -> Message {
     Message::error("errors.unknown", details)
 }
 
-fn not_found() -> Message {
+pub(crate) fn not_found() -> Message {
     Message::new("assistant.errors.conversationNotFound")
 }
 
-fn id_bytes(hex_id: &str) -> Option<[u8; 16]> {
+pub(crate) fn id_bytes(hex_id: &str) -> Option<[u8; 16]> {
     hex::decode(hex_id.trim()).ok().and_then(|b| b.try_into().ok())
 }
 
-fn user_bytes(user_id: &str) -> Result<[u8; 16], Message> {
+pub(crate) fn user_bytes(user_id: &str) -> Result<[u8; 16], Message> {
     id_bytes(user_id).ok_or_else(|| internal("bad user id"))
 }
 
@@ -105,14 +105,17 @@ pub enum NewMessage<'a> {
     Card(&'a CardRow),
 }
 
+/// The number the next message of `conversation` gets.
+pub fn next_seq(db: &Connection, conversation: &[u8; 16]) -> Result<i64, Message> {
+    db.query_row("SELECT coalesce(max(seq), 0) + 1 FROM ai_messages WHERE conversation_id = ?1", [conversation], |row| row.get(0)).map_err(internal)
+}
+
 /// Appends a message to `conversation` (which must be `user_id`'s) and touches the conversation.
 pub fn add_message(db: &Connection, conversation: &[u8; 16], user_id: &str, message: &NewMessage, now: i64) -> Result<(), Message> {
     if !owns(db, conversation, user_id)? {
         return Err(not_found());
     }
-    let seq: i64 = db
-        .query_row("SELECT coalesce(max(seq), 0) + 1 FROM ai_messages WHERE conversation_id = ?1", [conversation], |row| row.get(0))
-        .map_err(internal)?;
+    let seq = next_seq(db, conversation)?;
     let empty = CardRow::default();
     let (kind, text, images, voice_notes, card) = match message {
         NewMessage::User { text, images, voice_notes } => (KIND_USER, *text, *images, *voice_notes, &empty),
@@ -196,7 +199,7 @@ pub struct StoredMessage {
     pub created_at: i64,
 }
 
-fn message_from_row(row: &Row) -> rusqlite::Result<StoredMessage> {
+pub(crate) fn message_from_row(row: &Row) -> rusqlite::Result<StoredMessage> {
     Ok(StoredMessage {
         kind: row.get(0)?,
         text: row.get(1)?,
