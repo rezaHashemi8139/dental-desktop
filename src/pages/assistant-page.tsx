@@ -57,6 +57,7 @@ import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -180,6 +181,7 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   const [text, setText] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<RustMessage | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   // AC-61: offline, history stays readable and nothing can be sent or queued.
   const locked = access.locked || offline;
   // Read after a wait: nothing is sent once the owner clicked "turn off".
@@ -347,6 +349,19 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
         }
       : null;
 
+  const askDelete = (conversation: ConversationItem) =>
+    setConfirm({
+      title: t("assistant.deleteConversation"),
+      description: t("assistant.deleteDialog.description", { title: conversation.title || t("assistant.untitled") }),
+      confirm: t("payments.deleteDialog.confirm"),
+      action: async () => {
+        await deleteConversation(conversation.id);
+        if (conversation.id !== currentRef.current) return;
+        setCurrent(null);
+        setChat(EMPTY_CHAT);
+      },
+    });
+
   const stop = running && current && (
     <Button variant="outline" onClick={() => void stopTurn(current)}>
       <SquareIcon />
@@ -390,15 +405,7 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
                   aria-label={t("assistant.deleteConversation")}
                   title={t("assistant.deleteConversation")}
                   disabled={running || c.id === attached}
-                  onClick={() =>
-                    void deleteConversation(c.id).then(() => {
-                      if (c.id === current) {
-                        setCurrent(null);
-                        setChat(EMPTY_CHAT);
-                      }
-                      reload();
-                    }, (e) => setError(toRustMessage(e)))
-                  }
+                  onClick={() => askDelete(c)}
                 >
                   <Trash2Icon />
                 </Button>
@@ -406,6 +413,14 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
             ))}
           </ul>
         )}
+        <ConfirmDialog
+          request={confirm}
+          onClose={() => setConfirm(null)}
+          onDone={() => {
+            setConfirm(null);
+            reload();
+          }}
+        />
       </aside>
 
       <section className="flex min-h-0 min-w-0 max-w-[720px] flex-1 flex-col gap-3">

@@ -32,6 +32,11 @@ export function ConfirmDialog({
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<RustMessage | null>(null);
 
+  function close() {
+    setError(null);
+    onClose();
+  }
+
   async function confirm() {
     if (!request) return;
     setWorking(true);
@@ -50,9 +55,7 @@ export function ConfirmDialog({
     <Dialog
       open={request !== null}
       onOpenChange={(next) => {
-        if (next || working) return;
-        setError(null);
-        onClose();
+        if (!next && !working) close();
       }}
     >
       <DialogContent className="sm:max-w-md">
@@ -66,7 +69,7 @@ export function ConfirmDialog({
           </Alert>
         )}
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={working}>
+          <Button variant="outline" onClick={close} disabled={working}>
             {t("patients.dialog.cancel")}
           </Button>
           <Button variant="destructive" onClick={confirm} disabled={working}>
