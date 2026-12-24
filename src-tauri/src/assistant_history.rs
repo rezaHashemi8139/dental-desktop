@@ -166,8 +166,9 @@ pub fn list_conversations(db: &Connection, user_id: &str, page: u32) -> Result<V
             "SELECT c.id, c.updated_at, c.origin,
                 coalesce((SELECT substr(m.text, 1, ?4) FROM ai_messages m
                     WHERE m.conversation_id = c.id AND m.kind = 'user' ORDER BY m.seq LIMIT 1), '')
-             FROM ai_conversations c WHERE c.user_id = ?1
-             ORDER BY c.updated_at DESC, c.id LIMIT ?2 OFFSET ?3",
+             FROM (SELECT id, updated_at, origin FROM ai_conversations WHERE user_id = ?1
+                ORDER BY updated_at DESC, id LIMIT ?2 OFFSET ?3) c
+             ORDER BY c.updated_at DESC, c.id",
         )
         .map_err(internal)?;
     let rows = statement
@@ -436,6 +437,20 @@ mod tests {
         delete(&db, &list[0].id, A).unwrap();
         assert!(list_conversations(&db, A, 1).unwrap().is_empty());
         assert_eq!(list_actions(&db, 1, false).unwrap().len(), 1);
+    }
+
+    /// Old conversations stay, so every page of the list must be reachable, each one once.
+    #[test]
+    fn the_list_has_every_conversation_in_pages() {
+        let db = database("pages");
+        let count = PAGE_SIZE * 2 + 1;
+        for at in 0..count {
+            let id = create_conversation(&db, A, ORIGIN_DESKTOP, at).unwrap();
+            add_message(&db, &id, A, &NewMessage::User { text: &at.to_string(), images: 0, voice_notes: 0 }, at).unwrap();
+        }
+        let titles: Vec<_> = (1..=3).flat_map(|page| list_conversations(&db, A, page).unwrap()).map(|item| item.title).collect();
+        assert_eq!(titles, (0..count).rev().map(|at| at.to_string()).collect::<Vec<_>>());
+        assert_eq!(list_conversations(&db, A, 0).unwrap(), list_conversations(&db, A, 1).unwrap());
     }
 
     #[test]

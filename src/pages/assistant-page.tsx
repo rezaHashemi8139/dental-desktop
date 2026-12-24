@@ -215,9 +215,30 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
     return () => observer.disconnect();
   }, [followNewest]);
 
+  // How many pages of the list are read, and whether there are older conversations.
+  const pages = useRef(1);
+  const [older, setOlder] = useState(false);
   const reload = useCallback(() => {
-    listConversations(0).then(setConversations, (e) => setError(toRustMessage(e)));
+    listConversations(pages.current).then(
+      ({ items, older }) => {
+        setConversations(items);
+        setOlder(older);
+      },
+      (e) => setError(toRustMessage(e)),
+    );
   }, []);
+  // The next page is read once the end of the list comes into sight.
+  const listEndRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!listEndRef.current) return;
+    const observer = new IntersectionObserver(([end]) => {
+      if (!end.isIntersecting) return;
+      pages.current += 1;
+      reload();
+    });
+    observer.observe(listEndRef.current);
+    return () => observer.disconnect();
+  }, [conversations, reload]);
   useEffect(() => {
     reload();
     attachedConversation().then(setAttached, () => setAttached(null));
@@ -411,6 +432,7 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
                 </Button>
               </li>
             ))}
+            {older && <li ref={listEndRef} className="h-px shrink-0" aria-hidden />}
           </ul>
         )}
         <ConfirmDialog
