@@ -200,6 +200,8 @@ fn card_number(card: &Card) -> usize {
         Card::Failed { .. } => 9,
         Card::DateChoice { .. } => 10,
         Card::TimeChoice { .. } => 11,
+        // Not sent to the phone yet (lib.rs, with_conversation).
+        Card::Payment(_) | Card::MemberForm { .. } => unreachable!(),
     }
 }
 

@@ -8,7 +8,7 @@ import { atLocalTime, localIsoDate, localTimeOfDay } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { fieldError } from "@/lib/form";
-import { listPayments, PAYMENT_METHODS, savePayment, type Payment, type PaymentKind } from "@/lib/payments";
+import { listPayments, PAYMENT_METHODS, savePayment, type Payment, type PaymentKind, type PaymentMethod } from "@/lib/payments";
 import { DateField } from "@/components/date-field";
 import { FormField } from "@/components/form-field";
 import { MoneyInput } from "@/components/money-input";
@@ -20,6 +20,14 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+/** What the assistant's card already knows of a new payment; what it does not know stays empty. */
+export interface PaymentStart {
+  amount: number | null;
+  method: PaymentMethod | null;
+  /** The field to begin with. With "date" the date is empty: it was another day. */
+  focus: "amount" | "discount" | "date";
+}
 
 /**
  * Records money received from a patient or paid back to them (a refund), or
@@ -34,7 +42,9 @@ export function PaymentDialog({
   patientName,
   payment,
   kind,
+  start,
   onSaved,
+  onRestoreFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -43,11 +53,23 @@ export function PaymentDialog({
   payment?: Payment;
   /** What a new one starts as. */
   kind: PaymentKind;
-  onSaved: () => void;
+  start?: PaymentStart;
+  onSaved: (saved: Payment) => void;
+  /** Called when the dialog closed, to put the focus back. */
+  onRestoreFocus?: () => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg">
+      <DialogContent
+        className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg"
+        onOpenAutoFocus={(event) => {
+          // Only when the amount did not take the focus itself.
+          if (!start) return;
+          event.preventDefault();
+          document.getElementById(start.focus === "date" ? "payment-date-day" : `payment-${start.focus}`)?.focus();
+        }}
+        onCloseAutoFocus={onRestoreFocus}
+      >
         {/* A new form each time the dialog opens, so a new one starts at the current time. */}
         {open && (
           <PaymentForm
@@ -55,6 +77,7 @@ export function PaymentDialog({
             patientName={patientName}
             payment={payment}
             kind={kind}
+            start={start}
             onSaved={onSaved}
             onCancel={() => onOpenChange(false)}
           />
@@ -74,6 +97,7 @@ function PaymentForm({
   patientName,
   payment,
   kind,
+  start,
   onSaved,
   onCancel,
 }: {
@@ -81,7 +105,8 @@ function PaymentForm({
   patientName: string;
   payment?: Payment;
   kind: PaymentKind;
-  onSaved: () => void;
+  start?: PaymentStart;
+  onSaved: (saved: Payment) => void;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
@@ -101,11 +126,12 @@ function PaymentForm({
     resolver: zodResolver(patientPaymentSchema(owed ?? Infinity)),
     defaultValues: {
       kind: payment?.kind ?? kind,
-      paidOn: localIsoDate(paidAt),
+      paidOn: start?.focus === "date" ? "" : localIsoDate(paidAt),
       paidTime: localTimeOfDay(paidAt),
-      amount: payment?.amount ?? null,
+      amount: payment?.amount ?? start?.amount ?? null,
       discount: payment?.discount || null,
-      method: payment?.method ?? "cash",
+      // "" is an unpicked method, which the schema refuses.
+      method: payment?.method ?? (start ? (start.method ?? ("" as PaymentMethod)) : "cash"),
       reference: payment?.reference ?? "",
       notes: payment?.notes ?? "",
     },
@@ -130,7 +156,7 @@ function PaymentForm({
     setError(null);
     try {
       const at = atLocalTime(values.paidOn!, values.paidTime);
-      await savePayment(
+      const saved = await savePayment(
         {
           patientId,
           kind: values.kind,
@@ -144,7 +170,7 @@ function PaymentForm({
         },
         payment?.id,
       );
-      onSaved();
+      onSaved(saved);
     } catch (e) {
       setError(toRustMessage(e));
     }
@@ -197,7 +223,7 @@ function PaymentForm({
             <MoneyInput
               id="payment-amount"
               ref={field.ref}
-              autoFocus
+              autoFocus={!start || start.focus === "amount"}
               aria-invalid={!!fieldState.error}
               aria-describedby={fieldState.error ? "payment-amount-error" : undefined}
               value={field.value}

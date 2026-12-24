@@ -1,7 +1,9 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Outlet } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useSession } from "@/auth/store";
+import { useCurrency } from "@/i18n/currency";
+import { setAssistantCurrency } from "@/lib/assistant";
 import { BirthdayConfetti } from "@/components/birthday-confetti";
 import { ConnectivityIndicator } from "@/components/connectivity-indicator";
 import { HeaderClock } from "@/components/header-clock";
@@ -29,6 +31,11 @@ export function RootLayout() {
   const session = useSession();
   const lockoutEnd = useLoginLockoutEnd();
   const loggedIn = !!session && !session.locked;
+  const { currency } = useCurrency();
+  // Here rather than on the assistant's page: the phone uses the assistant while another page is open.
+  useEffect(() => {
+    void setAssistantCurrency(currency.id);
+  }, [currency.id]);
   if (lockoutEnd !== null) return <LoginLockoutScreen endsAt={lockoutEnd} />;
   return (
     <div className="flex h-svh flex-col">

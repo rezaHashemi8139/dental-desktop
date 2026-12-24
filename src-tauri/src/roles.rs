@@ -71,6 +71,10 @@ pub const AI_APPOINTMENTS_CREATE: &str = "ai.appointments.create";
 pub const AI_APPOINTMENTS_AUTO_CREATE: &str = "ai.appointments.autoCreate";
 pub const AI_APPOINTMENTS_EDIT: &str = "ai.appointments.edit";
 pub const AI_APPOINTMENTS_CANCEL: &str = "ai.appointments.cancel";
+/// Recording a patient's payment through the assistant, always after the colleague confirms a card.
+pub const AI_PAYMENTS_RECORD: &str = "ai.payments.record";
+/// Having the assistant open the "add colleague" form. It saves nothing: the form does.
+pub const AI_EMPLOYEES_ADD: &str = "ai.employees.add";
 /// Seeing the log of what the assistant did.
 pub const AI_AUDIT: &str = "ai.audit";
 /// Using the assistant from the phone app, connected to this computer (phone_bridge.rs). Off in
@@ -150,6 +154,8 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     ai_permission(AI_APPOINTMENTS_AUTO_CREATE, &[AI_USE, AI_APPOINTMENTS_CREATE], Some(APPOINTMENTS_CREATE)),
     ai_permission(AI_APPOINTMENTS_EDIT, &[AI_USE, AI_APPOINTMENTS_VIEW], Some(APPOINTMENTS_EDIT)),
     ai_permission(AI_APPOINTMENTS_CANCEL, &[AI_USE, AI_APPOINTMENTS_VIEW], Some(APPOINTMENTS_CANCEL)),
+    ai_permission(AI_PAYMENTS_RECORD, &[AI_USE, AI_PATIENTS_SEARCH], Some(FINANCE_RECORD)),
+    ai_permission(AI_EMPLOYEES_ADD, &[AI_USE], Some(EMPLOYEES_ADD)),
     ai_permission(AI_AUDIT, &[], None),
     permission(MOBILE_USE, &[AI_USE]),
     permission(EMPLOYEES_VIEW, &[]),
@@ -680,7 +686,7 @@ mod tests {
     #[test]
     fn ai_permissions_grant_no_app_permission() {
         let ai_keys: Vec<&str> = PERMISSIONS.iter().map(|p| p.key).filter(|key| is_ai(key)).collect();
-        assert_eq!(ai_keys.len(), 8);
+        assert_eq!(ai_keys.len(), 10);
         for key in &ai_keys {
             assert!(with_requirements(&[*key]).iter().all(|granted| is_ai(granted)), "{key}");
         }
@@ -713,6 +719,8 @@ mod tests {
             (AI_APPOINTMENTS_AUTO_CREATE, [&booking[..], &[AI_APPOINTMENTS_AUTO_CREATE]].concat()),
             (AI_APPOINTMENTS_EDIT, vec![AI_USE, AI_APPOINTMENTS_VIEW, AI_APPOINTMENTS_EDIT]),
             (AI_APPOINTMENTS_CANCEL, vec![AI_USE, AI_APPOINTMENTS_VIEW, AI_APPOINTMENTS_CANCEL]),
+            (AI_PAYMENTS_RECORD, vec![AI_USE, AI_PATIENTS_SEARCH, AI_PAYMENTS_RECORD]),
+            (AI_EMPLOYEES_ADD, vec![AI_USE, AI_EMPLOYEES_ADD]),
             (MOBILE_USE, vec![AI_USE, MOBILE_USE]),
         ] {
             let ticked = [&app[..], &[key]].concat();

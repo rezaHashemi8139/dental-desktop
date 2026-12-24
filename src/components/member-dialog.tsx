@@ -40,6 +40,14 @@ function lookupKey(code: string): string {
   return code.replace(/[\s-]/g, "").toUpperCase();
 }
 
+/** What the assistant's card already knows of the person; the identification code is never among it. */
+export interface MemberStart {
+  fullName: string;
+  phone: string;
+  isDoctor: boolean;
+  medicalCode: string;
+}
+
 /**
  * Adds a user to the clinic, starting from their identification code. Online, the
  * code is looked up on the server: a person who already has an account is just
@@ -47,28 +55,33 @@ function lookupKey(code: string): string {
  * (only their own details go to the server, with no username or password): they
  * can log in once they sign up with the same code. Without the server, the user
  * waits on this computer until a sync sends them. Any clinic member may add one.
- * Opened from the work hours page and the employees page.
+ * Opened from the work hours page, the employees page and the assistant's card (`start`).
  */
 export function MemberDialog({
   open,
   onOpenChange,
+  start,
   onCreated,
+  onRestoreFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  start?: MemberStart;
   onCreated: (member: AddedMember) => void;
+  /** Called when the dialog closed, to put the focus back. */
+  onRestoreFocus?: () => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-md" onCloseAutoFocus={onRestoreFocus}>
         {/* A new form each time the dialog opens. */}
-        {open && <MemberForm onCreated={onCreated} />}
+        {open && <MemberForm start={start} onCreated={onCreated} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void }) {
+function MemberForm({ start, onCreated }: { start?: MemberStart; onCreated: (member: AddedMember) => void }) {
   const { t } = useTranslation();
   const online = !!useSession()?.online;
   const [error, setError] = useState<RustMessage | null>(null);
@@ -84,13 +97,13 @@ function MemberForm({ onCreated }: { onCreated: (member: AddedMember) => void })
   const form = useForm<MemberFormValues, unknown, MemberValues>({
     resolver: zodResolver(memberSchema),
     defaultValues: {
-      fullName: "",
+      fullName: start?.fullName ?? "",
       identityCode: "",
-      phone: "",
+      phone: start?.phone ?? "",
       email: "",
       birthDate: "",
-      isDoctor: false,
-      medicalCode: "",
+      isDoctor: start?.isDoctor ?? false,
+      medicalCode: start?.medicalCode ?? "",
     },
   });
   const {

@@ -197,8 +197,8 @@ pub fn run<T>(
 ) -> Result<Result<Done, T>, Message> {
     let tx = db.unchecked_transaction().map_err(internal)?;
     if let Some((turn_id, call_id)) = turn {
-        if let Some((outcome, appointment)) = history::recorded(&tx, &turn_id, call_id)? {
-            return Ok(Ok(Done { appointment, already: true, succeeded: outcome == "succeeded" }));
+        if let Some(recorded) = history::recorded(&tx, &turn_id, call_id)? {
+            return Ok(Ok(Done { appointment: recorded.appointment, already: true, succeeded: recorded.outcome == "succeeded" }));
         }
     }
     if let Err(refused) = before(&tx)? {
@@ -236,6 +236,7 @@ pub fn run<T>(
             patient_id: Some(patient),
             appointment_id: appointment,
             scheduled_at: Some(scheduled_at),
+            payment: None,
             clash_warning: flags.clash_warning,
             check_not_run: flags.check_not_run,
             missing_permission: "",

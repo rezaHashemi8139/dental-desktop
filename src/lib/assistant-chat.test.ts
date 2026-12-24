@@ -75,6 +75,38 @@ describe("applyEvent", () => {
     assert.deepEqual(tokens, [null, "u2"]);
   });
 
+  test("a payment that was taken back loses its Undo button, and so does no other", () => {
+    const recorded = (undoToken: string): AssistantCard => ({
+      type: "payment", step: "recorded", patient: PATIENT, amount: 20_000_000, method: "cash", paidAt: 0, undoToken, undoUntil: 1,
+    });
+    const state = spendUndo(
+      run([
+        { kind: "card", callId: "c1", card: recorded("p1") },
+        { kind: "card", callId: "c2", card: recorded("p2") },
+        { kind: "card", callId: "undo", card: { type: "payment", step: "undone", patient: PATIENT, amount: 20_000_000 } },
+      ]),
+      "p1",
+    );
+    const tokens = state.items.map((i) => (i.kind === "card" && "undoToken" in i.card ? i.card.undoToken : undefined));
+    assert.deepEqual(tokens, [null, "p2", undefined]);
+  });
+
+  test("a payment recorded in the form takes the place of the card that opened it (FR-113)", () => {
+    const state = run([
+      { kind: "card", callId: "c1", card: { type: "payment", step: "form", patient: PATIENT, reason: "refund", amount: null, method: null } },
+      { kind: "text", text: "در فرم ثبت کنید" },
+      {
+        kind: "card",
+        callId: "c1",
+        card: { type: "payment", step: "recorded", kind: "refund", patient: PATIENT, amount: 5, method: "pos", paidAt: 0, undoToken: null, undoUntil: null },
+      },
+    ]);
+    assert.deepEqual(
+      state.items.map((i) => (i.kind === "card" && i.card.type === "payment" ? i.card.step : i.kind)),
+      ["recorded", "assistant"],
+    );
+  });
+
   test("the status line lasts until the turn says something (FR-44)", () => {
     const working = run([{ kind: "working", tool: "search_patients" }]);
     assert.equal(working.working, "search_patients");

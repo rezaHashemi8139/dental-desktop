@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::assistant_booking::{self as booking, Stored};
 use crate::assistant_dates::{self as dates, Calendar};
 use crate::assistant_history::{self as history, CardRow, NewMessage};
+use crate::assistant_payment::{self as payment, Clicked, Currency, FormReason, PaymentCard, PaymentClick, Pending};
 use crate::assistant_run::{self as run, Action, Card, Decided, Env, Freshness, Outcome, PendingAction, TurnFacts};
 use crate::assistant_server::{
     ClientContext, ContextCalendar, ContextMessage, ContextRole, Request, ResultStatus, ServerError, ToolCall, ToolResult,
@@ -25,6 +26,7 @@ use crate::assistant_tools::{self as tools, Handles, Kind, Tool};
 use crate::assistant_photo::{self as photo, Photo};
 use crate::assistant_voice::{self as voice, AudioSource, Clip, Transcript};
 use crate::message::Message;
+use crate::payments::PaymentRecord;
 use crate::proto;
 use crate::roles;
 use crate::{api, update};
@@ -49,6 +51,8 @@ pub const MAX_TEXT_CHARS: usize = 2_000;
 /// The longest zone name sent in the client context (RC-14).
 const MAX_ZONE_CHARS: usize = 64;
 
+/// The `call_id` of an undo's card: it answers no call.
+const UNDO_CALL: &str = "undo";
 const SKIPPED: &str = "skipped";
 /// A second write in one turn (AC-21).
 const ONE_CHANGE: &str = "one_change_per_message";
@@ -177,10 +181,10 @@ struct Turn {
     waits: Waits,
     text: String,
     plain_input: bool,
-    /// How many photos the message has. A payment from such a message is form-only (FR-113), which
-    /// the payment tool must check (dev-notes-voice.md, section 5).
-    #[allow(dead_code)]
-    photos: usize,
+    /// The message had a photo: a payment from it is form-only (FR-113).
+    photo: bool,
+    /// `Env::currency` when the turn started: a change meanwhile does not change what an amount means.
+    currency: Option<Currency>,
     started_at: i64,
     offered: Vec<&'static str>,
     steps: u32,
@@ -257,6 +261,8 @@ pub struct Conversation {
     pub photos: Vec<Photo>,
     events: Vec<Event>,
     undo: HashMap<String, (Stored, i64)>,
+    /// Payments that can still be taken back, as they were saved.
+    undo_payments: HashMap<String, (PaymentRecord, i64)>,
 }
 
 /// Whether the colleague's role still has `mobile.use` (D-100).
@@ -292,7 +298,11 @@ fn card_row(tool: &'static str, card: &Card) -> CardRow {
         Card::Cancelled { .. } => ("cancelled", None),
         Card::Denied { .. } => ("denied", None),
         Card::Failed { .. } => ("failed", None),
-        Card::Appointments { .. } | Card::TooMany | Card::Chooser { .. } | Card::DateChoice { .. } | Card::TimeChoice { .. } => {
+        Card::Payment(card) => {
+            let (outcome, patient) = card.outcome();
+            (outcome, id(&patient.id))
+        }
+        Card::Appointments { .. } | Card::MemberForm { .. } | Card::TooMany | Card::Chooser { .. } | Card::DateChoice { .. } | Card::TimeChoice { .. } => {
             ("shown", None)
         }
     };
@@ -338,6 +348,7 @@ impl Conversation {
             photos: Vec::new(),
             events: Vec::new(),
             undo: HashMap::new(),
+            undo_payments: HashMap::new(),
         }
     }
 
@@ -411,12 +422,8 @@ impl Conversation {
             self.end();
             return Ok(Step::Finished);
         }
-        let offered = tools::allowed_tools(&tools::fresh_permissions(env.db, env.user_id)?);
-        if offered.is_empty() {
-            return Err(Message::new("assistant.errors.notAllowed"));
-        }
-        let count = photos.len();
-        let images = u32::try_from(count).unwrap_or(u32::MAX);
+        let (offered, unavailable) = tools_here(env)?;
+        let images = u32::try_from(photos.len()).unwrap_or(u32::MAX);
         history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::User { text, images, voice_notes: heard.is_some().into() }, env.now)?;
         self.events.push(Event::Sent { text: text.to_owned(), images });
         let id = random_id();
@@ -426,8 +433,9 @@ impl Conversation {
             text: text.to_owned(),
             attachments: photos.into_iter().map(Photo::into_attachment).collect(),
             context: trimmed(&self.context),
-            allowed_tools: offered.iter().map(|name| (*name).to_owned()).collect(),
+            allowed_tools: names(&offered),
             tool_catalog_version: tools::CATALOG_VERSION,
+            unavailable_tools: names(&unavailable),
             // No role name: the clinic writes it, so it can hold a person's name (SEC-008 R6).
             role: Some(proto::AssistantRoleSnapshot { role_id: role_id.to_owned(), role_name: String::new() }),
             client_context: Some(client_context(env, language, time_zone)),
@@ -442,7 +450,8 @@ impl Conversation {
             waits: Waits::Reply,
             text: text.to_owned(),
             plain_input,
-            photos: count,
+            photo: images > 0,
+            currency: env.currency,
             started_at: env.now,
             offered,
             steps: 0,
@@ -475,10 +484,7 @@ impl Conversation {
             self.end();
             return Err(Message::new(reason_key(CONVERSATION_EXPIRED)));
         }
-        let offered = tools::allowed_tools(&tools::fresh_permissions(env.db, env.user_id)?);
-        if offered.is_empty() {
-            return Err(Message::new("assistant.errors.notAllowed"));
-        }
+        let (offered, unavailable) = tools_here(env)?;
         let turn_id = random_id();
         self.transcribing = Some(Transcribing { turn_id, started_at: env.now, origin: env.origin });
         self.last_turn_at = env.now;
@@ -488,8 +494,9 @@ impl Conversation {
             text: String::new(),
             attachments: vec![clip.into_attachment()],
             context: Vec::new(),
-            allowed_tools: offered.iter().map(|name| (*name).to_owned()).collect(),
+            allowed_tools: names(&offered),
             tool_catalog_version: tools::CATALOG_VERSION,
+            unavailable_tools: names(&unavailable),
             role: Some(proto::AssistantRoleSnapshot { role_id: role_id.to_owned(), role_name: String::new() }),
             client_context: Some(client_context(env, language, time_zone)),
         }))
@@ -721,8 +728,10 @@ impl Conversation {
                 turn.queue.pop_front();
                 turn.results.push(failed(&call.call_id, tools::CallError::NotOffered.code()));
                 turn.stopped = true;
-                // AC-2: a tool the role lacks gets a card naming the missing permission.
-                if let Some(known) = tools::find(&call.name) {
+                // AC-2: a tool the role lacks gets a card naming the missing permission; one that cannot work
+                // here does not, whatever the role (AC-235).
+                let unavailable = tools::unavailable_tools(turn.origin, turn.currency);
+                if let Some(known) = tools::find(&call.name).filter(|known| !unavailable.contains(&known.name)) {
                     if let Some(missing) = tools::missing_permission(&tools::fresh_permissions(env.db, env.user_id)?, known) {
                         self.show(env, &call.call_id, known.name, Card::Denied { permission: missing.to_owned() })?;
                     }
@@ -774,6 +783,8 @@ impl Conversation {
                 wrote: turn.wrote,
                 auto_bookings: self.auto_bookings,
                 user_text: &turn.text,
+                photo: turn.photo,
+                currency: turn.currency,
             };
             let outcome = run::run(env, &mut self.handles, &mut facts, &call.call_id, spec, &parsed, freshness.take())?;
             let (wrote, auto_bookings) = (facts.wrote, facts.auto_bookings);
@@ -876,6 +887,9 @@ impl Conversation {
         if env.now - issued_at > CONFIRMATION_TTL_MS || Self::turn_expired(env, turn) {
             return self.expire_card(env, &call_id, tool);
         }
+        if let PendingAction::Payment(pending) = action {
+            return self.decide_payment(env, &call_id, tool, pending, confirm.then_some(&PaymentClick::default()));
+        }
         let result = match (&action, confirm) {
             // A pick is never a strong match (FR-21, FR-26.3).
             (PendingAction::Choose { patient }, true) => {
@@ -925,6 +939,97 @@ impl Conversation {
         self.advance(env, None)
     }
 
+    /// The colleague confirmed a payment card, with the method and the tick they picked on it.
+    pub fn pay(&mut self, env: &Env, token: &str, click: &PaymentClick) -> Result<Step, Message> {
+        let (call_id, tool, action, issued_at) = self.held(token)?;
+        let PendingAction::Payment(pending) = action else {
+            return Err(Message::new("assistant.errors.cardExpired"));
+        };
+        let turn = self.turn.as_ref().expect("a card waits");
+        if env.now - issued_at > CONFIRMATION_TTL_MS || Self::turn_expired(env, turn) {
+            return self.expire_card(env, &call_id, tool);
+        }
+        self.decide_payment(env, &call_id, tool, pending, Some(click))
+    }
+
+    /// Runs a click on a payment card; None for «انصراف».
+    fn decide_payment(&mut self, env: &Env, call_id: &str, tool: Tool, pending: Pending, click: Option<&PaymentClick>) -> Result<Step, Message> {
+        let spec = tools::spec_of(tool);
+        let turn = self.turn.as_mut().expect("a card waits");
+        let clicked = match (pending, click) {
+            (Pending::Record { asked, account }, Some(click)) => {
+                payment::record(env, &self.stored_id, turn.id, call_id, spec, &asked, &account, click)?
+            }
+            (Pending::Record { asked, .. }, None) => {
+                let card = payment::cancelled_card(env, &asked)?;
+                run::record_cancelled(env, turn.id, call_id, spec, &PendingAction::Payment(pending))?;
+                Clicked::Ended { result: cancelled(call_id, ""), card }
+            }
+            (Pending::PickAmount(asked), Some(_)) => payment::pick(env, turn.id, call_id, spec, asked)?,
+            // «هیچ‌کدام», or an amount's token sent without confirming: never a pick.
+            (Pending::PickAmount(payment::Asked { patient, method, .. }) | Pending::NoAmount { patient, method }, _) => {
+                Clicked::Ended { result: cancelled(call_id, ""), card: payment::form_card(env, &patient, FormReason::Amount, None, method)? }
+            }
+        };
+        match clicked {
+            Clicked::Replaced { card, action, token } => {
+                let holding = turn.holding.as_mut().expect("checked above");
+                holding.actions = vec![(token, action)];
+                holding.issued_at = env.now;
+                self.show(env, call_id, spec.name, card)?;
+                Ok(Step::Hold)
+            }
+            Clicked::Ended { result, card } => {
+                turn.release(env.now);
+                turn.stopped |= result.status() != ResultStatus::Succeeded;
+                turn.results.push(result);
+                self.show(env, call_id, spec.name, card)?;
+                self.advance(env, None)
+            }
+            Clicked::Already { result, card } => {
+                turn.release(env.now);
+                turn.stopped |= result.status() != ResultStatus::Succeeded;
+                turn.results.push(result);
+                self.events.push(Event::Card { call_id: call_id.to_owned(), card });
+                self.advance(env, None)
+            }
+            Clicked::Recorded { result, mut card, payment } => {
+                turn.wrote = true;
+                turn.release(env.now);
+                turn.results.push(result);
+                // «برگرداندن» on the phone ends with its connection.
+                if let (PaymentCard::Recorded { undo_token, undo_until, .. }, false) = (&mut card, turn.phone_left) {
+                    let (token, until) = (run::token(), env.now + CONFIRMATION_TTL_MS);
+                    self.undo_payments.insert(token.clone(), (payment, until));
+                    (*undo_token, *undo_until) = (Some(token), Some(until));
+                }
+                // Its history line was saved with the payment.
+                self.events.push(Event::Card { call_id: call_id.to_owned(), card: Card::Payment(card) });
+                self.advance(env, None)
+            }
+        }
+    }
+
+    /// «تغییر در فرم»: the waiting payment card becomes one that only offers the form, with the method
+    /// picked so far. Nothing was recorded, so there is no log row (FR-113).
+    pub fn payment_form(&mut self, env: &Env, token: &str, method: Option<&str>) -> Result<Step, Message> {
+        let (call_id, tool, action, issued_at) = self.held(token)?;
+        let PendingAction::Payment(Pending::Record { asked, .. }) = action else {
+            return Err(Message::new("assistant.errors.cardExpired"));
+        };
+        let turn = self.turn.as_ref().expect("a card waits");
+        if env.now - issued_at > CONFIRMATION_TTL_MS || Self::turn_expired(env, turn) {
+            return self.expire_card(env, &call_id, tool);
+        }
+        let method = method.map(payment::known_method).transpose()?.or(asked.method);
+        let card = payment::form_card(env, &asked.patient, FormReason::Edit, Some(asked.amount), method)?;
+        let turn = self.turn.as_mut().expect("a card waits");
+        turn.release(env.now);
+        turn.results.push(run::result(&call_id, ResultStatus::Succeeded, Some(json!({ "status": "shown" })), ""));
+        self.show(env, &call_id, tools::spec_of(tool).name, card)?;
+        self.advance(env, None)
+    }
+
     /// «بررسی دوباره» on a card whose other computers could not be checked: syncs, then shows
     /// the card again with the checks read now and a new token (design, DESIGN-043).
     pub fn recheck(&mut self, env: &Env, token: &str, freshness: Option<Freshness>) -> Result<Step, Message> {
@@ -944,8 +1049,27 @@ impl Conversation {
         Ok(Step::Hold)
     }
 
-    /// Undoes a booking the assistant made for this colleague, within 5 minutes (FR-28).
+    /// Undoes a booking the assistant made for this colleague, or a payment they confirmed, within
+    /// 5 minutes (FR-28, FR-110).
     pub fn undo(&mut self, env: &Env, token: &str) -> Result<Card, Message> {
+        if let Some((kept, until)) = self.undo_payments.get(token) {
+            if env.now > *until {
+                return Err(Message::new("assistant.payment.undoOver"));
+            }
+            // The token goes only after an answer: a write that failed may be tried again.
+            let undone = payment::undo(env, &self.stored_id, kept)?;
+            self.undo_payments.remove(token);
+            return match undone {
+                Ok(card) => {
+                    self.events.push(Event::Card { call_id: UNDO_CALL.to_owned(), card: card.clone() });
+                    Ok(card)
+                }
+                Err(card) => {
+                    self.show(env, UNDO_CALL, history::UNDO_PAYMENT, card.clone())?;
+                    Ok(card)
+                }
+            };
+        }
         let Some((booked, expires_at)) = self.undo.remove(token) else {
             return Err(Message::new("assistant.errors.cardExpired"));
         };
@@ -955,7 +1079,7 @@ impl Conversation {
         let card = match run::undo(env, &booked)? {
             Ok(card) | Err(card) => card,
         };
-        self.show(env, "undo", history::UNDO, card.clone())?;
+        self.show(env, UNDO_CALL, history::UNDO, card.clone())?;
         Ok(card)
     }
 }
@@ -998,6 +1122,22 @@ fn chosen(call_id: &str, handle: &str) -> ToolResult {
 fn zone_name(time_zone: &str) -> String {
     let valid = time_zone.len() <= MAX_ZONE_CHARS && time_zone.chars().all(|c| c.is_ascii_alphanumeric() || "_+/-".contains(c));
     if valid { time_zone.to_owned() } else { String::new() }
+}
+
+/// The tools the colleague may use now, and those that cannot work here whatever the role is: every
+/// request that starts a turn names both. An error without a tool to offer.
+fn tools_here(env: &Env) -> Result<(Vec<&'static str>, Vec<&'static str>), Message> {
+    let unavailable = tools::unavailable_tools(env.origin, env.currency);
+    let mut offered = tools::allowed_tools(&tools::fresh_permissions(env.db, env.user_id)?);
+    offered.retain(|name| !unavailable.contains(name));
+    if offered.is_empty() {
+        return Err(Message::new("assistant.errors.notAllowed"));
+    }
+    Ok((offered, unavailable))
+}
+
+fn names(tools: &[&str]) -> Vec<String> {
+    tools.iter().map(|name| (*name).to_owned()).collect()
 }
 
 fn client_context(env: &Env, language: &str, time_zone: &str) -> ClientContext {
@@ -1075,6 +1215,7 @@ impl Live {
     ) -> Result<Option<[u8; 16]>, Message> {
         let Some(conversation) = self.conversations.get_mut(id) else { return Ok(None) };
         conversation.undo.clear();
+        conversation.undo_payments.clear();
         if conversation.transcribing.is_some() {
             return Ok(conversation.stop());
         }
@@ -1103,6 +1244,9 @@ impl Live {
 
 #[cfg(test)]
 mod tests {
+    #[path = "../../assistant_payment_tests.rs"]
+    mod payment_tests;
+
     use super::*;
     use rusqlite::{params, Connection};
 
@@ -1178,8 +1322,35 @@ mod tests {
         TEHRAN.to_millis(LocalDateTime { date, hour: 8, minute: 0 }).unwrap()
     }
 
+    /// An open session of `user`, with no permission: whatever runs must read them fresh.
+    fn session_of(user: &str) -> &'static crate::auth::SessionInfo {
+        Box::leak(Box::new(crate::auth::SessionInfo {
+            user_id: user.to_owned(),
+            username: String::new(),
+            full_name: String::new(),
+            role: String::new(),
+            permissions: Vec::new(),
+            is_admin: false,
+            is_owner: false,
+            online: false,
+            offline_until: 0,
+            billing: None,
+            locked: false,
+        }))
+    }
+
     fn env<'a>(db: &'a Connection, user: &'a str, now: i64) -> Env<'a> {
-        Env { db, user_id: user, zone: &TEHRAN, calendar: Calendar::Persian, now, server_offset: 0, origin: history::ORIGIN_DESKTOP }
+        Env {
+            db,
+            user_id: user,
+            session: session_of(user),
+            zone: &TEHRAN,
+            calendar: Calendar::Persian,
+            now,
+            server_offset: 0,
+            origin: history::ORIGIN_DESKTOP,
+            currency: Some(Currency::Toman),
+        }
     }
 
     fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
@@ -1596,7 +1767,7 @@ mod tests {
         assert_eq!(appointments(&db), 0);
         let last = submitted(&server).pop().unwrap();
         assert_eq!((last.status(), last.error_code.as_str()), (ResultStatus::Cancelled, ""));
-        let logged = history::list_actions(&db, 0, false).unwrap();
+        let logged = history::list_actions(&db, 0, false, false).unwrap();
         assert_eq!(logged.iter().map(|a| a.outcome.as_str()).collect::<Vec<_>>(), vec!["cancelled"]);
     }
 
@@ -1907,12 +2078,13 @@ mod tests {
     }
 
     /// SEC-F-025: every tool's app permission brings `patients.view` with it, even in a stored
-    /// role that lists only the tool's keys, so no card shows a patient beyond the role.
+    /// role that lists only the tool's keys, so no card shows a patient beyond the role. The form for a
+    /// new colleague shows no patient.
     #[test]
     fn every_tool_needs_patients_view() {
         let db = database("tool-roles");
         let user = colleague_with(&db, Vec::new());
-        for spec in tools::TOOLS {
+        for spec in tools::TOOLS.iter().filter(|spec| spec.tool != Tool::OpenMemberForm) {
             let stored = json!([spec.app_permission, roles::AI_USE, spec.ai_permission]).to_string();
             db.execute("UPDATE roles SET permissions = ?1 WHERE id = (SELECT role FROM users WHERE id = ?2)", params![stored, FRONT]).unwrap();
             let held = tools::fresh_permissions(&db, &user).unwrap();
@@ -2023,8 +2195,9 @@ mod tests {
     #[test]
     fn a_tool_the_role_lacks_shows_a_card_naming_the_permission() {
         let db = database("lacks-permission");
-        // Booking needs finding a patient (roles.rs), so this role has neither.
-        let without = [roles::AI_PATIENTS_SEARCH, roles::AI_APPOINTMENTS_CREATE, roles::AI_APPOINTMENTS_AUTO_CREATE];
+        // Bookings and payments need finding a patient (roles.rs), so this role has none of them.
+        let without =
+            [roles::AI_PATIENTS_SEARCH, roles::AI_APPOINTMENTS_CREATE, roles::AI_APPOINTMENTS_AUTO_CREATE, roles::AI_PAYMENTS_RECORD];
         let user = colleague_with(&db, roles::all().into_iter().filter(|p| !without.contains(&p.as_str())).collect());
         let env = env(&db, &user, now());
         let search = call("c1", "search_patients", json!({ "name": "سارا نمونه" }));
@@ -2561,7 +2734,7 @@ mod tests {
                 conversation.decide(&env, &token, confirm, Some(Freshness::Fresh)).unwrap();
             }
         }
-        let logged = history::list_actions(&db, 0, false).unwrap();
+        let logged = history::list_actions(&db, 0, false, false).unwrap();
         assert_eq!(logged.len(), 3);
         assert!(logged.iter().all(|row| row.recorded_at == now() + OFFSET));
     }
@@ -2769,7 +2942,7 @@ mod tests {
         conversation.photos = photos(2);
         let step = conversation.send(&env, "اینو نوبت بده", true, "manager", "fa", "").unwrap();
         assert!(conversation.photos.is_empty(), "for one message only");
-        assert_eq!(conversation.turn.as_ref().unwrap().photos, 2);
+        assert!(conversation.turn.as_ref().unwrap().photo);
         let Step::Send(Request::StartTurn(start)) = &step else { panic!("a start") };
         assert_eq!(start.attachments.len(), 2);
         assert!(start.attachments.iter().all(|a| a.mime_type == "image/jpeg" && a.data == photo::tests::jpeg()));

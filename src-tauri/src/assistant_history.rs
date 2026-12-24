@@ -26,6 +26,8 @@ pub const KIND_ASSISTANT: &str = "assistant";
 pub const KIND_CARD: &str = "card";
 /// The `tool` of an undo, in cards and in the log.
 pub const UNDO: &str = "undo";
+/// The `tool` of taking back a recorded payment: told apart from `UNDO` without showing its amount.
+pub const UNDO_PAYMENT: &str = "undo_payment";
 /// Where a conversation started, or where an action's turn came from (mobile db-design.md).
 pub const ORIGIN_DESKTOP: &str = "desktop";
 pub const ORIGIN_PHONE: &str = "phone";
@@ -275,6 +277,8 @@ pub struct ActionRow<'a> {
     pub patient_id: Option<[u8; 16]>,
     pub appointment_id: Option<[u8; 16]>,
     pub scheduled_at: Option<i64>,
+    /// The payment recorded or taken back, with its stored amount: never one without the other.
+    pub payment: Option<([u8; 16], f64)>,
     pub clash_warning: bool,
     pub check_not_run: bool,
     pub missing_permission: &'static str,
@@ -287,8 +291,8 @@ pub fn record_action(db: &Connection, row: &ActionRow, now: i64) -> Result<(), M
     let (turn_id, call_id) = row.turn.map(|(turn, call)| (Some(turn), Some(call))).unwrap_or((None, None));
     db.execute(
         "INSERT INTO ai_actions (id, turn_id, call_id, user_id, tool, outcome, confirmed, patient_id, appointment_id,
-            scheduled_at, clash_warning, check_not_run, missing_permission, recorded_at, origin)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            scheduled_at, clash_warning, check_not_run, missing_permission, recorded_at, origin, payment_id, amount)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             *secure::random_bytes::<16>(),
             turn_id,
@@ -304,18 +308,31 @@ pub fn record_action(db: &Connection, row: &ActionRow, now: i64) -> Result<(), M
             row.check_not_run,
             row.missing_permission,
             now,
-            row.origin
+            row.origin,
+            row.payment.map(|(id, _)| id),
+            row.payment.map(|(_, amount)| amount)
         ],
     )
     .map_err(internal)?;
     Ok(())
 }
 
-/// What a call already did, if it ran (Q6): its outcome and appointment.
-pub fn recorded(db: &Connection, turn_id: &[u8; 16], call_id: &str) -> Result<Option<(String, Option<[u8; 16]>)>, Message> {
-    db.query_row("SELECT outcome, appointment_id FROM ai_actions WHERE turn_id = ?1 AND call_id = ?2", params![turn_id, call_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?.and_then(|b| b.try_into().ok())))
-    })
+/// What a call already did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub outcome: String,
+    pub appointment: Option<[u8; 16]>,
+    pub payment: Option<[u8; 16]>,
+}
+
+/// What a call already did, if it ran (Q6).
+pub fn recorded(db: &Connection, turn_id: &[u8; 16], call_id: &str) -> Result<Option<Recorded>, Message> {
+    let id = |bytes: Option<Vec<u8>>| bytes.and_then(|b| b.try_into().ok());
+    db.query_row(
+        "SELECT outcome, appointment_id, payment_id FROM ai_actions WHERE turn_id = ?1 AND call_id = ?2",
+        params![turn_id, call_id],
+        |row| Ok(Recorded { outcome: row.get(0)?, appointment: id(row.get(1)?), payment: id(row.get(2)?) }),
+    )
     .optional()
     .map_err(internal)
 }
@@ -338,16 +355,20 @@ pub struct LoggedAction {
     pub patient_name: Option<String>,
     /// One of `ORIGINS`: the view tells phone actions apart (spec FR-29c).
     pub origin: String,
+    /// Of a recorded or taken back payment, only for a viewer who may see payments (AC-217).
+    pub amount: Option<f64>,
 }
 
-/// The log, newest first. Patient names only `with_names` (the viewer has `patients.view`).
-pub fn list_actions(db: &Connection, page: u32, with_names: bool) -> Result<Vec<LoggedAction>, Message> {
+/// The log, newest first. Patient names only `with_names` (the viewer has `patients.view`), and
+/// amounts only `with_amounts` (`finance.view`).
+pub fn list_actions(db: &Connection, page: u32, with_names: bool, with_amounts: bool) -> Result<Vec<LoggedAction>, Message> {
     let offset = (i64::from(page.max(1)) - 1) * PAGE_SIZE;
     let mut statement = db
         .prepare(
             "SELECT a.recorded_at, coalesce(u.full_name, ''), a.tool, a.outcome, a.confirmed, a.scheduled_at,
                 a.clash_warning, a.check_not_run, a.missing_permission, p.file_number,
-                CASE WHEN ?3 THEN p.first_name || ' ' || p.last_name END, a.origin
+                CASE WHEN ?3 THEN p.first_name || ' ' || p.last_name END, a.origin,
+                CASE WHEN ?4 THEN a.amount END
              FROM ai_actions a
              LEFT JOIN users u ON u.id = a.user_id
              LEFT JOIN patients p ON p.id = a.patient_id
@@ -355,7 +376,7 @@ pub fn list_actions(db: &Connection, page: u32, with_names: bool) -> Result<Vec<
         )
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![PAGE_SIZE, offset, with_names], |row| {
+        .query_map(params![PAGE_SIZE, offset, with_names, with_amounts], |row| {
             Ok(LoggedAction {
                 recorded_at: row.get(0)?,
                 colleague: row.get(1)?,
@@ -369,6 +390,7 @@ pub fn list_actions(db: &Connection, page: u32, with_names: bool) -> Result<Vec<
                 file_number: row.get(9)?,
                 patient_name: row.get(10)?,
                 origin: row.get(11)?,
+                amount: row.get(12)?,
             })
         })
         .map_err(internal)?;
@@ -433,10 +455,10 @@ mod tests {
         assert_eq!(open(&db, &list[0].id, A).unwrap().len(), 3);
 
         // Deleting keeps the log.
-        record_action(&db, &ActionRow { turn: Some(([5; 16], "c1")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(5), clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP }, 150).unwrap();
+        record_action(&db, &ActionRow { turn: Some(([5; 16], "c1")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(5), payment: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP }, 150).unwrap();
         delete(&db, &list[0].id, A).unwrap();
         assert!(list_conversations(&db, A, 1).unwrap().is_empty());
-        assert_eq!(list_actions(&db, 1, false).unwrap().len(), 1);
+        assert_eq!(list_actions(&db, 1, false, false).unwrap().len(), 1);
     }
 
     /// Old conversations stay, so every page of the list must be reachable, each one once.
@@ -472,7 +494,7 @@ mod tests {
         add_message(&db, &other, B, &NewMessage::Assistant { text: "years old" }, 1).unwrap();
         add_message(&db, &other, B, &NewMessage::Assistant { text: "new" }, now).unwrap();
         let action = |at: i64, call: &'static str| {
-            record_action(&db, &ActionRow { turn: Some(([7; 16], call)), user_id: A, tool: UNDO, outcome: "succeeded", confirmed: true, patient_id: None, appointment_id: None, scheduled_at: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP }, at).unwrap();
+            record_action(&db, &ActionRow { turn: Some(([7; 16], call)), user_id: A, tool: UNDO, outcome: "succeeded", confirmed: true, patient_id: None, appointment_id: None, scheduled_at: None, payment: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP }, at).unwrap();
         };
         action(now - AUDIT_DAYS * DAY_MS - 1, "gone");
         action(now - AUDIT_DAYS * DAY_MS + 1, "kept");
@@ -500,10 +522,10 @@ mod tests {
     #[test]
     fn a_call_is_logged_once() {
         let db = database("once");
-        let row = ActionRow { turn: Some(([3; 16], "call-1")), user_id: A, tool: "cancel_appointment", outcome: "succeeded", confirmed: true, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(9), clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP };
+        let row = ActionRow { turn: Some(([3; 16], "call-1")), user_id: A, tool: "cancel_appointment", outcome: "succeeded", confirmed: true, patient_id: Some([1; 16]), appointment_id: Some([2; 16]), scheduled_at: Some(9), payment: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP };
         record_action(&db, &row, 1).unwrap();
         assert!(record_action(&db, &row, 2).is_err(), "unique (turn, call)");
-        assert_eq!(recorded(&db, &[3; 16], "call-1").unwrap(), Some(("succeeded".to_owned(), Some([2; 16]))));
+        assert_eq!(recorded(&db, &[3; 16], "call-1").unwrap(), Some(Recorded { outcome: "succeeded".into(), appointment: Some([2; 16]), payment: None }));
         // Undo rows have no turn: any number of them.
         let undo = ActionRow { turn: None, tool: UNDO, ..row };
         record_action(&db, &undo, 3).unwrap();
@@ -534,12 +556,29 @@ mod tests {
         )
         .unwrap();
         let patient_id: [u8; 16] = hex::decode(&patient.id).unwrap().try_into().unwrap();
-        record_action(&db, &ActionRow { turn: Some(([1; 16], "c")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some(patient_id), appointment_id: None, scheduled_at: Some(1), clash_warning: true, check_not_run: true, missing_permission: "", origin: ORIGIN_DESKTOP }, 5).unwrap();
-        let without = list_actions(&db, 1, false).unwrap();
+        record_action(&db, &ActionRow { turn: Some(([1; 16], "c")), user_id: A, tool: "create_appointment", outcome: "succeeded", confirmed: false, patient_id: Some(patient_id), appointment_id: None, scheduled_at: Some(1), payment: None, clash_warning: true, check_not_run: true, missing_permission: "", origin: ORIGIN_DESKTOP }, 5).unwrap();
+        let without = list_actions(&db, 1, false, false).unwrap();
         assert_eq!((without[0].patient_name.as_deref(), without[0].file_number), (None, Some(patient.file_number)));
-        let with = list_actions(&db, 1, true).unwrap();
+        let with = list_actions(&db, 1, true, false).unwrap();
         assert_eq!(with[0].patient_name.as_deref(), Some("سارا نمونه"));
         assert!(with[0].clash_warning && with[0].check_not_run);
+    }
+
+    /// Payment db-design test 8, AC-217: the amount only with `finance.view`; the payment's own rows are
+    /// recognisable without it.
+    #[test]
+    fn log_amounts_need_finance_view() {
+        let db = database("amounts");
+        let row = ActionRow { turn: Some(([1; 16], "c")), user_id: A, tool: "record_payment", outcome: "succeeded", confirmed: true, patient_id: Some([1; 16]), appointment_id: None, scheduled_at: None, payment: Some(([9; 16], 20_000_000.0)), clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP };
+        record_action(&db, &row, 1).unwrap();
+        record_action(&db, &ActionRow { turn: None, tool: UNDO_PAYMENT, ..row }, 2).unwrap();
+        let seen = |with_amounts| {
+            let rows = list_actions(&db, 1, false, with_amounts).unwrap();
+            rows.into_iter().map(|row| (row.tool, row.amount)).collect::<Vec<_>>()
+        };
+        assert_eq!(seen(false), [(UNDO_PAYMENT.to_owned(), None), ("record_payment".to_owned(), None)]);
+        assert_eq!(seen(true).iter().map(|(_, amount)| *amount).collect::<Vec<_>>(), [Some(20_000_000.0); 2]);
+        assert_eq!(recorded(&db, &[1; 16], "c").unwrap().unwrap().payment, Some([9; 16]));
     }
 
     /// Mobile db-design tests 2-3: rows written without an origin
@@ -561,8 +600,8 @@ mod tests {
         assert_eq!(listed.iter().map(|c| c.origin.as_str()).collect::<Vec<_>>(), ["desktop", "phone", "desktop"]);
         assert!(listed.iter().all(|c| ORIGINS.contains(&c.origin.as_str())));
 
-        record_action(&db, &ActionRow { turn: None, user_id: A, tool: PHONE_EVENT, outcome: "connected_password", confirmed: false, patient_id: None, appointment_id: None, scheduled_at: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_PHONE }, 5).unwrap();
-        let logged = list_actions(&db, 1, true).unwrap();
+        record_action(&db, &ActionRow { turn: None, user_id: A, tool: PHONE_EVENT, outcome: "connected_password", confirmed: false, patient_id: None, appointment_id: None, scheduled_at: None, payment: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_PHONE }, 5).unwrap();
+        let logged = list_actions(&db, 1, true, false).unwrap();
         assert_eq!((logged[0].tool.as_str(), logged[0].origin.as_str(), logged[0].patient_name.as_deref()), (PHONE_EVENT, ORIGIN_PHONE, None));
     }
 }
