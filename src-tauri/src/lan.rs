@@ -180,6 +180,7 @@ impl Running {
         Ok(Self { shared, threads })
     }
 
+    /// Closes everything and tells the frontend that nobody is online any more.
     fn stop(self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         for peer in self.shared.peers.lock().unwrap().drain() {
@@ -189,6 +190,7 @@ impl Running {
         for thread in self.threads {
             let _ = thread.join();
         }
+        (self.shared.notify)(Vec::new());
     }
 }
 
@@ -710,6 +712,21 @@ mod tests {
         assert_eq!(parsed.port, running.shared.port);
         assert!(parse_beacon(&beacon[1..]).is_none());
         running.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopping_empties_the_list() {
+        let (server, public) = server_key();
+        let dir = std::env::temp_dir().join(format!("dental-lan-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lists = Arc::new(Mutex::new(Vec::new()));
+        let notified = Arc::clone(&lists);
+        let lan = Lan::new(dir.clone(), public, move |colleagues| notified.lock().unwrap().push(colleagues));
+        lan.apply(Some(Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, now: 1000 }));
+        assert!(lists.lock().unwrap().is_empty());
+        lan.apply(None);
+        assert_eq!(*lists.lock().unwrap(), [Vec::<Colleague>::new()]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

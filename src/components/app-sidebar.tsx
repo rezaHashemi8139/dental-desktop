@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, canAny, useSession } from "@/auth/store";
+import { useOnlineColleagues } from "@/lib/lan";
 import { DATABASE_PERMISSIONS, EXPENSES_SECTION_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
 import { UserMenu } from "@/components/user-menu";
 import { Button } from "@/components/ui/button";
@@ -45,12 +46,13 @@ type NavGroup = {
  * Link marks the current page with data-status="active" (a link also stays active on the pages below it, unless
  * `exact`). Each page shows only if the user's role opens it (the router checks the same); a group with no page
  * shown is left out. Every group but the first one shown starts with its small label and line. The clinic owner
- * also has the subscription page; a restricted login has nothing else. The logged-in user and their menu stay at the
- * bottom while the list scrolls.
+ * also has the subscription page; a restricted login has nothing else. Messages also needs a colleague online on the
+ * local network. The logged-in user and their menu stay at the bottom while the list scrolls.
  */
 export function AppSidebar() {
   const { t } = useTranslation();
   const session = useSession();
+  const { colleagues } = useOnlineColleagues();
   const restricted = !!session?.billing;
   const workHours = canAny(session, WORK_HOURS_PERMISSIONS);
   const groups: NavGroup[] = [
@@ -60,7 +62,7 @@ export function AppSidebar() {
         { isVisible: !restricted, to: "/home", icon: HouseIcon, label: t("nav.home") },
         { isVisible: can(session, "patients.view"), to: "/patients", icon: UsersIcon, label: t("nav.patients") },
         {
-          isVisible: can(session, "messages.use"),
+          isVisible: can(session, "messages.use") && !!colleagues?.length,
           to: "/messages",
           icon: MessagesSquareIcon,
           label: t("nav.messages"),
