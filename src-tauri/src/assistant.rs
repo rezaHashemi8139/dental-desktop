@@ -860,7 +860,7 @@ impl Conversation {
                 run::record_cancelled(env, turn.id, call_id, spec, &PendingAction::Payment(pending))?;
                 Clicked::Ended { result: cancelled(call_id, ""), card }
             }
-            (Pending::PickAmount(asked), Some(_)) => payment::pick(env, call_id, asked)?,
+            (Pending::PickAmount(asked), Some(_)) => payment::pick(env, turn.id, call_id, spec, asked)?,
             // «هیچ‌کدام», or an amount's token sent without confirming: never a pick.
             (Pending::PickAmount(payment::Asked { patient, method, .. }) | Pending::NoAmount { patient, method }, _) => {
                 Clicked::Ended { result: cancelled(call_id, ""), card: payment::form_card(env, &patient, FormReason::Amount, None, method)? }

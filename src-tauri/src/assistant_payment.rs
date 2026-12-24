@@ -325,8 +325,17 @@ fn gone(call_id: &str) -> Clicked {
     }
 }
 
-/// A picked amount: its confirmation card.
-pub fn pick(env: &Env, call_id: &str, asked: Asked) -> Result<Clicked, Message> {
+/// What a payment card needs at every click, first what is missing (FR-108).
+fn missing(db: &Connection, env: &Env, spec: &ToolSpec) -> Result<Option<&'static str>, Message> {
+    refused(db, env, &[roles::AI_USE, spec.ai_permission, spec.app_permission])
+}
+
+/// A picked amount: its confirmation card. That shows the debt, so the permissions are read again.
+pub fn pick(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &'static ToolSpec, asked: Asked) -> Result<Clicked, Message> {
+    if let Some(missing) = missing(env.db, env, spec)? {
+        let (result, card) = run::denied_card(env, turn_id, call_id, spec, missing)?;
+        return Ok(Clicked::Ended { result, card });
+    }
     let Some(patient) = run::patient_view(env, &asked.patient)? else {
         return Ok(gone(call_id));
     };
@@ -396,15 +405,16 @@ fn recorded_card(env: &Env, patient: &[u8; 16], payment: &PaymentRecord) -> Resu
 }
 
 /// The result of a call that was already decided: nothing is written again (FR-109).
-fn already(env: &Env, call_id: &str, patient: &[u8; 16], earlier: &history::Recorded) -> Result<Clicked, Message> {
+/// Without the permissions (`allowed`) the card shows neither the amount nor the debt.
+fn already(env: &Env, call_id: &str, patient: &[u8; 16], earlier: &history::Recorded, allowed: bool) -> Result<Clicked, Message> {
     let expired = Card::Failed { key: "assistant.errors.cardExpired".into() };
     if earlier.outcome != "succeeded" {
         return Ok(Clicked::Already { result: run::result(call_id, ResultStatus::Cancelled, None, ""), card: expired });
     }
     let payment = earlier.payment.map(|id| payments::get(env.db, &id)).transpose()?.flatten();
     let card = match payment {
-        Some(payment) => Card::Payment(recorded_card(env, patient, &payment)?),
-        None => expired,
+        Some(payment) if allowed => Card::Payment(recorded_card(env, patient, &payment)?),
+        _ => expired,
     };
     Ok(Clicked::Already { result: recorded_result(call_id), card })
 }
@@ -429,9 +439,10 @@ pub fn record(
     // Every read below goes through this one connection, so it is part of the transaction.
     let tx = env.db.unchecked_transaction().map_err(internal)?;
     if let Some(earlier) = history::recorded(&tx, &turn_id, call_id)? {
-        return already(env, call_id, &asked.patient, &earlier);
+        let allowed = missing(&tx, env, spec)?.is_none();
+        return already(env, call_id, &asked.patient, &earlier, allowed);
     }
-    if let Some(missing) = refused(&tx, env, &[roles::AI_USE, spec.ai_permission, spec.app_permission])? {
+    if let Some(missing) = missing(&tx, env, spec)? {
         drop(tx);
         let (result, card) = run::denied_card(env, turn_id, call_id, spec, missing)?;
         return Ok(Clicked::Ended { result, card });

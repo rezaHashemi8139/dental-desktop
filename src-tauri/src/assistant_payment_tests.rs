@@ -237,6 +237,9 @@ fn a_call_that_was_recorded_never_records_again() {
     assert_eq!(sent.results.last().unwrap().result_json, r#"{"status":"recorded"}"#);
     assert_eq!(payments::list(&db, &hex::encode(reza)).unwrap().payments.len(), 1);
     assert_eq!(recorded_lines(&db), (1, 1), "one line in the chat for one payment");
+    let shown = conversation.drain_events().pop();
+    let expired = Card::Failed { key: "assistant.errors.cardExpired".into() };
+    assert!(matches!(&shown, Some(Event::Card { card, .. }) if *card == expired), "no amount or debt without the permission: {shown:?}");
     assert_eq!(count(&db, "SELECT count(*) FROM ai_actions"), 1);
     drop(server);
 }
@@ -339,6 +342,26 @@ fn a_repeated_payment_is_named() {
         let expected = warned.then(|| payment::Repeated { at, recorded_by: "دکتر نمونه".into() });
         assert_eq!(repeated, expected, "{name}");
     }
+}
+
+/// FR-108: a permission taken away while the question is open: the pick shows no debt, only what is missing.
+#[test]
+fn a_picked_amount_needs_the_permission_again() {
+    let Clinic { db, .. } = clinic("pick-denied");
+    let user = front_desk(&db);
+    let env = env(&db, &user, now());
+    let (mut conversation, _server, _) = ask_to_pay(&env, json!({ "amount": 500, "unit": "toman", "method": "pos" }));
+    let PaymentCard::Amount { options, .. } = payment_card(&mut conversation) else { panic!("no question") };
+    // What needs it goes with it, or reading the role would bring it back.
+    let without: Vec<String> = roles::all().into_iter().filter(|p| p != roles::FINANCE_RECORD && p != roles::FINANCE_MANAGE_ALL).collect();
+    store_role(&db, &without);
+    let step = conversation.decide(&env, &options[0].token, true, None).unwrap();
+    assert!(matches!(step, Step::Send(_)), "the turn goes on: {step:?}");
+    let shown = conversation.drain_events().pop();
+    let denied = Card::Denied { permission: roles::FINANCE_RECORD.into() };
+    assert!(matches!(&shown, Some(Event::Card { card, .. }) if *card == denied), "{shown:?}");
+    assert_eq!(count(&db, "SELECT count(*) FROM ai_actions WHERE outcome = 'denied' AND amount IS NULL"), 1);
+    assert_eq!(payments_saved(&db), 0);
 }
 
 /// AC-206 with the fake server: an unclear amount is asked on this computer, and the pick leads to the
