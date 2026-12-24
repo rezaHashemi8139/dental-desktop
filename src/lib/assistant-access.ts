@@ -153,7 +153,7 @@ export interface AccessLine {
 }
 
 export interface AccessView {
-  /** The state with its buttons above the content; "turnOff" is the button alone, claiming no state. */
+  /** The state with its buttons in the settings; "turnOff" is the button alone, claiming no state. */
   bar: "reading" | "off" | "on" | "turningOff" | "turnOff" | null;
   line: AccessLine | null;
   /** At the message box: the owner's or the colleagues' "off", nothing at all, or what the conversation has there. */
@@ -168,7 +168,6 @@ export interface AccessContext {
   isOwner: boolean;
   /** The server cannot be reached, or the login has not reached it yet. */
   offline: boolean;
-  tab: "chat" | "log";
 }
 
 const text = (icon: AccessLine["icon"], key: AccessTextKey): AccessLine => ({ icon, key: `assistant.access.${key}` });
@@ -186,7 +185,7 @@ export function accessView(state: AccessState, context: AccessContext): AccessVi
     // It was on: turning it off stays possible while a later read gets no answer (AC-136).
     return { ...waiting, bar: access?.clinicEnabled ? "turnOff" : null, line: text("offline", "needsServer") };
   }
-  return access.clinicEnabled ? onView(state, access) : offView(state, access, context.tab);
+  return access.clinicEnabled ? onView(state, access) : offView(state, access);
 }
 
 /** A colleague sees only the server's "off"; a slow or failed read locks nothing, the server checks every request. */
@@ -206,13 +205,12 @@ function onView(state: AccessState, access: AssistantAccess): AccessView {
   return { bar: "on", line, foot: "chat", blocked: false, locked: !access.available };
 }
 
-function offView(state: AccessState, access: AssistantAccess, tab: AccessContext["tab"]): AccessView {
+function offView(state: AccessState, access: AssistantAccess): AccessView {
   const turnedOff = state.note === "turnedOff" ? text("done", "turnedOff") : null;
   const off = { blocked: true, locked: true };
   if (!access.disclosure) return { ...off, bar: null, line: turnedOff ?? text("info", "notYet"), foot: "none" };
   const outdated = access.reason === DISCLOSURE_OUTDATED ? { icon: "warning" as const, key: DISCLOSURE_OUTDATED } : null;
-  // On the chat tab the band at the message box says "off" and has the button, so the bar is left out.
-  return { ...off, bar: tab === "log" ? "off" : null, line: turnedOff ?? outdated, foot: "off" };
+  return { ...off, bar: "off", line: turnedOff ?? outdated, foot: "off" };
 }
 
 /** The owner's switch for voice as it can be shown: null unless the assistant is on and voice can be switched. */

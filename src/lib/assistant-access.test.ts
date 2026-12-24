@@ -28,7 +28,7 @@ const OFF: AssistantAccess = { available: false, reason: NOT_ENABLED, clinicEnab
 const ON: AssistantAccess = { available: true, reason: null, clinicEnabled: true, ...TEXT_ONLY, disclosure: DISCLOSURE };
 const NOT_LISTED: AssistantAccess = { ...OFF, disclosure: null };
 
-const OWNER: AccessContext = { isOwner: true, offline: false, tab: "chat" };
+const OWNER: AccessContext = { isOwner: true, offline: false };
 const COLLEAGUE: AccessContext = { ...OWNER, isOwner: false };
 
 const read = (access: AssistantAccess): AccessEvent => ({ type: "read", access });
@@ -39,14 +39,12 @@ const lineOf = (state: AccessState, context?: Partial<AccessContext>) => owner(s
 
 /** Everything the page can say about "off". */
 function saysOff(state: AccessState): boolean {
-  return (["chat", "log"] as const).some((tab) => {
-    const view = owner(state, { tab });
-    return view.bar === "off" || view.foot === "off" || view.foot === "none" || view.line?.key === "assistant.access.turnedOff";
-  });
+  const view = owner(state);
+  return view.bar === "off" || view.foot === "off" || view.foot === "none" || view.line?.key === "assistant.access.turnedOff";
 }
 
 const canTurnOff = (state: AccessState, context: Partial<AccessContext> = {}) =>
-  (["chat", "log"] as const).every((tab) => ["on", "turnOff"].includes(owner(state, { ...context, tab }).bar ?? ""));
+  ["on", "turnOff"].includes(owner(state, context).bar ?? "");
 
 describe("the owner", () => {
   test("while the page opens: neither on nor off, and nothing can be sent", () => {
@@ -54,20 +52,18 @@ describe("the owner", () => {
     assert.deepEqual(view, { bar: "reading", line: null, foot: "chat", blocked: true, locked: true });
   });
 
-  test("off: said once on each tab, with the way to turn it on (AC-131)", () => {
+  test("off: said at the message box and in the settings, with the way to turn it on (AC-131)", () => {
     const state = after(read(OFF));
-    assert.deepEqual(owner(state), { bar: null, line: null, foot: "off", blocked: true, locked: true });
-    assert.equal(owner(state, { tab: "log" }).bar, "off");
+    assert.deepEqual(owner(state), { bar: "off", line: null, foot: "off", blocked: true, locked: true });
   });
 
   test("off because the text changed: the same, with the reason (AC-140)", () => {
     const state = after(read({ ...OFF, reason: DISCLOSURE_OUTDATED }));
     assert.equal(owner(state).foot, "off");
     assert.equal(lineOf(state), DISCLOSURE_OUTDATED);
-    assert.equal(lineOf(state, { tab: "log" }), DISCLOSURE_OUTDATED);
   });
 
-  test("on: ready, and it can be turned off on both tabs", () => {
+  test("on: ready, and it can be turned off", () => {
     const state = after(read(ON));
     assert.deepEqual(owner(state), { bar: "on", line: null, foot: "chat", blocked: false, locked: false });
     assert.ok(canTurnOff(state));
@@ -88,10 +84,8 @@ describe("the owner", () => {
 
   test("not available for the clinic yet: one line, no text and no button (AC-139)", () => {
     const state = after(read(NOT_LISTED));
-    for (const tab of ["chat", "log"] as const) {
-      const view = owner(state, { tab });
-      assert.deepEqual([view.bar, view.line?.key, view.foot], [null, "assistant.access.notYet", "none"]);
-    }
+    const view = owner(state);
+    assert.deepEqual([view.bar, view.line?.key, view.foot], [null, "assistant.access.notYet", "none"]);
   });
 
   test("offline: the last state is not shown and nothing can be started (AC-141)", () => {

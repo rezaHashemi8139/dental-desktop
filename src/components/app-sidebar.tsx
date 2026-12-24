@@ -159,8 +159,8 @@ function LabelledNavGroup({ label, items }: { label: string; items: NavItem[] })
   const labelId = useId();
   return (
     <div role="group" aria-labelledby={labelId} className="flex shrink-0 flex-col gap-0.5">
-      <div className="flex min-h-[18px] cursor-default items-center gap-2 ps-2 pe-1 text-[11px]/[18px] font-medium text-muted-foreground select-none after:h-px after:flex-[1_0_16px] after:bg-border">
-        <span id={labelId} className="min-w-0 [overflow-wrap:anywhere]">
+      <div className="flex min-h-4.5 cursor-default items-center gap-2 ps-2 pe-1 text-[11px]/[18px] font-medium text-muted-foreground select-none after:h-px after:flex-[1_0_16px] after:bg-border">
+        <span id={labelId} className="min-w-0 wrap-anywhere">
           {label}
         </span>
       </div>

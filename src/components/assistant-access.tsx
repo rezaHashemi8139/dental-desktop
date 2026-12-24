@@ -41,12 +41,12 @@ interface AccessBarProps {
   onTurnOff: () => void;
 }
 
-/** The state and its buttons: in the title row from 1280 px, below that on a row of its own under the tabs. */
+/** The state and its buttons, in the assistant's settings. */
 export function AccessBar({ bar, voice, onRead, onVoice, onTurnOff }: AccessBarProps) {
   const { t } = useTranslation();
   const on = bar === "on" || bar === "turningOff";
   return (
-    <div className="order-3 flex min-h-7 basis-full flex-wrap items-center gap-x-3 gap-y-1 text-sm xl:order-none xl:basis-auto">
+    <div className="flex min-h-7 flex-col gap-2">
       {bar === "reading" && <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />}
       {on && (
         <span className="flex items-center gap-1.5 font-medium">
@@ -60,15 +60,15 @@ export function AccessBar({ bar, voice, onRead, onVoice, onTurnOff }: AccessBarP
           {t("assistant.access.off")}
         </span>
       )}
-      <span className="ms-auto flex gap-2 xl:ms-0">
+      <span className="flex flex-wrap gap-2">
         {on && voice && (
-          <Button size="sm" variant={voice === "on" ? "ghost" : "outline"} onClick={onVoice}>
+          <Button size="sm" variant="outline" onClick={onVoice}>
             <MicIcon aria-hidden />
             {t(voice === "on" ? "assistant.voice.access.on" : "assistant.voice.access.turnOn")}
           </Button>
         )}
         {on && (
-          <Button size="sm" variant="ghost" onClick={onRead}>
+          <Button size="sm" variant="outline" onClick={onRead}>
             {t("assistant.access.read")}
           </Button>
         )}
@@ -104,7 +104,7 @@ const LINE_ICONS: Record<AccessLine["icon"], LucideIcon> = {
   warning: TriangleAlertIcon,
 };
 
-/** What there is to say about the state, under the title. It takes the focus after a switch. */
+/** What there is to say about the state, under the page's title or in the settings. It takes the focus after a switch. */
 export function AccessLineText({ line, ref }: { line: AccessLine; ref: Ref<HTMLParagraphElement> }) {
   const Icon = LINE_ICONS[line.icon];
   return (

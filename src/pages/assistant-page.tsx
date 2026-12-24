@@ -8,11 +8,9 @@ import {
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
-  SmartphoneIcon,
   SparklesIcon,
   SquareIcon,
   TriangleAlertIcon,
-  UnplugIcon,
 } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -58,16 +56,10 @@ import {
 } from "@/lib/assistant-chat";
 import { photoData, sortFiles } from "@/lib/assistant-photo";
 import { MAX_MESSAGE_CHARS, STOPPED, withTranscript, type VoiceClip } from "@/lib/assistant-voice";
-import {
-  attachedConversation,
-  disconnectPhone,
-  onPhoneConnection,
-  onPhoneConversation,
-  onPhoneDeleted,
-  phoneConnected,
-} from "@/lib/mobile";
+import { attachedConversation, onPhoneConversation, onPhoneDeleted } from "@/lib/mobile";
 import type { Patient as SavedPatient } from "@/lib/patients";
 import { useAssistantAccess } from "@/lib/use-assistant-access";
+import { usePhoneConnected } from "@/lib/use-phone-connected";
 import { usePhotos } from "@/lib/use-photos";
 import { useVoiceClip } from "@/lib/use-voice-clip";
 import { cn } from "@/lib/utils";
@@ -77,6 +69,7 @@ import { CardFrame, OnPhone, Patient, PatientFile, TIME, Undo, type CardActions 
 import { ConversationList, FoldedConversations, useFoldedList, type ConversationListProps } from "@/components/assistant-conversations";
 import { MemberFormCard } from "@/components/assistant-member-card";
 import { PaymentCard } from "@/components/assistant-payment-card";
+import { AssistantSettings, PhoneRow } from "@/components/assistant-settings";
 import { RecordButton, VoicePanel } from "@/components/assistant-voice";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
@@ -110,7 +103,7 @@ function focusFirst(elements: (HTMLElement | null)[]) {
  * /assistant: «دندان هوشمند». The colleague's own conversations, one conversation, and the message
  * box. Everything shown comes from Rust events; a card's button sends back only its token, and
  * only a click (or keyboard activation of that button) confirms: Enter in the box never does (FR-39).
- * The clinic owner turns it on and off here (src/lib/assistant-access.ts).
+ * The clinic owner turns it on and off in its settings (src/lib/assistant-access.ts).
  */
 export function AssistantPage() {
   const { t } = useTranslation();
@@ -121,25 +114,31 @@ export function AssistantPage() {
   const offline = useOffline();
   const access = useAssistantAccess(language.code, offline);
   const isOwner = session?.isOwner ?? false;
-  const shown = accessView(access.state, { isOwner, offline, tab: view });
+  const shown = accessView(access.state, { isOwner, offline });
   const balance = shownBalance(access.state, isOwner);
   const formatRials = useFormatRials();
+  const phone = usePhoneConnected();
 
   const lineRef = useRef<HTMLParagraphElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
-  const [textOpen, setTextOpen] = useState(false);
+  const settingsRef = useRef<HTMLButtonElement>(null);
+  const [dialog, setDialog] = useState<"settings" | "text" | null>(null);
+  const hasSettings = shown.bar !== null || balance !== null || phone;
+  // Otherwise it would open by itself once there is something in it again.
+  if (!hasSettings && dialog === "settings") setDialog(null);
   const [atVoice, setAtVoice] = useState(false);
   /** The button that opened the text, and whether the assistant was turned on since. */
   const opened = useRef<{ by: HTMLElement | null; turnedOn: boolean }>({ by: null, turnedOn: false });
   function openTextAt(place: "start" | "voice") {
-    opened.current = { by: document.activeElement as HTMLElement | null, turnedOn: false };
+    const by = dialog === "settings" ? settingsRef.current : (document.activeElement as HTMLElement | null);
+    opened.current = { by, turnedOn: false };
     setAtVoice(place === "voice");
-    setTextOpen(true);
+    setDialog("text");
   }
   const openText = () => openTextAt("start");
   const closeText = useCallback((turnedOn: boolean) => {
     opened.current.turnedOn = turnedOn;
-    setTextOpen(false);
+    setDialog(null);
   }, []);
   function restoreFocus() {
     const { by, turnedOn } = opened.current;
@@ -156,44 +155,59 @@ export function AssistantPage() {
     setTurnOffs((count) => count + 1);
   }
 
+  // In the settings while they are open, so that the result of a click there is seen there.
+  const line = shown.line && <AccessLineText line={shown.line} ref={lineRef} />;
   return (
-    // Both tabs fill the page and scroll inside themselves, so turning off stays in sight (AC-136).
+    // Both tabs fill the page and scroll inside themselves.
     <div className="flex w-full max-w-5xl flex-col gap-3" data-page-align="fill">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h1 className="flex items-center gap-2 text-lg font-semibold">
           <SparklesIcon className="size-5 text-primary" aria-hidden />
           {t("assistant.title")}
         </h1>
-        {shown.bar && (
-          <AccessBar
-            bar={shown.bar}
-            voice={voiceSwitch(access.state, isOwner)}
-            onRead={openText}
-            onVoice={() => openTextAt("voice")}
-            onTurnOff={() => void turnOff()}
-          />
-        )}
-        {audit && (
-          <div className="ms-auto flex gap-1">
-            <Button size="sm" variant={view === "chat" ? "secondary" : "ghost"} onClick={() => setView("chat")}>
-              {t("assistant.tabs.chat")}
-            </Button>
-            <Button size="sm" variant={view === "log" ? "secondary" : "ghost"} onClick={() => setView("log")}>
-              {t("assistant.tabs.log")}
-            </Button>
-          </div>
-        )}
-      </div>
-      {shown.line && <AccessLineText line={shown.line} ref={lineRef} />}
-      {balance !== null && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-          {t("assistant.access.balance", { amount: formatRials(balance) })}
-          <Button asChild size="sm" variant="outline">
-            <Link to="/subscription">{t("assistant.access.topUp")}</Link>
-          </Button>
+        <div className="ms-auto flex flex-wrap items-center gap-1">
+          {audit && (
+            <>
+              <Button size="sm" variant={view === "chat" ? "secondary" : "ghost"} onClick={() => setView("chat")}>
+                {t("assistant.tabs.chat")}
+              </Button>
+              <Button size="sm" variant={view === "log" ? "secondary" : "ghost"} onClick={() => setView("log")}>
+                {t("assistant.tabs.log")}
+              </Button>
+            </>
+          )}
+          {hasSettings && (
+            <AssistantSettings
+              open={dialog === "settings"}
+              onOpenChange={(open) => setDialog(open ? "settings" : null)}
+              keepFocus={dialog === "text"}
+              phone={phone}
+              triggerRef={settingsRef}
+            >
+              {line}
+              {shown.bar && (
+                <AccessBar
+                  bar={shown.bar}
+                  voice={voiceSwitch(access.state, isOwner)}
+                  onRead={openText}
+                  onVoice={() => openTextAt("voice")}
+                  onTurnOff={() => void turnOff()}
+                />
+              )}
+              {balance !== null && (
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  {t("assistant.access.balance", { amount: formatRials(balance) })}
+                  <Button asChild size="sm" variant="outline">
+                    <Link to="/subscription">{t("assistant.access.topUp")}</Link>
+                  </Button>
+                </div>
+              )}
+              {phone && <PhoneRow />}
+            </AssistantSettings>
+          )}
         </div>
-      )}
-      <PhoneLine />
+      </div>
+      {dialog !== "settings" && line}
       {view === "chat" ? (
         <Chat
           access={shown}
@@ -206,49 +220,7 @@ export function AssistantPage() {
       ) : (
         <ActionLog />
       )}
-      <DisclosureDialog open={textOpen} atVoice={atVoice} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
-    </div>
-  );
-}
-
-/** Says that a phone is in the user's account, also while it is locked or away, and ends that (mobile FR-31). */
-function PhoneLine() {
-  const { t } = useTranslation();
-  const [connected, setConnected] = useState(false);
-  const [error, setError] = useState<RustMessage | null>(null);
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let gone = false;
-    void onPhoneConnection(setConnected).then((stop) => {
-      if (gone) return stop();
-      unlisten = stop;
-      phoneConnected().then((now) => !gone && setConnected(now), (e) => setError(toRustMessage(e)));
-    });
-    return () => {
-      gone = true;
-      unlisten?.();
-    };
-  }, []);
-
-  if (!connected) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" role="status">
-      <span className="flex items-center gap-2">
-        <SmartphoneIcon className="size-4 shrink-0 text-primary" aria-hidden />
-        {t("mobile.desktop.connected")}
-      </span>
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => {
-          setError(null);
-          disconnectPhone().catch((e) => setError(toRustMessage(e)));
-        }}
-      >
-        <UnplugIcon />
-        {t("mobile.desktop.disconnect")}
-      </Button>
-      {error && <span className="text-destructive">{translateMessage(error)}</span>}
+      <DisclosureDialog open={dialog === "text"} atVoice={atVoice} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
     </div>
   );
 }
