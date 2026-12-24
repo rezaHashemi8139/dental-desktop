@@ -8,6 +8,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SmartphoneIcon,
   SparklesIcon,
   SquareIcon,
   TriangleAlertIcon,
@@ -612,7 +613,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
       />
 
       <section
-        className={cn("flex min-h-0 min-w-0 max-w-[720px] flex-1 flex-col gap-3 rounded-lg", dragging && "outline-2 outline-offset-4 outline-primary outline-dashed")}
+        className={cn("flex min-h-0 min-w-0 max-w-180 flex-1 flex-col gap-3 rounded-lg", dragging && "outline-2 outline-offset-4 outline-primary outline-dashed")}
         onDragOver={(event) => {
           if (!attachable || !event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
