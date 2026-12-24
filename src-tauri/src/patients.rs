@@ -387,6 +387,18 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
                 if existing.sync_state != SYNC_NEW && existing.sync_state != SYNC_REJECTED {
                     return Err(err("patients.errors.identityLocked"));
                 }
+                // An alert pulled from the server has no recorder: the server knows this patient after all. Sent again
+                // under the new id, such an alert would make it refuse every push of the clinic.
+                let pulled: bool = tx
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM medical_alerts WHERE patient_id = ?1 AND length(recorded_by) = 0)",
+                        [current],
+                        |row| row.get(0),
+                    )
+                    .map_err(internal)?;
+                if pulled {
+                    return Err(err("patients.errors.identityLocked"));
+                }
                 if get_patient(&tx, &patient.id)?.is_some() {
                     return Err(err("patients.errors.identityTaken"));
                 }
@@ -1154,6 +1166,28 @@ mod tests {
         db.execute("UPDATE patients SET sync_state = 'synced'", []).unwrap();
         let error = save_patient(&db, Some(&fixed.id), &input(SARA), 4).unwrap_err();
         assert_eq!(error.key, "patients.errors.identityLocked");
+    }
+
+    /// A patient still 'new' here whose alert came from the server keeps the identity code, and nothing moves.
+    #[test]
+    fn identity_is_locked_by_an_alert_from_the_server() {
+        let db = database("identity-pulled-alert");
+        let saved = save_patient(&db, None, &input(SARA), 1).unwrap();
+        db.execute(
+            "INSERT INTO medical_alerts (id, entry_id, patient_id, category, severity, title, recorded_at, recorded_by, created_at, updated_at, sync_state)
+             VALUES (x'01', x'01', ?1, 'allergy', 'critical', 'x', 1, x'', 1, 1, 'synced')",
+            [patient_id(SARA)],
+        )
+        .unwrap();
+        assert_eq!(save_patient(&db, Some(&saved.id), &input(OTHER), 2).unwrap_err().key, "patients.errors.identityLocked");
+        let kept: i64 = db
+            .query_row("SELECT count(*) FROM medical_alerts WHERE patient_id = ?1 AND sync_state = 'synced'", [patient_id(SARA)], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
+
+        // One recorded here moves as before.
+        db.execute("UPDATE medical_alerts SET recorded_by = zeroblob(16)", []).unwrap();
+        save_patient(&db, Some(&saved.id), &input(OTHER), 3).unwrap();
     }
 
     /// Whatever table names a patient must follow a corrected identity code: read from the schema,

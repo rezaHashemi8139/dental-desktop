@@ -103,7 +103,7 @@ fn with_attached<T>(
 /// Writes a copy of the open database to a new file at `path`, encrypted with `key`.
 pub fn export_copy(conn: &Connection, path: &Path, key: &[u8; 32]) -> rusqlite::Result<()> {
     // An empty file is an empty database (see with_attached).
-    std::fs::File::create(path).map_err(|e| {
+    std::fs::File::create_new(path).map_err(|e| {
         let details = format!("cannot create {}: {e}", path.display());
         rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some(details))
     })?;
