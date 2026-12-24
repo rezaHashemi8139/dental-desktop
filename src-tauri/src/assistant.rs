@@ -1887,7 +1887,9 @@ mod tests {
     #[test]
     fn a_tool_the_role_lacks_shows_a_card_naming_the_permission() {
         let db = database("lacks-permission");
-        let user = colleague_with(&db, roles::all().into_iter().filter(|p| p != roles::AI_PATIENTS_SEARCH).collect());
+        // Booking needs finding a patient (roles.rs), so this role has neither.
+        let without = [roles::AI_PATIENTS_SEARCH, roles::AI_APPOINTMENTS_CREATE, roles::AI_APPOINTMENTS_AUTO_CREATE];
+        let user = colleague_with(&db, roles::all().into_iter().filter(|p| !without.contains(&p.as_str())).collect());
         let env = env(&db, &user, now());
         let search = call("c1", "search_patients", json!({ "name": "سارا نمونه" }));
         let server = ScriptedServer::new(vec![ScriptedTurn { replies: vec![calls(1, vec![search]), says("نشد")] }]);

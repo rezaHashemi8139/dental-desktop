@@ -140,16 +140,16 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
     permission(MESSAGES_USE, &[]),
-    // The assistant's keys require only ai.use, never an app permission: ticking one must
-    // not grant what the role cannot already do (SEC-F-022). Each tool needs its app
+    // The assistant's keys require only other assistant keys, never an app permission: ticking
+    // one must not grant what the role cannot already do (SEC-F-022). Each tool needs its app
     // permission as well, re-read at run time (assistant_tools.rs).
     ai_permission(AI_USE, &[], None),
     ai_permission(AI_PATIENTS_SEARCH, &[AI_USE], Some(PATIENTS_VIEW)),
     ai_permission(AI_APPOINTMENTS_VIEW, &[AI_USE], Some(APPOINTMENTS_VIEW)),
-    ai_permission(AI_APPOINTMENTS_CREATE, &[AI_USE], Some(APPOINTMENTS_CREATE)),
+    ai_permission(AI_APPOINTMENTS_CREATE, &[AI_USE, AI_PATIENTS_SEARCH, AI_APPOINTMENTS_VIEW], Some(APPOINTMENTS_CREATE)),
     ai_permission(AI_APPOINTMENTS_AUTO_CREATE, &[AI_USE, AI_APPOINTMENTS_CREATE], Some(APPOINTMENTS_CREATE)),
-    ai_permission(AI_APPOINTMENTS_EDIT, &[AI_USE], Some(APPOINTMENTS_EDIT)),
-    ai_permission(AI_APPOINTMENTS_CANCEL, &[AI_USE], Some(APPOINTMENTS_CANCEL)),
+    ai_permission(AI_APPOINTMENTS_EDIT, &[AI_USE, AI_APPOINTMENTS_VIEW], Some(APPOINTMENTS_EDIT)),
+    ai_permission(AI_APPOINTMENTS_CANCEL, &[AI_USE, AI_APPOINTMENTS_VIEW], Some(APPOINTMENTS_CANCEL)),
     ai_permission(AI_AUDIT, &[], None),
     permission(MOBILE_USE, &[AI_USE]),
     permission(EMPLOYEES_VIEW, &[]),
@@ -699,6 +699,33 @@ mod tests {
         }
         assert!(permissions_of(&db, ROLE_STAFF).unwrap().iter().all(|key| !is_ai(key)));
         assert!(ai_keys.iter().all(|key| all().iter().any(|p| p == key)), "the manager has them all");
+    }
+
+    /// An assistant permission brings the assistant permissions it is no use without, on saving
+    /// a role and on reading one saved before that rule; the app permissions stay as they were.
+    #[test]
+    fn ai_permissions_bring_the_ones_they_need() {
+        let db = database("ai-links");
+        let app = [PATIENTS_VIEW, APPOINTMENTS_VIEW];
+        let booking = [AI_USE, AI_PATIENTS_SEARCH, AI_APPOINTMENTS_VIEW, AI_APPOINTMENTS_CREATE];
+        for (key, brought) in [
+            (AI_APPOINTMENTS_CREATE, booking.to_vec()),
+            (AI_APPOINTMENTS_AUTO_CREATE, [&booking[..], &[AI_APPOINTMENTS_AUTO_CREATE]].concat()),
+            (AI_APPOINTMENTS_EDIT, vec![AI_USE, AI_APPOINTMENTS_VIEW, AI_APPOINTMENTS_EDIT]),
+            (AI_APPOINTMENTS_CANCEL, vec![AI_USE, AI_APPOINTMENTS_VIEW, AI_APPOINTMENTS_CANCEL]),
+            (MOBILE_USE, vec![AI_USE, MOBILE_USE]),
+        ] {
+            let ticked = [&app[..], &[key]].concat();
+            let expected = strings(&[&app[..], &brought].concat());
+            let saved = save(&db, &manager(1), None, &input(key, &ticked), 1).unwrap();
+            assert_eq!(saved.permissions, expected, "saved {key}");
+
+            let old = serde_json::to_string(&ticked).unwrap();
+            db.execute("UPDATE roles SET permissions = ?2 WHERE id = ?1", params![saved.id, old]).unwrap();
+            assert_eq!(permissions_of(&db, &saved.id).unwrap(), expected, "read {key}");
+            let listed = list(&db, &manager(1)).unwrap().into_iter().find(|role| role.id == saved.id).unwrap();
+            assert_eq!(listed.permissions, expected, "listed {key}");
+        }
     }
 
     #[test]
