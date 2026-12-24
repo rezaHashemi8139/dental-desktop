@@ -1662,7 +1662,8 @@ async fn assistant_set_enabled(
         .inspect_err(|e| check_server_error(&app, &state, &token, e))
 }
 
-/// Drops assistant history past its keeping time (db-design: at login, after a restore, daily).
+/// Tidies up empty conversations and the action log past its keeping time (db-design: at login,
+/// after a restore, daily). Conversations are deleted only by their own colleague (D-136).
 /// The action log is purged only by the server's time, never by this computer's clock alone.
 fn purge_assistant(state: &AuthState, db: &rusqlite::Connection) {
     let log_now = state.watcher.server_now().map(|seconds| seconds * 1000);
@@ -1683,8 +1684,7 @@ fn purge_assistant_daily(state: &AuthState) {
     }
 }
 
-/// The colleague's own conversations, newest first (FR-13). Opening the list purges too,
-/// so a computer left logged in for days keeps no more than 30 days.
+/// The colleague's own conversations, newest first (FR-13). Opening the list purges too.
 #[tauri::command]
 fn assistant_conversations(state: State<'_, AuthState>, page: u32) -> Result<Vec<assistant_history::ConversationItem>, Message> {
     with_session(&state, |session| {

@@ -101,8 +101,16 @@ export function undoBooking(conversation: string, token: string): Promise<void> 
   return invoke("assistant_undo", { conversation, token });
 }
 
-export function listConversations(page: number): Promise<ConversationItem[]> {
-  return invoke<ConversationItem[]>("assistant_conversations", { page });
+/** How many conversations a page of the list has (PAGE_SIZE in assistant_history.rs). */
+const CONVERSATIONS_PAGE = 20;
+
+/** The newest `pages` pages of the user's own conversations, and whether there are `older` ones. */
+export async function listConversations(pages: number): Promise<{ items: ConversationItem[]; older: boolean }> {
+  const read = await Promise.all(
+    // Page 0 is the first one, and tidies up too (lib.rs).
+    Array.from({ length: pages }, (_, index) => invoke<ConversationItem[]>("assistant_conversations", { page: index && index + 1 })),
+  );
+  return { items: read.flat(), older: read[pages - 1].length === CONVERSATIONS_PAGE };
 }
 
 export function conversationMessages(conversation: string): Promise<StoredMessage[]> {

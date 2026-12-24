@@ -57,6 +57,7 @@ import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -180,6 +181,7 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   const [text, setText] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<RustMessage | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   // AC-61: offline, history stays readable and nothing can be sent or queued.
   const locked = access.locked || offline;
   // Read after a wait: nothing is sent once the owner clicked "turn off".
@@ -213,9 +215,30 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
     return () => observer.disconnect();
   }, [followNewest]);
 
+  // How many pages of the list are read, and whether there are older conversations.
+  const pages = useRef(1);
+  const [older, setOlder] = useState(false);
   const reload = useCallback(() => {
-    listConversations(0).then(setConversations, (e) => setError(toRustMessage(e)));
+    listConversations(pages.current).then(
+      ({ items, older }) => {
+        setConversations(items);
+        setOlder(older);
+      },
+      (e) => setError(toRustMessage(e)),
+    );
   }, []);
+  // The next page is read once the end of the list comes into sight.
+  const listEndRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!listEndRef.current) return;
+    const observer = new IntersectionObserver(([end]) => {
+      if (!end.isIntersecting) return;
+      pages.current += 1;
+      reload();
+    });
+    observer.observe(listEndRef.current);
+    return () => observer.disconnect();
+  }, [conversations, reload]);
   useEffect(() => {
     reload();
     attachedConversation().then(setAttached, () => setAttached(null));
@@ -347,6 +370,19 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
         }
       : null;
 
+  const askDelete = (conversation: ConversationItem) =>
+    setConfirm({
+      title: t("assistant.deleteConversation"),
+      description: t("assistant.deleteDialog.description", { title: conversation.title || t("assistant.untitled") }),
+      confirm: t("payments.deleteDialog.confirm"),
+      action: async () => {
+        await deleteConversation(conversation.id);
+        if (conversation.id !== currentRef.current) return;
+        setCurrent(null);
+        setChat(EMPTY_CHAT);
+      },
+    });
+
   const stop = running && current && (
     <Button variant="outline" onClick={() => void stopTurn(current)}>
       <SquareIcon />
@@ -390,22 +426,23 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
                   aria-label={t("assistant.deleteConversation")}
                   title={t("assistant.deleteConversation")}
                   disabled={running || c.id === attached}
-                  onClick={() =>
-                    void deleteConversation(c.id).then(() => {
-                      if (c.id === current) {
-                        setCurrent(null);
-                        setChat(EMPTY_CHAT);
-                      }
-                      reload();
-                    }, (e) => setError(toRustMessage(e)))
-                  }
+                  onClick={() => askDelete(c)}
                 >
                   <Trash2Icon />
                 </Button>
               </li>
             ))}
+            {older && <li ref={listEndRef} className="h-px shrink-0" aria-hidden />}
           </ul>
         )}
+        <ConfirmDialog
+          request={confirm}
+          onClose={() => setConfirm(null)}
+          onDone={() => {
+            setConfirm(null);
+            reload();
+          }}
+        />
       </aside>
 
       <section className="flex min-h-0 min-w-0 max-w-[720px] flex-1 flex-col gap-3">

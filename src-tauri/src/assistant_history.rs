@@ -13,8 +13,8 @@ use serde::Serialize;
 use crate::message::Message;
 use crate::secure;
 
-/// Messages are kept this long (FR-14, SEC-AS-23).
-pub const HISTORY_DAYS: i64 = 30;
+/// A conversation in which nothing was ever written is tidied up after this long.
+const EMPTY_CONVERSATION_DAYS: i64 = 30;
 /// The action log is kept this long (FR-29: 2 years).
 pub const AUDIT_DAYS: i64 = 730;
 const DAY_MS: i64 = 86_400_000;
@@ -154,7 +154,7 @@ pub fn add_message(db: &Connection, conversation: &[u8; 16], user_id: &str, mess
 #[serde(rename_all = "camelCase")]
 pub struct ConversationItem {
     pub id: String,
-    /// The start of the first kept message of the colleague; empty if none.
+    /// The start of the first message of the colleague; empty if none.
     pub title: String,
     pub updated_at: i64,
     /// Where it started: one of `ORIGINS` (the list marks phone conversations, spec FR-29d).
@@ -169,8 +169,9 @@ pub fn list_conversations(db: &Connection, user_id: &str, page: u32) -> Result<V
             "SELECT c.id, c.updated_at, c.origin,
                 coalesce((SELECT substr(m.text, 1, ?4) FROM ai_messages m
                     WHERE m.conversation_id = c.id AND m.kind = 'user' ORDER BY m.seq LIMIT 1), '')
-             FROM ai_conversations c WHERE c.user_id = ?1
-             ORDER BY c.updated_at DESC, c.id LIMIT ?2 OFFSET ?3",
+             FROM (SELECT id, updated_at, origin FROM ai_conversations WHERE user_id = ?1
+                ORDER BY updated_at DESC, id LIMIT ?2 OFFSET ?3) c
+             ORDER BY c.updated_at DESC, c.id",
         )
         .map_err(internal)?;
     let rows = statement
@@ -245,19 +246,18 @@ pub fn delete(db: &Connection, conversation: &str, user_id: &str) -> Result<(), 
     tx.commit().map_err(internal)
 }
 
-/// Removes messages older than `HISTORY_DAYS` and conversations left empty since then, of
-/// every colleague of this computer (Q5). Log rows older than `AUDIT_DAYS` go only with
-/// `log_now`, a time checked against the server: a clock set forward must not wipe the log.
+/// Tidies up conversations without any message, idle for `EMPTY_CONVERSATION_DAYS`, and log rows
+/// older than `AUDIT_DAYS`. What was written stays until its own colleague deletes it (`delete`,
+/// D-136). The log goes only with `log_now`, a time checked against the server: a clock set
+/// forward must not wipe it.
 pub fn purge(db: &Connection, now: i64, log_now: Option<i64>) -> Result<(), Message> {
-    let cut = now - HISTORY_DAYS * DAY_MS;
     let tx = db.unchecked_transaction().map_err(internal)?;
-    tx.execute("DELETE FROM ai_messages WHERE created_at < ?1", [cut]).map_err(internal)?;
     // A new conversation has no message yet: only one idle since the cut-off goes.
     tx.execute(
         "DELETE FROM ai_conversations
          WHERE updated_at < ?1
            AND NOT EXISTS (SELECT 1 FROM ai_messages m WHERE m.conversation_id = ai_conversations.id)",
-        [cut],
+        [now - EMPTY_CONVERSATION_DAYS * DAY_MS],
     )
     .map_err(internal)?;
     if let Some(log_now) = log_now {
@@ -442,8 +442,22 @@ mod tests {
         assert_eq!(list_actions(&db, 1, false).unwrap().len(), 1);
     }
 
+    /// Old conversations stay, so every page of the list must be reachable, each one once.
     #[test]
-    fn the_title_is_the_first_kept_text_cut_to_80() {
+    fn the_list_has_every_conversation_in_pages() {
+        let db = database("pages");
+        let count = PAGE_SIZE * 2 + 1;
+        for at in 0..count {
+            let id = create_conversation(&db, A, ORIGIN_DESKTOP, at).unwrap();
+            add_message(&db, &id, A, &NewMessage::User { text: &at.to_string(), images: 0, voice_notes: 0 }, at).unwrap();
+        }
+        let titles: Vec<_> = (1..=3).flat_map(|page| list_conversations(&db, A, page).unwrap()).map(|item| item.title).collect();
+        assert_eq!(titles, (0..count).rev().map(|at| at.to_string()).collect::<Vec<_>>());
+        assert_eq!(list_conversations(&db, A, 0).unwrap(), list_conversations(&db, A, 1).unwrap());
+    }
+
+    #[test]
+    fn the_title_is_the_first_text_cut_to_80() {
         let db = database("title");
         let id = create_conversation(&db, A, ORIGIN_DESKTOP, 1).unwrap();
         add_message(&db, &id, A, &NewMessage::User { text: &"ب".repeat(100), images: 0, voice_notes: 0 }, 2).unwrap();
@@ -451,15 +465,15 @@ mod tests {
     }
 
     #[test]
-    fn the_purge_keeps_30_days_of_messages_and_2_years_of_log() {
+    fn the_purge_keeps_every_message_and_2_years_of_log() {
         let db = database("purge");
         let now = 1_000 * DAY_MS;
         let old = create_conversation(&db, A, ORIGIN_DESKTOP, 0).unwrap();
         let other = create_conversation(&db, B, ORIGIN_DESKTOP, 0).unwrap();
-        let cut = now - HISTORY_DAYS * DAY_MS;
-        add_message(&db, &old, A, &NewMessage::Assistant { text: "old" }, cut - 1).unwrap();
-        add_message(&db, &other, B, &NewMessage::Assistant { text: "old" }, cut - 1).unwrap();
-        add_message(&db, &other, B, &NewMessage::Assistant { text: "kept" }, cut + 1).unwrap();
+        let empty = create_conversation(&db, A, ORIGIN_DESKTOP, now - EMPTY_CONVERSATION_DAYS * DAY_MS - 1).unwrap();
+        add_message(&db, &old, A, &NewMessage::User { text: "years old", images: 0, voice_notes: 0 }, 1).unwrap();
+        add_message(&db, &other, B, &NewMessage::Assistant { text: "years old" }, 1).unwrap();
+        add_message(&db, &other, B, &NewMessage::Assistant { text: "new" }, now).unwrap();
         let action = |at: i64, call: &'static str| {
             record_action(&db, &ActionRow { turn: Some(([7; 16], call)), user_id: A, tool: UNDO, outcome: "succeeded", confirmed: true, patient_id: None, appointment_id: None, scheduled_at: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_DESKTOP }, at).unwrap();
         };
@@ -468,9 +482,10 @@ mod tests {
         purge(&db, now, None).unwrap();
         assert!(recorded(&db, &[7; 16], "gone").unwrap().is_some(), "no checked time: the log stays");
         purge(&db, now, Some(now)).unwrap();
-        assert!(list_conversations(&db, A, 1).unwrap().is_empty(), "left empty: removed");
-        let kept = open(&db, &hex::encode(other), B).unwrap();
-        assert_eq!(kept.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["kept"], "another colleague's old rows too");
+        let texts = |id: [u8; 16], user: &str| open(&db, &hex::encode(id), user).unwrap().into_iter().map(|m| m.text).collect::<Vec<_>>();
+        assert_eq!(texts(old, A), ["years old"]);
+        assert_eq!(texts(other, B), ["years old", "new"]);
+        assert!(!owns(&db, &empty, A).unwrap(), "nothing was ever written in it");
         assert!(recorded(&db, &[7; 16], "gone").unwrap().is_none());
         assert!(recorded(&db, &[7; 16], "kept").unwrap().is_some());
     }
