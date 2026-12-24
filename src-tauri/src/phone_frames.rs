@@ -101,7 +101,7 @@ fn cards() -> Vec<Card> {
 
 fn events() -> Vec<Event> {
     let mut events = vec![
-        Event::Sent { text: "سلام".into() },
+        Event::Sent { text: "سلام".into(), images: 0 },
         Event::Working { tool: "search_patients" },
         Event::Text { text: "سلام".into() },
         Event::Notice { key: "assistant.reasons.unreachable".into(), retry: true },

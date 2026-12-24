@@ -80,9 +80,9 @@ function timeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
 }
 
-/** Sends a typed message; resolves when the turn waits for a click or ends. */
-export function sendMessage(conversation: string, text: string, calendar: Calendar, language: string): Promise<void> {
-  return invoke("assistant_send", { conversation, text, calendar, language, timeZone: timeZone() });
+/** Sends a message with its photos (JPEG in base64); resolves when the turn waits for a click or ends. */
+export function sendMessage(conversation: string, text: string, photos: string[], calendar: Calendar, language: string): Promise<void> {
+  return invoke("assistant_send", { conversation, text, photos, calendar, language, timeZone: timeZone() });
 }
 
 /** Turns a recording into text for the message box; nothing is sent or done with it. */

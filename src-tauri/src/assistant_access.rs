@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
 use crate::assistant::reason_key;
+use crate::assistant_photo::MAX_PHOTOS;
 use crate::auth::{server_error, Context};
 use crate::message::Message;
 use crate::proto;
@@ -50,6 +51,9 @@ pub struct AssistantAccess {
     pub voice_enabled: bool,
     /// Voice can be switched on: the text covers it and the server takes recordings.
     pub voice_offered: bool,
+    /// How many photos a message may have now. 0: none, as long as the owner has not accepted a text
+    /// that covers photos.
+    pub max_photos: u32,
     /// For the owner only.
     pub disclosure: Option<Disclosure>,
 }
@@ -65,6 +69,7 @@ impl From<proto::GetAssistantAccessResponse> for AssistantAccess {
             voice: access.available && access.voice_enabled && voice_offered,
             voice_enabled: access.voice_enabled,
             voice_offered,
+            max_photos: if access.available { access.max_images.min(MAX_PHOTOS as u32) } else { 0 },
             disclosure: has_disclosure.then_some(Disclosure {
                 version: access.disclosure_version,
                 text: access.disclosure_text,
@@ -158,8 +163,16 @@ mod tests {
         let (voice, voice_enabled, voice_offered) = (false, false, false);
         assert_eq!(
             access,
-            AssistantAccess { available: true, reason: None, clinic_enabled: true, voice, voice_enabled, voice_offered, disclosure: None }
+            AssistantAccess { available: true, reason: None, clinic_enabled: true, voice, voice_enabled, voice_offered, max_photos: 0, disclosure: None }
         );
+    }
+
+    #[test]
+    fn the_server_says_how_many_photos_a_message_may_have() {
+        let allowed = |available, max_images| {
+            AssistantAccess::from(proto::GetAssistantAccessResponse { available, max_images, ..Default::default() }).max_photos
+        };
+        assert_eq!((allowed(true, 3), allowed(true, 0), allowed(true, 9), allowed(false, 3)), (3, 0, 4, 0));
     }
 
     #[test]

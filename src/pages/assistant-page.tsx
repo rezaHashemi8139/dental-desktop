@@ -384,7 +384,7 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
   async function send() {
     if (!message || tooLong || running || locked) return;
     const id = await conversation();
-    if (id) await run(() => sendMessage(id, message, calendar, language.code));
+    if (id) await run(() => sendMessage(id, message, [], calendar, language.code));
   }
 
   /** The words go into the box, to be corrected and sent by hand; the recording is kept if there are none. */
@@ -431,7 +431,7 @@ function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
               setChat((state) => spendUndo(state, token));
             }),
           recheck: (token) => run(() => recheckCard(current, token, calendar)),
-          say: (words) => run(() => sendMessage(current, words, calendar, language.code)),
+          say: (words) => run(() => sendMessage(current, words, [], calendar, language.code)),
           busy: running,
           blocked: access.blocked,
         }

@@ -22,6 +22,7 @@ use crate::assistant_server::{
     TurnReply, TurnStatus, INVALID_REPLY, REQUEST_TIMEOUT, TRANSCRIPTION_TIMEOUT,
 };
 use crate::assistant_tools::{self as tools, Handles, Kind, Tool};
+use crate::assistant_photo::{self as photo, Photo};
 use crate::assistant_voice::{self as voice, AudioSource, Clip, Transcript};
 use crate::message::Message;
 use crate::proto;
@@ -106,12 +107,22 @@ fn internal(details: impl std::fmt::Display) -> Message {
     Message::error("errors.unknown", details)
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde asks for this form
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
 /// What the page shows as a turn goes on.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum Event {
     /// The colleague's message, as stored.
-    Sent { text: String },
+    Sent {
+        text: String,
+        /// How many photos went with it.
+        #[serde(skip_serializing_if = "is_zero")]
+        images: u32,
+    },
     /// One status line per tool run (FR-44): the page words it from the tool name.
     Working { tool: &'static str },
     /// A card; a later card with the same `call_id` replaces it.
@@ -166,6 +177,10 @@ struct Turn {
     waits: Waits,
     text: String,
     plain_input: bool,
+    /// How many photos the message has. A payment from such a message is form-only (FR-113), which
+    /// the payment tool must check (dev-notes-voice.md, section 5).
+    #[allow(dead_code)]
+    photos: usize,
     started_at: i64,
     offered: Vec<&'static str>,
     steps: u32,
@@ -238,6 +253,8 @@ pub struct Conversation {
     transcribing: Option<Transcribing>,
     /// Set right before a `send` whose text was heard, not only typed; `send` takes it.
     pub heard: Option<AudioSource>,
+    /// Set right before the `send` of the message they belong to; `send` takes them.
+    pub photos: Vec<Photo>,
     events: Vec<Event>,
     undo: HashMap<String, (Stored, i64)>,
 }
@@ -318,6 +335,7 @@ impl Conversation {
             turn: None,
             transcribing: None,
             heard: None,
+            photos: Vec::new(),
             events: Vec::new(),
             undo: HashMap::new(),
         }
@@ -376,9 +394,13 @@ impl Conversation {
     ) -> Result<Step, Message> {
         let text = text.trim();
         let heard = self.heard.take();
-        // The words of a file may be someone else's: what they ask for always waits on a card.
-        let plain_input = plain_input && heard != Some(AudioSource::File);
-        if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
+        let photos = std::mem::take(&mut self.photos);
+        // The words of a file or in a photo may be someone else's: what they ask for always waits on a card.
+        let plain_input = plain_input && heard != Some(AudioSource::File) && photos.is_empty();
+        if photos.len() > photo::MAX_PHOTOS {
+            return Err(Message::new(photo::TOO_MANY));
+        }
+        if (text.is_empty() && photos.is_empty()) || text.chars().count() > MAX_TEXT_CHARS {
             return Err(Message::new("assistant.errors.badText"));
         }
         if self.turn.is_some() || self.transcribing.is_some() {
@@ -393,14 +415,16 @@ impl Conversation {
         if offered.is_empty() {
             return Err(Message::new("assistant.errors.notAllowed"));
         }
-        history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::User { text, images: 0, voice_notes: heard.is_some().into() }, env.now)?;
-        self.events.push(Event::Sent { text: text.to_owned() });
+        let count = photos.len();
+        let images = u32::try_from(count).unwrap_or(u32::MAX);
+        history::add_message(env.db, &self.stored_id, env.user_id, &NewMessage::User { text, images, voice_notes: heard.is_some().into() }, env.now)?;
+        self.events.push(Event::Sent { text: text.to_owned(), images });
         let id = random_id();
         let request = Request::StartTurn(proto::StartTurnRequest {
             turn_id: id.to_vec(),
             conversation_id: self.server_id.to_vec(),
             text: text.to_owned(),
-            attachments: Vec::new(),
+            attachments: photos.into_iter().map(Photo::into_attachment).collect(),
             context: trimmed(&self.context),
             allowed_tools: offered.iter().map(|name| (*name).to_owned()).collect(),
             tool_catalog_version: tools::CATALOG_VERSION,
@@ -408,13 +432,17 @@ impl Conversation {
             role: Some(proto::AssistantRoleSnapshot { role_id: role_id.to_owned(), role_name: String::new() }),
             client_context: Some(client_context(env, language, time_zone)),
         });
-        self.context.push(ContextMessage { role: ContextRole::User.into(), text: text.to_owned() });
+        if !text.is_empty() {
+            // A photo is no part of what later messages carry (AC-46), and the server takes no empty text.
+            self.context.push(ContextMessage { role: ContextRole::User.into(), text: text.to_owned() });
+        }
         self.last_turn_at = env.now;
         self.turn = Some(Turn {
             id,
             waits: Waits::Reply,
             text: text.to_owned(),
             plain_input,
+            photos: count,
             started_at: env.now,
             offered,
             steps: 0,
@@ -2723,6 +2751,53 @@ mod tests {
             let messages = history::open(&db, &hex::encode(conversation.stored_id), &user).unwrap();
             assert_eq!(messages[0].voice_notes, 1);
         }
+    }
+
+    fn photos(count: usize) -> Vec<Photo> {
+        (0..count).map(|_| Photo::new(photo::tests::jpeg()).unwrap()).collect()
+    }
+
+    /// AC-20, AC-46: a booking from a photo waits on its card whatever the role may do, and the photo goes
+    /// with its own message only. The history counts it and knows nothing else about it.
+    #[test]
+    fn a_photo_books_nothing_without_a_card() {
+        let db = database("photo");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        conversation.photos = photos(2);
+        let step = conversation.send(&env, "اینو نوبت بده", true, "manager", "fa", "").unwrap();
+        assert!(conversation.photos.is_empty(), "for one message only");
+        assert_eq!(conversation.turn.as_ref().unwrap().photos, 2);
+        let Step::Send(Request::StartTurn(start)) = &step else { panic!("a start") };
+        assert_eq!(start.attachments.len(), 2);
+        assert!(start.attachments.iter().all(|a| a.mime_type == "image/jpeg" && a.data == photo::tests::jpeg()));
+        assert_eq!(drive(&mut conversation, &env, &ScriptedServer::new(search_then_book()), step), Step::Hold);
+        assert_eq!(appointments(&db), 0);
+        assert!(conversation.drain_events().contains(&Event::Sent { text: "اینو نوبت بده".into(), images: 2 }));
+        let messages = history::open(&db, &hex::encode(conversation.stored_id), &user).unwrap();
+        assert_eq!((messages[0].images, messages[0].voice_notes), (2, 0));
+
+        conversation.stop();
+        let Step::Send(Request::StartTurn(next)) = conversation.send(&env, "ممنون", true, "manager", "fa", "").unwrap() else { panic!("a start") };
+        assert!(next.attachments.is_empty(), "never sent again");
+    }
+
+    #[test]
+    fn a_photo_may_come_without_words() {
+        let db = database("photo-alone");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        conversation.photos = photos(1);
+        assert!(matches!(conversation.send(&env, " ", true, "manager", "fa", ""), Ok(Step::Send(_))));
+        assert!(conversation.context.is_empty(), "the server takes no empty text as context");
+        conversation.stop();
+
+        conversation.photos = photos(photo::MAX_PHOTOS + 1);
+        assert_eq!(conversation.send(&env, "x", true, "manager", "fa", "").unwrap_err().key, photo::TOO_MANY);
+        assert_eq!(conversation.send(&env, "", true, "manager", "fa", "").unwrap_err().key, "assistant.errors.badText");
     }
 
     #[test]

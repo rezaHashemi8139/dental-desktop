@@ -5,6 +5,7 @@ mod assistant_access;
 mod assistant_booking;
 mod assistant_dates;
 mod assistant_history;
+mod assistant_photo;
 mod assistant_run;
 mod assistant_server;
 mod assistant_tools;
@@ -1497,24 +1498,37 @@ fn new_conversation(state: &AuthState, caller: Caller) -> Result<[u8; 16], Messa
     })
 }
 
-/// Sends the colleague's typed text as a new turn.
+/// Sends the colleague's text and photos as a new turn.
 #[tauri::command]
 async fn assistant_send(
     app: AppHandle,
     conversation: String,
     text: String,
+    photos: Vec<String>,
     calendar: assistant_dates::Calendar,
     language: String,
     time_zone: String,
 ) -> Result<(), Message> {
-    send_turn(&app, Caller::Desktop, &conversation, &text, calendar, &language, &time_zone).await
+    let photos = photos.into_iter().map(photo_from_page).collect::<Result<_, _>>()?;
+    send_turn(&app, Caller::Desktop, &conversation, &text, photos, calendar, &language, &time_zone).await
 }
 
+/// A photo as the page gives it, in base64.
+fn photo_from_page(photo: String) -> Result<assistant_photo::Photo, Message> {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.decode(Zeroizing::new(photo)).map_err(|e| Message::error("errors.unknown", e))?;
+    assistant_photo::Photo::new(data)
+}
+
+/// Sends `text` with the photos that belong to it. A message with a photo never does anything
+/// without a card, whoever the caller is.
+#[allow(clippy::too_many_arguments)]
 async fn send_turn(
     app: &AppHandle,
     caller: Caller<'_>,
     conversation: &str,
     text: &str,
+    photos: Vec<assistant_photo::Photo>,
     calendar: assistant_dates::Calendar,
     language: &str,
     time_zone: &str,
@@ -1525,6 +1539,7 @@ async fn send_turn(
     let (step, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
         let unanswered = c.drop_unanswered();
         c.heard = heard;
+        c.photos = photos;
         Ok((c.send(env, text, true, &role, language, time_zone), unanswered))
     })?;
     cancel_open_turns(&state, unanswered);
@@ -2830,7 +2845,9 @@ async fn phone_request(app: &AppHandle, phone: &phone_bridge::Phone, request: ph
     };
     let calendar = assistant_dates::Calendar::Persian;
     match request {
-        FromPhone::Send { text, time_zone } => send_turn(app, caller, &conversation, &text, calendar, PHONE_LANGUAGE, &time_zone).await,
+        FromPhone::Send { text, time_zone } => {
+            send_turn(app, caller, &conversation, &text, Vec::new(), calendar, PHONE_LANGUAGE, &time_zone).await
+        }
         FromPhone::Decide { token, confirm } => decide_card(app, caller, &conversation, &token, confirm, calendar).await,
         FromPhone::Recheck { token } => recheck_card(app, caller, &conversation, &token, calendar).await,
         FromPhone::Retry => retry_turn(app, caller, &conversation, calendar).await,
