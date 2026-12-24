@@ -236,6 +236,7 @@ fn a_call_that_was_recorded_never_records_again() {
     let Step::Send(Request::SubmitToolResults(sent)) = &step else { panic!("{step:?}") };
     assert_eq!(sent.results.last().unwrap().result_json, r#"{"status":"recorded"}"#);
     assert_eq!(payments::list(&db, &hex::encode(reza)).unwrap().payments.len(), 1);
+    assert_eq!(recorded_lines(&db), (1, 1), "one line in the chat for one payment");
     assert_eq!(count(&db, "SELECT count(*) FROM ai_actions"), 1);
     drop(server);
 }

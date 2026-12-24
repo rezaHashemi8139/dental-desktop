@@ -310,6 +310,8 @@ pub fn start(env: &Env, turn: &TurnFacts, call_id: &str, call: &PaymentCall) -> 
 pub enum Clicked {
     /// Saved, together with its history line: nothing that can fail is left to do.
     Recorded { result: ToolResult, card: PaymentCard, payment: PaymentRecord },
+    /// This call was decided before: nothing is saved, and it already has its history line.
+    Already { result: ToolResult, card: Card },
     /// Nothing saved by this click: the card says why, and still needs its history line.
     Ended { result: ToolResult, card: Card },
     /// Nothing saved: another card waits now.
@@ -397,14 +399,14 @@ fn recorded_card(env: &Env, patient: &[u8; 16], payment: &PaymentRecord) -> Resu
 fn already(env: &Env, call_id: &str, patient: &[u8; 16], earlier: &history::Recorded) -> Result<Clicked, Message> {
     let expired = Card::Failed { key: "assistant.errors.cardExpired".into() };
     if earlier.outcome != "succeeded" {
-        return Ok(Clicked::Ended { result: run::result(call_id, ResultStatus::Cancelled, None, ""), card: expired });
+        return Ok(Clicked::Already { result: run::result(call_id, ResultStatus::Cancelled, None, ""), card: expired });
     }
     let payment = earlier.payment.map(|id| payments::get(env.db, &id)).transpose()?.flatten();
     let card = match payment {
         Some(payment) => Card::Payment(recorded_card(env, patient, &payment)?),
         None => expired,
     };
-    Ok(Clicked::Ended { result: recorded_result(call_id), card })
+    Ok(Clicked::Already { result: recorded_result(call_id), card })
 }
 
 fn recorded_result(call_id: &str) -> ToolResult {

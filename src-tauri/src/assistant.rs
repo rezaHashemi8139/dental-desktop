@@ -881,6 +881,13 @@ impl Conversation {
                 self.show(env, call_id, spec.name, card)?;
                 self.advance(env, None)
             }
+            Clicked::Already { result, card } => {
+                turn.release(env.now);
+                turn.stopped |= result.status() != ResultStatus::Succeeded;
+                turn.results.push(result);
+                self.events.push(Event::Card { call_id: call_id.to_owned(), card });
+                self.advance(env, None)
+            }
             Clicked::Recorded { result, mut card, payment } => {
                 turn.wrote = true;
                 turn.release(env.now);
