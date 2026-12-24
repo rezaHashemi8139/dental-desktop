@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import {
   CheckIcon,
   CloudOffIcon,
+  InfoIcon,
   LoaderCircleIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -12,6 +13,7 @@ import {
   SquareIcon,
   Trash2Icon,
   TriangleAlertIcon,
+  UnplugIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useConnectivity } from "@/auth/connectivity";
@@ -50,7 +52,14 @@ import {
   type PatientView,
   type SlotView,
 } from "@/lib/assistant-chat";
-import { attachedConversation, onPhoneConversation } from "@/lib/mobile";
+import {
+  attachedConversation,
+  disconnectPhone,
+  onPhoneConnection,
+  onPhoneConversation,
+  onPhoneDeleted,
+  phoneConnected,
+} from "@/lib/mobile";
 import type { Patient } from "@/lib/patients";
 import { useAssistantAccess } from "@/lib/use-assistant-access";
 import { cn } from "@/lib/utils";
@@ -151,8 +160,51 @@ export function AssistantPage() {
         )}
       </div>
       {shown.line && <AccessLineText line={shown.line} ref={lineRef} />}
+      <PhoneLine />
       {view === "chat" ? <Chat access={shown} offline={offline} onReadText={openText} boxRef={boxRef} /> : <ActionLog />}
       <DisclosureDialog open={textOpen} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
+    </div>
+  );
+}
+
+/** Says that a phone is in the user's account, also while it is locked or away, and ends that (mobile FR-31). */
+function PhoneLine() {
+  const { t } = useTranslation();
+  const [connected, setConnected] = useState(false);
+  const [error, setError] = useState<RustMessage | null>(null);
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    void onPhoneConnection(setConnected).then((stop) => {
+      if (gone) return stop();
+      unlisten = stop;
+      phoneConnected().then((now) => !gone && setConnected(now), (e) => setError(toRustMessage(e)));
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, []);
+
+  if (!connected) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" role="status">
+      <span className="flex items-center gap-2">
+        <SmartphoneIcon className="size-4 shrink-0 text-primary" aria-hidden />
+        {t("mobile.desktop.connected")}
+      </span>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          setError(null);
+          disconnectPhone().catch((e) => setError(toRustMessage(e)));
+        }}
+      >
+        <UnplugIcon />
+        {t("mobile.desktop.disconnect")}
+      </Button>
+      {error && <span className="text-destructive">{translateMessage(error)}</span>}
     </div>
   );
 }
@@ -171,11 +223,14 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   const { language } = useLanguage();
   const [conversations, setConversations] = useState<ConversationItem[] | null>(null);
   const [current, setCurrentState] = useState<string | null>(null);
+  /** The conversation that was open here was deleted from the phone; said until something else is opened. */
+  const [deletedOnPhone, setDeletedOnPhone] = useState(false);
   // Read by the event listener: set before a command runs, so no event of a new conversation is missed.
   const currentRef = useRef<string | null>(null);
   const setCurrent = useCallback((id: string | null) => {
     currentRef.current = id;
     setCurrentState(id);
+    setDeletedOnPhone(false);
   }, []);
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
   const [text, setText] = useState("");
@@ -271,6 +326,26 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
       unlisten?.();
     };
   }, [reload, setAttached]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    onPhoneDeleted((conversation) => {
+      reload();
+      if (conversation !== currentRef.current) return;
+      // What is typed stays (mobile FR-34).
+      setCurrent(null);
+      setChat(EMPTY_CHAT);
+      setDeletedOnPhone(true);
+    }).then((stop) => {
+      if (gone) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [reload, setCurrent]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -460,6 +535,12 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
             atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < AT_END_PX;
           }}
         >
+          {deletedOnPhone && (
+            <p className="flex items-start gap-2 rounded-lg border bg-muted/60 p-3 text-sm" role="status">
+              <InfoIcon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+              {t("mobile.readOnly.deleted")}
+            </p>
+          )}
           {chat.items.map((item) => (
             <ChatLine key={item.id} item={item} actions={actions} />
           ))}
