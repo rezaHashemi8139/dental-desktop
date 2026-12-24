@@ -42,7 +42,7 @@ import {
   type ConversationItem,
   type LoggedAction,
 } from "@/lib/assistant";
-import { accessView, shownBalance, voiceSwitch, type AccessView } from "@/lib/assistant-access";
+import { accessView, beginsWithText, shownBalance, type AccessView } from "@/lib/assistant-access";
 import {
   applyEvent,
   EMPTY_CHAT,
@@ -128,15 +128,21 @@ export function AssistantPage() {
   const lineRef = useRef<HTMLParagraphElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const [textOpen, setTextOpen] = useState(false);
-  const [atVoice, setAtVoice] = useState(false);
   /** The button that opened the text, and whether the assistant was turned on since. */
   const opened = useRef<{ by: HTMLElement | null; turnedOn: boolean }>({ by: null, turnedOn: false });
-  function openTextAt(place: "start" | "voice") {
+  function openText() {
     opened.current = { by: document.activeElement as HTMLElement | null, turnedOn: false };
-    setAtVoice(place === "voice");
     setTextOpen(true);
   }
-  const openText = () => openTextAt("start");
+  // Only the first answer after the page opened counts; turning it off here later does not open the text.
+  const begun = useRef(false);
+  const known = access.state.status === "known";
+  const textFirst = beginsWithText(access.state, shown);
+  useEffect(() => {
+    if (!known || begun.current) return;
+    begun.current = true;
+    if (textFirst) openText();
+  }, [known, textFirst]);
   const closeText = useCallback((turnedOn: boolean) => {
     opened.current.turnedOn = turnedOn;
     setTextOpen(false);
@@ -167,9 +173,7 @@ export function AssistantPage() {
         {shown.bar && (
           <AccessBar
             bar={shown.bar}
-            voice={voiceSwitch(access.state, isOwner)}
             onRead={openText}
-            onVoice={() => openTextAt("voice")}
             onTurnOff={() => void turnOff()}
           />
         )}
@@ -206,7 +210,7 @@ export function AssistantPage() {
       ) : (
         <ActionLog />
       )}
-      <DisclosureDialog open={textOpen} atVoice={atVoice} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
+      <DisclosureDialog open={textOpen} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
     </div>
   );
 }
@@ -255,7 +259,7 @@ function PhoneLine() {
 
 interface ChatProps {
   access: AccessView;
-  /** The clinic's owner switched voice on and it can be used now. */
+  /** Recordings can be sent now (`AssistantAccess`). */
   voiceUsable: boolean;
   /** How many photos a message may have now (`AssistantAccess`). */
   maxPhotos: number;

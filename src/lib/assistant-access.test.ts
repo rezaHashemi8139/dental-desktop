@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   accessView,
+  beginsWithText,
   DISCLOSURE_OUTDATED,
   disclosureBlocks,
   INITIAL_ACCESS,
@@ -10,20 +11,19 @@ import {
   nextAccess,
   refusedByState,
   shownBalance,
-  voiceSwitch,
   type AccessContext,
   type AccessEvent,
   type AccessState,
   type AssistantAccess,
 } from "./assistant-access.ts";
 
-const DISCLOSURE = { version: 1, text: "Title\n\nSample", language: "en" };
+const DISCLOSURE = { version: 1, text: "Title\n\nSample", language: "en", accepted: false };
 const NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
 const PAUSED = "assistant.reasons.ai_disabled";
 const DAILY_CAP = "assistant.reasons.ai_daily_cap_reached";
 const BALANCE_EMPTY = "assistant.reasons.ai_balance_empty";
 
-const TEXT_ONLY = { voice: false, voiceEnabled: false, voiceOffered: false, maxPhotos: 0, balanceRials: 0 };
+const TEXT_ONLY = { voice: false, maxPhotos: 0, balanceRials: 0 };
 const OFF: AssistantAccess = { available: false, reason: NOT_ENABLED, clinicEnabled: false, ...TEXT_ONLY, disclosure: DISCLOSURE };
 const ON: AssistantAccess = { available: true, reason: null, clinicEnabled: true, ...TEXT_ONLY, disclosure: DISCLOSURE };
 const NOT_LISTED: AssistantAccess = { ...OFF, disclosure: null };
@@ -233,6 +233,19 @@ describe("a colleague", () => {
   });
 });
 
+test("the page opens with the text only for an owner who never accepted it, while it is off", () => {
+  const begins = (state: AccessState, context = OWNER) => beginsWithText(state, accessView(state, context));
+  assert.ok(begins(after(read(OFF))));
+  assert.ok(begins(after(read({ ...OFF, reason: DISCLOSURE_OUTDATED }))), "an earlier text does not count");
+  assert.equal(begins(after(read({ ...OFF, disclosure: { ...DISCLOSURE, accepted: true } }))), false, "turned off since");
+  for (const state of [INITIAL_ACCESS, after(read(ON)), after(read(NOT_LISTED)), after({ type: "readFailed" })]) {
+    assert.equal(begins(state), false);
+  }
+  assert.equal(begins(after(read(OFF)), COLLEAGUE), false);
+  const turnedOff = after(read(OFF), { type: "turnedOn", disclosure: DISCLOSURE }, { type: "turnedOff" });
+  assert.equal(begins(turnedOff), false);
+});
+
 test("only refusals because of the state have the state read again", () => {
   assert.ok([NOT_ENABLED, DISCLOSURE_OUTDATED, PAUSED, BALANCE_EMPTY].every(refusedByState));
   assert.equal(refusedByState(DAILY_CAP), false);
@@ -264,14 +277,4 @@ describe("disclosureBlocks", () => {
       { title: false, heading: "1. One", body: "\nfirst\nsecond" },
     ]);
   });
-});
-
-test("voice can be switched only by the owner, while the assistant is on and the text covers voice", () => {
-  const offered: AssistantAccess = { ...ON, voiceOffered: true };
-  assert.equal(voiceSwitch(after(read(offered)), true), "off");
-  assert.equal(voiceSwitch(after(read({ ...offered, voiceEnabled: true })), true), "on");
-  assert.equal(voiceSwitch(after(read(offered)), false), null);
-  assert.equal(voiceSwitch(after(read(ON)), true), null);
-  assert.equal(voiceSwitch(after(read({ ...offered, clinicEnabled: false })), true), null);
-  assert.equal(voiceSwitch(after(read(offered), { type: "readFailed" }), true), null);
 });
