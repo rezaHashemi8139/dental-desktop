@@ -63,6 +63,7 @@ export function PaymentDialog({
       <DialogContent
         className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg"
         onOpenAutoFocus={(event) => {
+          // Only when the amount did not take the focus itself.
           if (!start) return;
           event.preventDefault();
           document.getElementById(start.focus === "date" ? "payment-date-day" : `payment-${start.focus}`)?.focus();
@@ -222,7 +223,7 @@ function PaymentForm({
             <MoneyInput
               id="payment-amount"
               ref={field.ref}
-              autoFocus
+              autoFocus={!start || start.focus === "amount"}
               aria-invalid={!!fieldState.error}
               aria-describedby={fieldState.error ? "payment-amount-error" : undefined}
               value={field.value}
