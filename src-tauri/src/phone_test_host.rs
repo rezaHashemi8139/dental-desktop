@@ -6,10 +6,12 @@
 //!
 //! Log in as `user10` with `phone_bridge::tests::PASSWORD`. Every message proposes a booking, an hour later each
 //! time. `DENTAL_PHONE_TEST_MINUTES`: how long it runs (10). `DENTAL_PHONE_TEST_PORT`: a fixed port that
-//! is passed on to the bridge's own.
+//! is passed on to the bridge's own. `DENTAL_PHONE_TEST_CONTROL`: a port where the phone's QR tests ask for more
+//! computers and play the colleague in front of them (`command`).
 
-use std::io;
+use std::io::{self, BufRead as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -24,7 +26,12 @@ use crate::phone_channel::{FromPhone, ToPhone};
 const USER: [u8; 16] = [10; 16];
 const DOCTOR: [u8; 16] = [0xd; 16];
 
-struct TestHost(Arc<Clinic>);
+struct TestHost {
+    clinic: Arc<Clinic>,
+    /// The text of the QR code on this computer's screen.
+    code: Mutex<Option<String>>,
+    mobile_allowed: AtomicBool,
+}
 
 struct Clinic {
     session: Mutex<Option<Session>>,
@@ -35,8 +42,8 @@ struct Clinic {
 
 impl Clinic {
     /// The database of an invented clinic: a colleague who must confirm bookings, a doctor and a patient.
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("dental-phone-test-{}", std::process::id()));
+    fn new(installation: u8) -> Self {
+        let dir = std::env::temp_dir().join(format!("dental-phone-test-{}-{installation}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = localdb::create(&dir.join(localdb::DATABASE_FILE), &[23u8; 32]).unwrap();
         localdb::record_login(&db, &USER, "user10", "", localdb::ROLE_MANAGER, 1).unwrap();
@@ -153,7 +160,7 @@ impl phone_bridge::Host for TestHost {
         if password == PASSWORD { Ok(()) } else { Err(Message::new(auth::WRONG_PASSWORD)) }
     }
     fn mobile_allowed(&self) -> bool {
-        true
+        self.mobile_allowed.load(Ordering::SeqCst)
     }
     fn connected(&self, _: &phone_bridge::Phone) -> Option<phone_channel::Conversation> {
         None
@@ -162,7 +169,7 @@ impl phone_bridge::Host for TestHost {
         phone_channel::Status { offline: false, can_create_patients: true }
     }
     fn request(&self, phone: phone_bridge::Phone, request: phone_channel::Request, running: phone_bridge::Running) {
-        let clinic = Arc::clone(&self.0);
+        let clinic = Arc::clone(&self.clinic);
         thread::spawn(move || {
             let phone_channel::Request { id, frame } = request;
             let result = clinic.request(&phone, frame);
@@ -177,7 +184,9 @@ impl phone_bridge::Host for TestHost {
     fn record(&self, _: &str, event: phone_bridge::Event) {
         println!("event: {event:?}");
     }
-    fn show_qr(&self, _: Option<phone_bridge::QrScreen>) {}
+    fn show_qr(&self, screen: Option<phone_bridge::QrScreen>) {
+        *self.code.lock().unwrap() = screen.map(|screen| screen.text);
+    }
     fn call_attention(&self) {}
     fn detached(&self, _: [u8; 16]) {}
 }
@@ -227,28 +236,88 @@ fn forward(port: u16, to: u16) {
     });
 }
 
-#[test]
-#[ignore = "serves the phone app until its time is over"]
-fn serve_a_phone() {
-    let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<u64>().ok());
-    let clinic = Arc::new(Clinic::new());
+/// One computer with `user10` logged in, with a certified key of its own.
+struct Served {
+    bridge: phone_bridge::PhoneBridge,
+    host: Arc<TestHost>,
+    user: phone_bridge::Wanted,
+    locked: bool,
+}
+
+fn serve(installation: u8) -> Served {
+    let clinic = Arc::new(Clinic::new(installation));
     let epoch = clinic.session.lock().unwrap().as_ref().unwrap().data_epoch();
-    let identity = identity(&server_key().0, CLINIC, 1, USER[0], clock::now_millis() / 1000 + 86_400);
+    let identity = identity(&server_key().0, CLINIC, installation, USER[0], clock::now_millis() / 1000 + 86_400);
     let user = phone_bridge::Wanted {
         full_name: identity.certificate.full_name.clone(),
         user_id: hex::encode(&identity.certificate.user_id),
         identity,
         epoch,
     };
-    let bridge = phone_bridge::PhoneBridge::start(Arc::new(TestHost(clinic)), "DESKTOP-TEST".into()).unwrap();
+    let host = Arc::new(TestHost { clinic, code: Mutex::default(), mobile_allowed: AtomicBool::new(true) });
+    let bridge = phone_bridge::PhoneBridge::start(Arc::clone(&host) as Arc<dyn phone_bridge::Host>, "DESKTOP-TEST".into()).unwrap();
     bridge.apply(Some(user.clone()));
-    if let Some(port) = number("DENTAL_PHONE_TEST_PORT") {
-        forward(u16::try_from(port).unwrap(), bridge.port());
+    Served { bridge, host, user, locked: false }
+}
+
+/// What the colleague does at a computer, for the phone's QR tests: `new` starts another computer and answers
+/// its port; `code`, `cancel`, `lock` and `role` (takes `mobile.use` away) are for the computer of that port.
+fn command(computers: &Mutex<Vec<Served>>, line: &str) -> String {
+    let mut computers = computers.lock().unwrap();
+    let mut words = line.split_whitespace();
+    let name = words.next().unwrap_or_default();
+    if name == "new" {
+        let served = serve(u8::try_from(computers.len() + 1).unwrap());
+        let port = served.bridge.port();
+        computers.push(served);
+        return port.to_string();
     }
-    println!("phone test host: port {}, process {}", bridge.port(), std::process::id());
+    let port: u16 = words.next().and_then(|port| port.parse().ok()).expect("a port");
+    let computer = computers.iter_mut().find(|computer| computer.bridge.port() == port).expect("a computer");
+    match name {
+        "code" => return computer.host.code.lock().unwrap().clone().unwrap_or_default(),
+        "cancel" => computer.bridge.cancel_qr(),
+        "lock" => {
+            computer.locked = true;
+            computer.bridge.apply(None);
+        }
+        "role" => computer.host.mobile_allowed.store(false, Ordering::SeqCst),
+        _ => panic!("unknown command"),
+    }
+    String::new()
+}
+
+/// One command and its answer, a line each, per link.
+fn control(port: u16, computers: Arc<Mutex<Vec<Served>>>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    thread::spawn(move || {
+        for mut link in listener.incoming().flatten() {
+            let mut line = String::new();
+            io::BufReader::new(&link).read_line(&mut line).unwrap();
+            writeln!(link, "{}", command(&computers, &line)).unwrap();
+        }
+    });
+}
+
+#[test]
+#[ignore = "serves the phone app until its time is over"]
+fn serve_a_phone() {
+    let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<u64>().ok());
+    let served = serve(1);
+    let port = served.bridge.port();
+    if let Some(own) = number("DENTAL_PHONE_TEST_PORT") {
+        forward(u16::try_from(own).unwrap(), port);
+    }
+    let computers = Arc::new(Mutex::new(vec![served]));
+    if let Some(port) = number("DENTAL_PHONE_TEST_CONTROL") {
+        control(u16::try_from(port).unwrap(), Arc::clone(&computers));
+    }
+    println!("phone test host: port {port}, process {}", std::process::id());
     let seconds = number("DENTAL_PHONE_TEST_MINUTES").unwrap_or(10) * 60;
     for _ in 0..seconds {
         thread::sleep(Duration::from_secs(1));
-        bridge.apply(Some(user.clone()));
+        for computer in computers.lock().unwrap().iter().filter(|computer| !computer.locked) {
+            computer.bridge.apply(Some(computer.user.clone()));
+        }
     }
 }
