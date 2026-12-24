@@ -62,7 +62,9 @@ pub enum ToPhone {
         part: Part,
     },
     /// A thing the assistant screen shows as a turn goes on (assistant.rs).
-    Assistant { conversation: String, event: assistant::Event },
+    Assistant { conversation: String, event: PhoneEvent },
+    /// What was said in the recording of request `request`, which its `Done` ends (FR-27).
+    Transcript { request: u64, text: String },
     /// The turn or other work of request `request` ended, or waits for a card's button.
     Done { request: u64 },
     /// Request `request` was refused; the connection stays.
@@ -74,6 +76,15 @@ pub enum ToPhone {
     /// The connection is over (FR-17); the phone clears its screen and shows the reason.
     Ended { message: Option<Message> },
     Pong,
+}
+
+/// `assistant::Event` as the phone gets it (`phone_cards::for_phone`).
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub enum PhoneEvent {
+    Same(assistant::Event),
+    /// A payment card, its amounts as text.
+    Payment(phone_protocol::to_phone::Event),
 }
 
 /// What the phone's screen needs to know of the session besides the conversation.
@@ -109,7 +120,7 @@ pub struct Conversation {
     #[serde(flatten)]
     pub part: Part,
     /// What the turns after them showed, as it is now (FR-29b).
-    pub live: Vec<assistant::Event>,
+    pub live: Vec<PhoneEvent>,
 }
 
 /// What the phone may do in a conversation (FR-33).
@@ -142,10 +153,10 @@ impl Conversation {
     pub fn newest<E>(
         id: String,
         state: ConversationState,
-        live: Option<(i64, Vec<assistant::Event>)>,
+        live: Option<(i64, Vec<PhoneEvent>)>,
         part: impl FnOnce(i64, usize) -> std::result::Result<Part, E>,
     ) -> std::result::Result<Self, E> {
-        let size = |events: &[assistant::Event]| serde_json::to_vec(events).map_or(usize::MAX, |json| json.len());
+        let size = |events: &[PhoneEvent]| serde_json::to_vec(events).map_or(usize::MAX, |json| json.len());
         let (before, live) = live.filter(|(_, events)| size(events) <= MAX_CONVERSATION_BYTES / 2).unwrap_or((i64::MAX, Vec::new()));
         let part = part(before, MAX_CONVERSATION_BYTES - size(&live))?;
         Ok(Self { id, state, part, live })
@@ -268,7 +279,7 @@ mod tests {
         let Answer::Open { mut sender, .. } = answer.unwrap() else { panic!("not open") };
         sender.send(&serde_json::json!({ "type": "dropTables" })).unwrap();
         drop(side);
-        assert!(!FromPhone::Send { text: String::new(), time_zone: String::new() }.is_pre_login());
+        assert!(!FromPhone::Send { text: String::new(), time_zone: String::new(), photos: Vec::new() }.is_pre_login());
         assert!(FromPhone::QrRequest.is_pre_login());
     }
 
@@ -305,7 +316,7 @@ mod tests {
                 "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null
             })
         );
-        let shown = ToPhone::Assistant { conversation: "0a".into(), event: assistant::Event::Working { tool: "create_appointment" } };
+        let shown = ToPhone::Assistant { conversation: "0a".into(), event: PhoneEvent::Same(assistant::Event::Working { tool: "create_appointment" }) };
         assert_eq!(
             serde_json::to_value(Numbered { seq: 4, frame: &shown }).unwrap(),
             serde_json::json!({
@@ -325,7 +336,7 @@ mod tests {
             });
             (conversation.unwrap(), asked)
         };
-        let text = |chars: usize| vec![assistant::Event::Text { text: "x".repeat(chars) }];
+        let text = |chars: usize| vec![PhoneEvent::Same(assistant::Event::Text { text: "x".repeat(chars) })];
         let (shown, (before, bytes)) = newest(Some((7, text(1000))));
         assert_eq!((shown.live.len(), before), (1, 7));
         assert!(bytes < MAX_CONVERSATION_BYTES - 1000);

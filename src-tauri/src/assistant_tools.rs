@@ -172,8 +172,7 @@ pub fn allowed_tools(permissions: &[String]) -> Vec<&'static str> {
 pub fn unavailable_tools(origin: &str, currency: Option<Currency>) -> Vec<&'static str> {
     let phone = origin == history::ORIGIN_PHONE;
     let unavailable = |tool| match tool {
-        // From the phone also payments, until the phone app knows their cards.
-        Tool::RecordPayment => phone || currency.is_none(),
+        Tool::RecordPayment => currency.is_none(),
         Tool::OpenMemberForm => phone,
         _ => false,
     };
@@ -900,7 +899,7 @@ mod tests {
         let desktop = history::ORIGIN_DESKTOP;
         assert!(unavailable_tools(desktop, Some(Currency::Rial)).is_empty());
         assert_eq!(unavailable_tools(desktop, None), ["record_payment"]);
-        assert_eq!(unavailable_tools(history::ORIGIN_PHONE, Some(Currency::Toman)), ["record_payment", "open_member_form"]);
+        assert_eq!(unavailable_tools(history::ORIGIN_PHONE, Some(Currency::Toman)), ["open_member_form"]);
     }
 
     /// TC-79: a patient's list covers 1 to 60 days.

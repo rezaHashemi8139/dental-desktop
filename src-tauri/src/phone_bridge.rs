@@ -35,7 +35,7 @@ use crate::phone_channel::{
 };
 use crate::phone_guard::{self, LoginGuard, QrFailure, QrGuard};
 use crate::phone_link::Link;
-use crate::phone_media::{self, Added, Attachments, Broken};
+use crate::phone_media::{self, Added, Attachment, Attachments, Broken};
 use crate::secure;
 
 /// The TCP port of the bridge when it is free (otherwise any: the presence record carries it).
@@ -205,6 +205,12 @@ impl Phone {
     /// for the network.
     pub fn send(&self, frame: ToPhone) {
         self.session.send(frame);
+    }
+
+    /// What the requests `attached` brought, in that order, and forgets every other attachment; refused when one of them
+    /// is not here (any more).
+    pub fn take_attachments(&self, attached: &[u64]) -> Result<Vec<Attachment>, Message> {
+        self.session.outbox.lock().unwrap().attachments.take(attached).ok_or_else(|| Message::new(phone_media::UNEXPECTED))
     }
 
     /// Whether this phone's connection is still open and belongs to the session of `user_id` at
@@ -393,9 +399,9 @@ impl Outbox {
     }
 }
 
-/// Whether `frame` ends a request of the phone.
+/// Whether `frame` ends a request of the phone, or is what that request was for.
 fn is_answer(frame: &ToPhone) -> bool {
-    matches!(frame, ToPhone::Done { .. } | ToPhone::Failed { .. })
+    matches!(frame, ToPhone::Done { .. } | ToPhone::Failed { .. } | ToPhone::Transcript { .. })
 }
 
 impl PhoneSession {
@@ -1299,7 +1305,7 @@ pub mod tests {
         assert_eq!(answer["resumeSecret"].as_str().unwrap().len(), RESUME_SECRET_BYTES * 2);
         assert!(bridge.phone().unwrap().conversation() == Some([4; 16]));
         assert_eq!((answer["resumed"].as_bool(), answer["offline"].as_bool()), (Some(false), Some(false)));
-        phone.request(7, FromPhone::Send { text: "hello".into(), time_zone: "Asia/Tehran".into() });
+        phone.request(7, FromPhone::Send { text: "hello".into(), time_zone: "Asia/Tehran".into(), photos: Vec::new() });
         let done = phone.next();
         assert_eq!((done["type"].as_str(), done["request"].as_u64(), done["seq"].as_u64()), (Some("done"), Some(7), Some(1)));
         assert_eq!(host.requests.lock().unwrap().len(), 1);

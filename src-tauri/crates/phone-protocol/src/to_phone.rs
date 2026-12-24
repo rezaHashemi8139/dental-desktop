@@ -27,6 +27,8 @@ pub enum ToPhone {
     Conversation(Conversation),
     Conversations { request: u64, items: Vec<Listed>, more: bool },
     Messages { request: u64, #[serde(flatten)] part: Part },
+    /// What was said in the recording of request `request`, which its `Done` ends (FR-27).
+    Transcript { request: u64, text: String },
     Assistant { conversation: String, event: Event },
     Done { request: u64 },
     Failed { request: u64, message: Message },
@@ -147,7 +149,7 @@ pub enum Event {
         text: String,
         /// How many photos went with it.
         #[serde(default)]
-        photos: usize,
+        images: u32,
     },
     Working { tool: String },
     Card { call_id: String, card: Card },
@@ -258,6 +260,8 @@ pub enum FormReason {
     Photo,
     /// «هیچ‌کدام» in the amount question.
     Amount,
+    /// The colleague chose the form on the computer.
+    Edit,
 }
 
 /// A payment card of the desktop (`assistant_payment::PaymentCard`) with its amounts as text (FR-118).

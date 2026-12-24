@@ -2,7 +2,8 @@
 //! only, wiped when dropped. One attachment comes at a time, in order. What is refused before its first byte is
 //! read costs nothing; its pieces already on their way are ignored.
 
-use phone_protocol::media::{Kind, Piece, MAX_PHOTOS};
+pub use phone_protocol::media::Kind;
+use phone_protocol::media::{Piece, MAX_PHOTOS};
 use zeroize::Zeroizing;
 
 use crate::message::Message;
@@ -108,8 +109,6 @@ impl Attachments {
     }
 
     /// Those that `requests` announced, in that order, and forgets the rest; None when one is not here.
-    // Called by the phone's `Send` and `Transcribe`, once voice and photos are in (dev-notes-d136.md, B3 and B4).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take(&mut self, requests: &[u64]) -> Option<Vec<Attachment>> {
         let mut ready = std::mem::take(&mut self.ready);
         requests.iter().map(|request| Some(ready.swap_remove(ready.iter().position(|ready| ready.request == *request)?))).collect()

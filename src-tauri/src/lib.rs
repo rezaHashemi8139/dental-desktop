@@ -43,6 +43,7 @@ mod payments;
 mod peer_identity;
 mod person;
 mod phone_bridge;
+mod phone_cards;
 mod phone_channel;
 mod phone_conversations;
 #[cfg(test)]
@@ -114,9 +115,8 @@ struct AuthState {
     assistant: Mutex<assistant::Live>,
     /// When the assistant history was last purged, for the daily purge (`purge_assistant_daily`).
     assistant_purged: Mutex<Option<std::time::Instant>>,
-    /// What the page shows amounts in (`assistant_set_currency`); None until it said so, and for a
-    /// currency no payment can be read in.
-    assistant_currency: Mutex<Option<assistant_payment::Currency>>,
+    /// What the assistant's server takes from the session's user, as it last said (`note_media`).
+    assistant_media: Mutex<Option<MediaAccess>>,
     assistant_server: assistant_server::Link,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
@@ -125,6 +125,14 @@ struct AuthState {
     /// The phone app's link to the session (phone_bridge.rs), started at setup (`start_phone_bridge`);
     /// None if it could not listen.
     phone: std::sync::OnceLock<phone_bridge::PhoneBridge>,
+}
+
+/// Photos and recordings the assistant takes from `user_id` now.
+#[derive(Clone, PartialEq, Eq)]
+struct MediaAccess {
+    user_id: String,
+    photos: usize,
+    voice: bool,
 }
 
 /// The error for a call refused while the session is locked (`lock_session`).
@@ -1343,19 +1351,15 @@ fn with_conversation<T>(
     let key = conversation_id(id)?;
     with_session(&state, |session| {
         let attached = attached_phone(&state, &key);
-        let currency = *state.assistant_currency.lock().unwrap();
         let mut live = state.assistant.lock().unwrap();
+        let currency = live.currency;
         let (result, events) =
             in_conversation(session, &mut live, caller, attached.as_ref(), &key, calendar, state.watcher.server_now(), currency, work)?;
         // Under the lock, so two calls at once keep the order of their events. Nothing here waits.
         for event in events {
-            // The phone app does not know the payment and form cards yet; its turns cannot make any (assistant_tools.rs).
-            let known = !matches!(
-                event,
-                assistant::Event::Card { card: assistant_run::Card::Payment(_) | assistant_run::Card::MemberForm { .. }, .. }
-            );
-            if let Some(phone) = attached.as_ref().filter(|_| known) {
-                phone.send(phone_channel::ToPhone::Assistant { conversation: id.to_owned(), event: event.clone() });
+            if let Some(phone) = &attached {
+                let event = phone_cards::for_phone(event.clone(), currency);
+                phone.send(phone_channel::ToPhone::Assistant { conversation: id.to_owned(), event });
             }
             let _ = app.emit(ASSISTANT_EVENT, AssistantEvent { conversation: id.to_owned(), event });
         }
@@ -1681,8 +1685,19 @@ async fn assistant_pay(
     click: assistant_payment::PaymentClick,
     calendar: assistant_dates::Calendar,
 ) -> Result<(), Message> {
-    let step = with_conversation(&app, Caller::Desktop, &conversation, calendar, |c, env| c.pay(env, &token, &click))?;
-    assistant_drive(&app, &conversation, calendar, step).await
+    pay_card(&app, Caller::Desktop, &conversation, &token, &click, calendar).await
+}
+
+async fn pay_card(
+    app: &AppHandle,
+    caller: Caller<'_>,
+    conversation: &str,
+    token: &str,
+    click: &assistant_payment::PaymentClick,
+    calendar: assistant_dates::Calendar,
+) -> Result<(), Message> {
+    let step = with_conversation(app, caller, conversation, calendar, |c, env| c.pay(env, token, click))?;
+    assistant_drive(app, conversation, calendar, step).await
 }
 
 /// «تغییر در فرم» on a payment card: the page opens the form, and the card stays behind it.
@@ -1703,7 +1718,7 @@ async fn assistant_payment_form(
 /// an amount without a unit is read in it.
 #[tauri::command]
 fn assistant_set_currency(state: State<'_, AuthState>, currency: String) {
-    *state.assistant_currency.lock().unwrap() = assistant_payment::Currency::from_id(&currency);
+    state.assistant.lock().unwrap().currency = assistant_payment::Currency::from_id(&currency);
 }
 
 /// «بررسی دوباره»: syncs and shows the waiting card again with the checks read now.
@@ -1788,8 +1803,39 @@ async fn assistant_access(
     state: State<'_, AuthState>,
     language: String,
 ) -> Result<assistant_access::AssistantAccess, Message> {
-    let token = with_session(&state, |session| assistant_access_token(session, false))?;
-    assistant_access::get(&state.ctx, &token, &language).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+    read_access(&app, &state, &language).await
+}
+
+async fn read_access(app: &AppHandle, state: &AuthState, language: &str) -> Result<assistant_access::AssistantAccess, Message> {
+    let (token, user_id) =
+        with_session(state, |session| Ok((assistant_access_token(session, false)?, session.info.user_id.clone())))?;
+    let access = assistant_access::get(&state.ctx, &token, language).await.inspect_err(|e| check_server_error(app, state, &token, e))?;
+    note_media(app, state, MediaAccess { user_id, photos: access.max_photos as usize, voice: access.voice });
+    Ok(access)
+}
+
+/// Keeps what the assistant takes now, and tells the phone if that is news.
+fn note_media(app: &AppHandle, state: &AuthState, now: MediaAccess) {
+    if state.assistant_media.lock().unwrap().replace(now.clone()) != Some(now) {
+        tell_phone_status(app, state);
+    }
+}
+
+/// Reads what the assistant takes for the phone; the page may never have asked. What was known stays if the server
+/// cannot be asked, and the server refuses what it does not take in any case.
+fn refresh_media(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = read_access(&app, &app.state::<AuthState>(), PHONE_LANGUAGE).await {
+            eprintln!("What the assistant takes from the phone is not known: {}", e.key);
+        }
+    });
+}
+
+fn tell_phone_status(app: &AppHandle, state: &AuthState) {
+    if let Some(phone) = state.phone.get().and_then(|bridge| bridge.phone()) {
+        phone.send(phone_channel::ToPhone::Connectivity(phone_bridge::Host::status(&BridgeHost(app.clone()))));
+    }
 }
 
 /// Turns the assistant on for the clinic, with the disclosure the owner read, or off without one.
@@ -1802,9 +1848,11 @@ async fn assistant_set_enabled(
     disclosure: Option<assistant_access::AcceptedDisclosure>,
 ) -> Result<bool, Message> {
     let token = with_session(&state, |session| assistant_access_token(session, true))?;
-    assistant_access::set_enabled(&state.ctx, &token, enabled, disclosure)
+    let result = assistant_access::set_enabled(&state.ctx, &token, enabled, disclosure)
         .await
-        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+        .inspect_err(|e| check_server_error(&app, &state, &token, e));
+    refresh_media(&app);
+    result
 }
 
 /// Turns voice on or off for the clinic, whose assistant is on. `disclosure`: the text the owner has
@@ -1817,9 +1865,11 @@ async fn assistant_set_voice(
     disclosure: assistant_access::AcceptedDisclosure,
 ) -> Result<bool, Message> {
     let token = with_session(&state, |session| assistant_access_token(session, true))?;
-    assistant_access::set_voice(&state.ctx, &token, enabled, disclosure)
+    let result = assistant_access::set_voice(&state.ctx, &token, enabled, disclosure)
         .await
-        .inspect_err(|e| check_server_error(&app, &state, &token, e))
+        .inspect_err(|e| check_server_error(&app, &state, &token, e));
+    refresh_media(&app);
+    result
 }
 
 /// Tidies up empty conversations and the action log past its keeping time (db-design: at login,
@@ -2797,12 +2847,13 @@ impl phone_bridge::Host for BridgeHost {
 
     fn status(&self) -> phone_channel::Status {
         let state = self.0.state::<AuthState>();
+        let user_id = with_session(&state, |session| Ok(session.info.user_id.clone())).ok();
+        let media = state.assistant_media.lock().unwrap().clone().filter(|media| user_id.as_ref() == Some(&media.user_id));
         phone_channel::Status {
             offline: is_offline(state.watcher.status()),
             can_create_patients: with_session(&state, |session| require_fresh(session, roles::PATIENTS_CREATE)).is_ok(),
-            // The assistant takes neither from a phone yet (dev-notes-d136.md, B3 and B4).
-            photos: 0,
-            voice: false,
+            photos: media.as_ref().map_or(0, |media| media.photos),
+            voice: media.is_some_and(|media| media.voice),
         }
     }
 
@@ -2827,6 +2878,11 @@ impl phone_bridge::Host for BridgeHost {
         let state = self.0.state::<AuthState>();
         let now = state.watcher.server_now().map_or_else(clock::now_millis, |seconds| seconds * 1000);
         record_phone_event(state.session.lock().unwrap().as_ref(), user_id, event, now);
+        if matches!(event, phone_bridge::Event::Connected(_)) {
+            // Another phone's message box: what it sends is typed until it says otherwise.
+            state.assistant.lock().unwrap().heard.remove(assistant_history::ORIGIN_PHONE);
+            refresh_media(&self.0);
+        }
         let _ = self.0.emit(PHONE_CONNECTION_EVENT, has_phone(&state));
     }
 
@@ -2973,10 +3029,20 @@ async fn phone_request(host: &BridgeHost, phone: &phone_bridge::Phone, id: u64, 
     };
     let calendar = assistant_dates::Calendar::Persian;
     match request {
-        FromPhone::Send { text, time_zone } => {
-            send_turn(app, caller, &conversation, &text, Vec::new(), calendar, PHONE_LANGUAGE, &time_zone).await
+        FromPhone::Send { text, time_zone, photos } => {
+            let photos = photos_of(phone.take_attachments(&photos)?)?;
+            send_turn(app, caller, &conversation, &text, photos, calendar, PHONE_LANGUAGE, &time_zone).await
         }
-        FromPhone::Decide { payment: Some(_), .. } => Err(Message::new(phone_media::UNEXPECTED)),
+        FromPhone::Transcribe { attachment, time_zone } => {
+            let clip = clip_of(phone.take_attachments(&[attachment])?)?;
+            let transcript = transcribe_audio(app, caller, &conversation, clip, calendar, PHONE_LANGUAGE, &time_zone).await?;
+            phone.send(phone_channel::ToPhone::Transcript { request: id, text: transcript.text });
+            Ok(())
+        }
+        FromPhone::DiscardTranscript => discard_transcript(app, caller, &conversation),
+        FromPhone::Decide { token, payment: Some(tap), .. } => {
+            pay_card(app, caller, &conversation, &token, &click_of(tap), calendar).await
+        }
         FromPhone::Decide { token, confirm, payment: None } => decide_card(app, caller, &conversation, &token, confirm, calendar).await,
         FromPhone::Recheck { token } => recheck_card(app, caller, &conversation, &token, calendar).await,
         FromPhone::Retry => retry_turn(app, caller, &conversation, calendar).await,
@@ -2984,6 +3050,33 @@ async fn phone_request(host: &BridgeHost, phone: &phone_bridge::Phone, id: u64, 
         FromPhone::Undo { token } => undo_booking(app, caller, &conversation, &token),
         _ => Ok(()),
     }
+}
+
+/// The photos a phone attached, each checked by its content like one from the page.
+fn photos_of(attached: Vec<phone_media::Attachment>) -> Result<Vec<assistant_photo::Photo>, Message> {
+    attached
+        .into_iter()
+        .map(|mut it| match it.kind {
+            phone_media::Kind::Photo => assistant_photo::Photo::new(std::mem::take(&mut *it.data)),
+            _ => Err(Message::new(phone_media::UNEXPECTED)),
+        })
+        .collect()
+}
+
+/// The one recording a phone attached.
+fn clip_of(attached: Vec<phone_media::Attachment>) -> Result<assistant_voice::Clip, Message> {
+    let unexpected = || Message::new(phone_media::UNEXPECTED);
+    let mut sound = attached.into_iter().next().ok_or_else(unexpected)?;
+    let source = match sound.kind {
+        phone_media::Kind::Recording => assistant_voice::AudioSource::Recorded,
+        phone_media::Kind::AudioFile => assistant_voice::AudioSource::File,
+        phone_media::Kind::Photo => return Err(unexpected()),
+    };
+    assistant_voice::Clip::new(source, std::mem::take(&mut *sound.data))
+}
+
+fn click_of(tap: phone_protocol::channel::PaymentTap) -> assistant_payment::PaymentClick {
+    assistant_payment::PaymentClick { method: Some(tap.method), advance: tap.advance }
 }
 
 /// Starts an empty conversation on the phone, which lets go of the one it had.
@@ -3205,9 +3298,9 @@ fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
     }
     let state = app.state::<AuthState>();
     if changed {
-        if let Some(phone) = state.phone.get().and_then(|bridge| bridge.phone()) {
-            let now = phone_bridge::Host::status(&BridgeHost(app.clone()));
-            phone.send(phone_channel::ToPhone::Connectivity(now));
+        tell_phone_status(app, &state);
+        if status.is_online() && has_phone(&state) {
+            refresh_media(app);
         }
     }
     if let Some(minimum) = state.watcher.minimum_app_version() {
@@ -3398,7 +3491,7 @@ pub fn run() {
                 syncer: sync::Syncer::new(),
                 assistant: Mutex::new(assistant::Live::default()),
                 assistant_purged: Mutex::new(None),
-                assistant_currency: Mutex::new(None),
+                assistant_media: Mutex::new(None),
                 assistant_server,
                 phone: std::sync::OnceLock::new(),
             });

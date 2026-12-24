@@ -379,10 +379,14 @@ impl Conversation {
         self.recent.push(Recent { from, events: Vec::new() });
     }
 
-    /// Until when the booking `event` shows can be undone, if it still can.
+    /// Until when the booking or payment `event` shows can be undone, if it still can.
     fn undo_of(&self, event: &Event) -> Option<i64> {
-        let Event::Card { card: Card::Done { undo_token: Some(token), .. }, .. } = event else { return None };
-        self.undo.get(token).map(|(_, until)| *until)
+        let Event::Card { card, .. } = event else { return None };
+        match card {
+            Card::Done { undo_token: Some(token), .. } => self.undo.get(token).map(|(_, until)| *until),
+            Card::Payment(PaymentCard::Recorded { undo_token: Some(token), .. }) => self.undo_payments.get(token).map(|(_, until)| *until),
+            _ => None,
+        }
     }
 
     /// The latest turns as they are now: the number of their first message, and what they showed. An
@@ -392,10 +396,11 @@ impl Conversation {
         let mut events: Vec<Event> = self.recent.iter().flat_map(|turn| turn.events.iter().cloned()).collect();
         for event in &mut events {
             let works = self.undo_of(event).is_some_and(|until| now <= until);
-            if let Event::Card { card: Card::Done { undo_token, undo_until, .. }, .. } = event {
-                if !works {
-                    (*undo_token, *undo_until) = (None, None);
-                }
+            let Event::Card { card, .. } = event else { continue };
+            if let (Card::Done { undo_token, undo_until, .. } | Card::Payment(PaymentCard::Recorded { undo_token, undo_until, .. }), false) =
+                (card, works)
+            {
+                (*undo_token, *undo_until) = (None, None);
             }
         }
         Some((from, events))
@@ -1238,6 +1243,9 @@ pub struct Live {
     /// By origin (`history::ORIGINS`): the text in that side's message box was heard, and how. It goes
     /// with the box, so it counts in whichever conversation the text is sent.
     pub heard: HashMap<&'static str, AudioSource>,
+    /// What the page shows amounts in, if payments by the assistant know it: an amount without a unit is read in it.
+    /// Not the owner's: the page tells it once, whoever logs in.
+    pub currency: Option<Currency>,
 }
 
 impl Live {

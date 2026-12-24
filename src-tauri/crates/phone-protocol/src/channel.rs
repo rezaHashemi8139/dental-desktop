@@ -80,7 +80,18 @@ pub enum FromPhone {
     Messages { conversation: String, before: i64 },
     /// Deletes one of the colleague's conversations (FR-34).
     Delete { conversation: String },
-    Send { text: String, time_zone: String },
+    /// `photos`: the requests that attached the photos of the message, in order (FR-37).
+    Send {
+        text: String,
+        time_zone: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        photos: Vec<u64>,
+    },
+    /// Turns the recording of request `attachment` into text for the colleague to check; nothing is asked with it
+    /// (FR-27).
+    Transcribe { attachment: u64, time_zone: String },
+    /// The colleague dropped that text: what he sends next is typed.
+    DiscardTranscript,
     /// A photo or recording of `size` bytes follows in pieces (media.rs). `Done` when all of it arrived and is
     /// what it says; what is refused gets `Failed`, and its pieces already on their way are ignored.
     Attach { kind: Kind, size: usize },

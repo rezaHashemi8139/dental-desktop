@@ -14,5 +14,4 @@ pub mod frames;
 pub mod media;
 pub mod pairing;
 pub mod proto;
-#[cfg(any(test, feature = "phone"))]
 pub mod to_phone;

@@ -9,10 +9,12 @@ use serde_json::{json, Value};
 
 use crate::assistant::Event;
 use crate::assistant_history::StoredMessage;
+use crate::assistant_payment::{AmountOption, Currency, FormReason, PaymentCard, Repeated};
 use crate::assistant_run::{Action, AppointmentView, Card, ChooserRow, ClashView, PatientView, SlotView};
 use crate::medical_alerts::AlertRecord;
 use crate::message::Message;
-use crate::phone_channel::{Conversation, ConversationState, Numbered, Status, ToPhone};
+use crate::phone_cards::for_phone;
+use crate::phone_channel::{Conversation, ConversationState, Numbered, PhoneEvent, Status, ToPhone};
 use crate::phone_history::{Listed, Part};
 
 fn patient(filled: bool) -> PatientView {
@@ -100,16 +102,59 @@ fn cards() -> Vec<Card> {
     ]
 }
 
+/// Every payment card, with and without its optional values.
+fn payments() -> Vec<PaymentCard> {
+    let confirm = |filled: bool| PaymentCard::Confirm {
+        token: "t".into(),
+        patient: patient(filled),
+        amount: 20_000_000.0,
+        method: filled.then_some("cash"),
+        debt: if filled { 5_000_000.0 } else { -10.0 },
+        excess: if filled { 15_000_000.0 } else { 0.0 },
+        repeated: filled.then(|| Repeated { at: 1_800_000_000_000, recorded_by: "سارا نمونه".into() }),
+        changed: filled,
+    };
+    let recorded = |filled: bool| PaymentCard::Recorded {
+        patient: patient(filled),
+        amount: 20_000_000.0,
+        method: "pos".into(),
+        paid_at: 1_800_000_000_000,
+        debt: 0.0,
+        undo_token: filled.then(|| "t".into()),
+        undo_until: filled.then_some(1_800_000_000_000),
+    };
+    let reasons = [FormReason::Refund, FormReason::Discount, FormReason::OtherDay, FormReason::Photo, FormReason::Amount, FormReason::Edit];
+    let mut cards = vec![
+        PaymentCard::Amount {
+            patient: patient(true),
+            options: vec![AmountOption { token: "t".into(), amount: 5_000_000.0, unit: Currency::Rial }],
+            none_token: "n".into(),
+        },
+        confirm(true),
+        confirm(false),
+        recorded(true),
+        recorded(false),
+        PaymentCard::Undone { patient: patient(true), amount: 10.0, debt: 0.0 },
+        PaymentCard::Cancelled { patient: patient(true), amount: 10.0 },
+    ];
+    cards.extend(reasons.map(|reason| PaymentCard::Form { patient: patient(true), reason, amount: Some(10.0), method: None }));
+    cards
+}
+
 fn events() -> Vec<Event> {
     let mut events = vec![
-        Event::Sent { text: "سلام".into(), images: 0 },
+        Event::Sent { text: "سلام".into(), images: 2 },
         Event::Working { tool: "search_patients" },
         Event::Text { text: "سلام".into() },
         Event::Notice { key: "assistant.reasons.unreachable".into(), retry: true },
         Event::Ended,
     ];
-    events.extend(cards().into_iter().map(|card| Event::Card { call_id: "c1".into(), card }));
+    events.extend(cards().into_iter().chain(payments().into_iter().map(Card::Payment)).map(|card| Event::Card { call_id: "c1".into(), card }));
     events
+}
+
+fn sent(event: Event) -> PhoneEvent {
+    for_phone(event, Some(Currency::Toman))
 }
 
 fn part(filled: bool) -> Part {
@@ -131,7 +176,7 @@ fn part(filled: bool) -> Part {
 }
 
 fn conversation(state: ConversationState, live: Vec<Event>) -> Conversation {
-    Conversation { id: "0e".into(), state, part: part(state == ConversationState::Open), live }
+    Conversation { id: "0e".into(), state, part: part(state == ConversationState::Open), live: live.into_iter().map(sent).collect() }
 }
 
 fn frames() -> Vec<ToPhone> {
@@ -163,11 +208,12 @@ fn frames() -> Vec<ToPhone> {
         ToPhone::Failed { request: 7, message: message() },
         ToPhone::Connectivity(Status { offline: true, can_create_patients: false, photos: 4, voice: true }),
         ToPhone::Received { request: 7, bytes: 262_144 },
+        ToPhone::Transcript { request: 7, text: "سلام".into() },
         ToPhone::Ended { message: Some(message()) },
         ToPhone::Ended { message: None },
         ToPhone::Pong,
     ];
-    frames.extend(events().into_iter().map(|event| ToPhone::Assistant { conversation: "0e".into(), event }));
+    frames.extend(events().into_iter().map(|event| ToPhone::Assistant { conversation: "0e".into(), event: sent(event) }));
     frames
 }
 
@@ -188,6 +234,7 @@ fn frame_number(frame: &ToPhone) -> usize {
         ToPhone::Conversations { .. } => 11,
         ToPhone::Messages { .. } => 12,
         ToPhone::Received { .. } => 13,
+        ToPhone::Transcript { .. } => 14,
     }
 }
 
@@ -216,7 +263,7 @@ fn card_number(card: &Card) -> usize {
         Card::Failed { .. } => 9,
         Card::DateChoice { .. } => 10,
         Card::TimeChoice { .. } => 11,
-        // Not sent to the phone yet (lib.rs, with_conversation).
+        // Payments: payments(). A form for a colleague is a card the phone does not know.
         Card::Payment(_) | Card::MemberForm { .. } => unreachable!(),
     }
 }
@@ -269,6 +316,7 @@ fn shown(frame: phone::ToPhone) -> Value {
         phone::ToPhone::Failed { request, message: failure } => json!({ "type": "failed", "request": request, "message": message(failure) }),
         phone::ToPhone::Connectivity(status) => with_type("connectivity", json!(status)),
         phone::ToPhone::Received { request, bytes } => json!({ "type": "received", "request": request, "bytes": bytes }),
+        phone::ToPhone::Transcript { request, text } => json!({ "type": "transcript", "request": request, "text": text }),
         phone::ToPhone::Ended { message: reason } => json!({ "type": "ended", "message": reason.map(message) }),
         phone::ToPhone::Pong => json!({ "type": "pong" }),
     }
@@ -281,7 +329,7 @@ fn with_type(name: &str, mut frame: Value) -> Value {
 
 #[test]
 fn the_phone_reads_every_frame() {
-    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (14, 6, 12));
+    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (15, 6, 12));
     for (seq, frame) in (1..).zip(frames()) {
         // Numbered or not, as the link sends it.
         let numbered = Numbered { seq, frame: &frame };

@@ -4,10 +4,12 @@
 
 use crate::assistant::{self, Event, Live};
 use crate::assistant_history;
+use crate::assistant_payment::PaymentCard;
 use crate::assistant_run::Card;
 use crate::auth::Session;
 use crate::message::Message;
 use crate::phone_bridge::Phone;
+use crate::phone_cards::for_phone;
 use crate::phone_channel::{Conversation, ConversationState};
 use crate::phone_history;
 
@@ -42,9 +44,10 @@ pub fn show(session: &Session, live: &mut Live, phone: &Phone, id: [u8; 16], now
         false if live.is_over(&id, now) => ConversationState::Ended,
         false => ConversationState::Open,
     };
-    let live_part = live.live_part(&id, now).map(|(from, events)| match busy {
-        true => (from, events.into_iter().map(without_buttons).collect()),
-        false => (from, events),
+    let currency = live.currency;
+    let live_part = live.live_part(&id, now).map(|(from, events)| {
+        let events = events.into_iter().map(|event| if busy { without_buttons(event) } else { event });
+        (from, events.map(|event| for_phone(event, currency)).collect())
     });
     let conversation = Conversation::newest(hex::encode(id), state, live_part, |before, max_bytes| {
         phone_history::part(db, &id, user_id, before, max_bytes)
@@ -61,7 +64,14 @@ fn without_buttons(mut event: Event) -> Event {
                 rows.iter_mut().for_each(|row| row.token.clear());
                 none_token.clear();
             }
-            Card::Done { undo_token, undo_until, .. } => (*undo_token, *undo_until) = (None, None),
+            Card::Done { undo_token, undo_until, .. } | Card::Payment(PaymentCard::Recorded { undo_token, undo_until, .. }) => {
+                (*undo_token, *undo_until) = (None, None);
+            }
+            Card::Payment(PaymentCard::Confirm { token, .. }) => token.clear(),
+            Card::Payment(PaymentCard::Amount { options, none_token, .. }) => {
+                options.iter_mut().for_each(|option| option.token.clear());
+                none_token.clear();
+            }
             _ => {}
         }
     }

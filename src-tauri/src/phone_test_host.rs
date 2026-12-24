@@ -25,6 +25,7 @@ use crate::phone_channel::{FromPhone, ToPhone};
 
 const USER: [u8; 16] = [10; 16];
 const DOCTOR: [u8; 16] = [0xd; 16];
+const CURRENCY: Option<assistant_payment::Currency> = Some(assistant_payment::Currency::Toman);
 
 struct TestHost {
     clinic: Arc<Clinic>,
@@ -88,10 +89,10 @@ impl Clinic {
         let attached = Some(phone).filter(|phone| phone.conversation() == Some(*key));
         let calendar = assistant_dates::Calendar::Persian;
         let (result, events) =
-            in_conversation(unlocked(guard.as_ref())?, &mut self.live.lock().unwrap(), caller, attached, key, calendar, None, None, work)?;
+            in_conversation(unlocked(guard.as_ref())?, &mut self.live.lock().unwrap(), caller, attached, key, calendar, None, CURRENCY, work)?;
         for event in events {
             if let Some(phone) = attached {
-                phone.send(ToPhone::Assistant { conversation: hex::encode(key), event });
+                phone.send(ToPhone::Assistant { conversation: hex::encode(key), event: phone_cards::for_phone(event, CURRENCY) });
             }
         }
         result
@@ -152,10 +153,25 @@ impl Clinic {
         let key = phone.conversation().ok_or_else(|| Message::new("assistant.errors.conversationNotFound"))?;
         let fresh = assistant_run::Freshness::Fresh;
         let step = match frame {
-            FromPhone::Send { text, time_zone } => {
-                self.with_conversation(phone, caller, &key, |c, env| c.send(env, &text, true, localdb::ROLE_STAFF, PHONE_LANGUAGE, &time_zone))?
+            FromPhone::Send { text, time_zone, photos } => {
+                let photos = photos_of(phone.take_attachments(&photos)?)?;
+                self.with_conversation(phone, caller, &key, |c, env| {
+                    c.photos = photos;
+                    c.send(env, &text, true, localdb::ROLE_STAFF, PHONE_LANGUAGE, &time_zone)
+                })?
             }
-            FromPhone::Decide { token, confirm, .. } => {
+            // Without a server: the text says how large the sound was.
+            FromPhone::Transcribe { attachment, .. } => {
+                let attached = phone.take_attachments(&[attachment])?;
+                let text = format!("heard {} bytes", attached[0].data.len());
+                clip_of(attached)?;
+                phone.send(ToPhone::Transcript { request: id, text });
+                return Ok(());
+            }
+            FromPhone::Decide { token, payment: Some(tap), .. } => {
+                self.with_conversation(phone, caller, &key, |c, env| c.pay(env, &token, &click_of(tap)))?
+            }
+            FromPhone::Decide { token, confirm, payment: None } => {
                 match self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, None))? {
                     assistant::Step::NeedsSync(_) => self.with_conversation(phone, caller, &key, |c, env| c.decide(env, &token, confirm, Some(fresh)))?,
                     step => step,
