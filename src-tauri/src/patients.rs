@@ -407,6 +407,9 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
                 // The assistant's log too (assistant_history.rs), or its rows lose their patient.
                 tx.execute("UPDATE ai_actions SET patient_id = ?2 WHERE patient_id = ?1", params![current, patient.id])
                     .map_err(internal)?;
+                // And the cards in the assistant's conversations.
+                tx.execute("UPDATE ai_messages SET patient_id = ?2 WHERE patient_id = ?1", params![current, patient.id])
+                    .map_err(internal)?;
             }
             patient.id
         }

@@ -643,6 +643,10 @@ fn an_identity_correction_ends_the_undo() {
     let Clinic { db, reza, boss } = clinic("undo-identity");
     let env = env(&db, &boss, now());
     let (mut conversation, undo) = recorded(&env);
+    let of_patient = |id: &[u8]| -> i64 { db.query_row("SELECT count(*) FROM ai_messages WHERE patient_id = ?1", [id], |row| row.get(0)).unwrap() };
+    let touched = || count(&db, "SELECT updated_at FROM ai_conversations");
+    let (cards, before) = (of_patient(&reza), touched());
+    assert!(cards > 0);
     let input = PatientInput {
         identity: "1234567891".into(),
         first_name: "رضا".into(),
@@ -657,7 +661,9 @@ fn an_identity_correction_ends_the_undo() {
         address: String::new(),
         medical_notes: String::new(),
     };
-    patients::save_patient(&db, Some(&hex::encode(reza)), &input, now()).unwrap();
+    let corrected = patients::save_patient(&db, Some(&hex::encode(reza)), &input, now() + 60_000).unwrap();
+    assert_eq!((of_patient(&reza), of_patient(&hex::decode(&corrected.id).unwrap())), (0, cards), "the history lines go with the patient");
+    assert_eq!(touched(), before, "the list of conversations keeps its order");
     assert_eq!(conversation.undo(&env, &undo).unwrap(), Card::Failed { key: "assistant.payment.undoChanged".into() });
     assert_eq!(payments_saved(&db), 1);
     assert_eq!(history::list_actions(&db, 1, true, true).unwrap()[0].patient_name.as_deref(), Some("رضا احمدی"));
