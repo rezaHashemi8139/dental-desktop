@@ -404,6 +404,9 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
                 // Local only (payments.rs): nothing to sync.
                 tx.execute("UPDATE patient_payments SET patient_id = ?2 WHERE patient_id = ?1", params![current, patient.id])
                     .map_err(internal)?;
+                // The assistant's log too (assistant_history.rs), or its rows lose their patient.
+                tx.execute("UPDATE ai_actions SET patient_id = ?2 WHERE patient_id = ?1", params![current, patient.id])
+                    .map_err(internal)?;
             }
             patient.id
         }
@@ -876,6 +879,7 @@ pub fn history_from_proto(db: &Connection, response: crate::proto::GetPatientHis
 mod tests {
     use super::*;
     use crate::appointments::{self, AppointmentInput};
+    use crate::assistant_history::{self, ActionRow};
     use crate::localdb::{self, SYNC_CHANGED};
 
     fn database(name: &str) -> Connection {
@@ -1113,9 +1117,25 @@ mod tests {
             notes: String::new(),
         };
         save_treatment(&db, None, &treatment, &TEST_RECORDER, 2).unwrap();
+        let action = ActionRow {
+            turn: None,
+            user_id: TEST_RECORDER.user_id,
+            tool: assistant_history::UNDO,
+            outcome: "succeeded",
+            confirmed: true,
+            patient_id: Some(patient_id(SARA)),
+            appointment_id: None,
+            scheduled_at: None,
+            clash_warning: false,
+            check_not_run: false,
+            missing_permission: "",
+            origin: assistant_history::ORIGIN_DESKTOP,
+        };
+        assistant_history::record_action(&db, &action, 2).unwrap();
 
-        // A typo fixed before syncing: new id, treatments follow.
+        // A typo fixed before syncing: new id, treatments and the assistant's log follow.
         let fixed = save_patient(&db, Some(&saved.id), &input(OTHER), 3).unwrap();
+        assert_eq!(assistant_history::list_actions(&db, 1, true).unwrap()[0].file_number, Some(fixed.file_number));
         assert_eq!(fixed.id, hex::encode(patient_id(OTHER)));
         assert!(get_patient(&db, &parse_id(&saved.id, "x").unwrap()).unwrap().is_none());
         assert_eq!(list_treatments(&db, &fixed.id).unwrap().len(), 1);
