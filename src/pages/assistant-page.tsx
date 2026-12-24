@@ -101,7 +101,7 @@ function focusFirst(elements: (HTMLElement | null)[]) {
 }
 
 /**
- * /assistant: «دندان هوشمند». The colleague's own conversations, one conversation, and the message
+ * /assistant: the smart assistant. The colleague's own conversations, one conversation, and the message
  * box. Everything shown comes from Rust events; a card's button sends back only its token, and
  * only a click (or keyboard activation of that button) confirms: Enter in the box never does (FR-39).
  * The clinic owner turns it on and off in its settings (src/lib/assistant-access.ts).
@@ -799,7 +799,7 @@ function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | nu
   }
 }
 
-/** «۲ تصویر»: all that is kept of the photos of a message (FR-13). */
+/** The number of photos: all that is kept of the photos of a message (FR-13). */
 function PhotoCount({ count }: { count: number }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
@@ -1024,7 +1024,7 @@ function ActionCard({ card, callId, actions }: { card: AssistantCard; callId: st
   }
 }
 
-/** FR-30: «ثبت بیمار جدید» opens the existing form with the names from the colleague's own text; only its save button saves. */
+/** FR-30: the button for a new patient opens the existing form with the names from the colleague's own text; only its save button saves. */
 function NotFound({ firstName, lastName }: { firstName: string; lastName: string }) {
   const { t } = useTranslation();
   const session = useSession();

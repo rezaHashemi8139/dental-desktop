@@ -317,7 +317,7 @@ function Notice({ variant, text }: { variant: "destructive" | "warning"; text: s
 function DisclosureText({ disclosure }: { disclosure: Disclosure }) {
   return (
     // The direction is the text's own: its language can differ from the app's.
-    <div lang={disclosure.language} dir="auto" className="flex flex-col gap-3.5 text-sm leading-[26px]">
+    <div lang={disclosure.language} dir="auto" className="flex flex-col gap-3.5 text-sm leading-6.5">
       {disclosureBlocks(disclosure.text).map((block, index) => (
         <p key={index} className={cn("whitespace-pre-wrap", block.title && "text-base leading-7 font-semibold")}>
           {block.heading && <span className="font-semibold">{block.heading}</span>}
