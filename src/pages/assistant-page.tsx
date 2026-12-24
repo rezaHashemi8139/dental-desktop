@@ -125,12 +125,15 @@ export function AssistantPage() {
   const lineRef = useRef<HTMLParagraphElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const [textOpen, setTextOpen] = useState(false);
+  const [atVoice, setAtVoice] = useState(false);
   /** The button that opened the text, and whether the assistant was turned on since. */
   const opened = useRef<{ by: HTMLElement | null; turnedOn: boolean }>({ by: null, turnedOn: false });
-  function openText() {
+  function openTextAt(place: "start" | "voice") {
     opened.current = { by: document.activeElement as HTMLElement | null, turnedOn: false };
+    setAtVoice(place === "voice");
     setTextOpen(true);
   }
+  const openText = () => openTextAt("start");
   const closeText = useCallback((turnedOn: boolean) => {
     opened.current.turnedOn = turnedOn;
     setTextOpen(false);
@@ -158,7 +161,15 @@ export function AssistantPage() {
           <SparklesIcon className="size-5 text-primary" aria-hidden />
           {t("assistant.title")}
         </h1>
-        {shown.bar && <AccessBar bar={shown.bar} voice={voiceSwitch(access.state, isOwner)} onRead={openText} onTurnOff={() => void turnOff()} />}
+        {shown.bar && (
+          <AccessBar
+            bar={shown.bar}
+            voice={voiceSwitch(access.state, isOwner)}
+            onRead={openText}
+            onVoice={() => openTextAt("voice")}
+            onTurnOff={() => void turnOff()}
+          />
+        )}
         {audit && (
           <div className="ms-auto flex gap-1">
             <Button size="sm" variant={view === "chat" ? "secondary" : "ghost"} onClick={() => setView("chat")}>
@@ -184,7 +195,7 @@ export function AssistantPage() {
       ) : (
         <ActionLog />
       )}
-      <DisclosureDialog open={textOpen} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
+      <DisclosureDialog open={textOpen} atVoice={atVoice} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
     </div>
   );
 }
