@@ -1,4 +1,5 @@
 import type { MedicalAlert } from "@/lib/medical-alerts";
+import type { PaymentKind, PaymentMethod } from "@/lib/payments";
 
 /**
  * The assistant page's conversation as a list of items, built from the events Rust emits
@@ -53,6 +54,41 @@ export interface ChooserRow {
 
 export type CardAction = "create" | "move" | "cancel" | "undo";
 
+/** A payment card (src-tauri/src/assistant_payment.rs `PaymentCard`). Amounts are stored amounts. */
+export type PaymentCardView = { type: "payment"; patient: PatientView } & (
+  | { step: "amount"; options: { token: string; amount: number; unit: "IRT" | "IRR" }[]; noneToken: string }
+  | {
+      step: "confirm";
+      token: string;
+      amount: number;
+      /** null: not said, so the colleague picks it here. */
+      method: PaymentMethod | null;
+      /** What the patient owes now; below 0 for a credit. */
+      debt: number;
+      /** How much of the amount is more than the debt. */
+      excess: number;
+      /** The same amount, already recorded today. */
+      repeated: { at: number; recordedBy: string } | null;
+      changed: boolean;
+    }
+  /** Only the payment form can record it; what was not clear is null. */
+  | { step: "form"; reason: PaymentFormReason; amount: number | null; method: PaymentMethod | null }
+  | {
+      step: "recorded";
+      amount: number;
+      method: PaymentMethod;
+      paidAt: number;
+      undoToken: string | null;
+      undoUntil: number | null;
+      /** Set by the page alone, for one recorded in the form. */
+      kind?: PaymentKind;
+    }
+  | { step: "undone"; amount: number }
+  | { step: "cancelled"; amount: number | null }
+);
+
+export type PaymentFormReason = "refund" | "discount" | "otherDay" | "photo" | "amount" | "edit";
+
 export type AssistantCard =
   /** FR-23: with the critical and warning medical alerts. */
   | { type: "patient"; patient: PatientView; alerts: MedicalAlert[] }
@@ -87,6 +123,9 @@ export type AssistantCard =
       automatic: boolean;
       already: boolean;
     }
+  | PaymentCardView
+  /** Opens the "add colleague" form with what the colleague wrote; "" for what is not known. */
+  | { type: "memberForm"; doctor: boolean; fullName: string; mobile: string; medicalCode: string }
   | { type: "cancelled"; action: CardAction }
   | { type: "denied"; permission: string }
   | { type: "failed"; key: string }
@@ -148,7 +187,7 @@ export function applyEvent(state: ChatState, event: AssistantEvent): ChatState {
 /** After an undo went through, its card no longer offers Undo (Rust refuses a second one). */
 export function spendUndo(state: ChatState, token: string): ChatState {
   const items = state.items.map((i) =>
-    i.kind === "card" && i.card.type === "done" && i.card.undoToken === token ? { ...i, card: { ...i.card, undoToken: null } } : i,
+    i.kind === "card" && "undoToken" in i.card && i.card.undoToken === token ? { ...i, card: { ...i.card, undoToken: null } } : i,
   );
   return { ...state, items };
 }

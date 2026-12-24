@@ -263,7 +263,8 @@ export function useFormatRials() {
   return useFormatIn(currency.id === "IRT" || currency.id === "IRR" ? currency : currencyById("IRR"));
 }
 
-function useFormatIn(currency: Currency) {
+/** Formats stored amounts in `currency`, whatever the setting is. */
+export function useFormatIn(currency: Currency) {
   const { t } = useTranslation();
   const { language } = useLanguage();
   return useCallback(
@@ -301,11 +302,13 @@ export function useCurrencyUnit(): string {
 /**
  * Formats stored amounts in words in the current language and currency, e.g.
  * 1250000 → "یک میلیون و دویست و پنجاه هزار تومان" with Toman. Null when too large to spell.
+ * `other`: spelled in this currency instead.
  */
-export function useMoneyInWords() {
+export function useMoneyInWords(other?: Currency) {
   const { t } = useTranslation();
   const { language } = useLanguage();
-  const { currency } = useCurrency();
+  const { currency: chosen } = useCurrency();
+  const currency = other ?? chosen;
   const spell = useSpellNumber();
   return useCallback(
     (stored: number): string | null => {

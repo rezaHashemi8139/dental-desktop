@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { Calendar } from "@/i18n/calendar";
 import type { AssistantAccess } from "@/lib/assistant-access";
 import type { AssistantEvent } from "@/lib/assistant-chat";
+import type { PaymentMethod } from "@/lib/payments";
 
 /**
  * «دندان هوشمند» (src-tauri/src/assistant.rs). Rust runs every turn, every tool call and every
@@ -48,6 +49,8 @@ export interface LoggedAction {
   fileNumber: number | null;
   /** Only with patients.view. */
   patientName: string | null;
+  /** Of a payment, stored amount; only for those who may see the clinic's money. */
+  amount: number | null;
   origin: Origin;
 }
 
@@ -89,6 +92,26 @@ export function recheckCard(conversation: string, token: string, calendar: Calen
   return invoke("assistant_recheck", { conversation, token, calendar });
 }
 
+/** «ثبت دریافتی»: the click sends only the method and the tick for the excess; Rust checks both. */
+export function recordPayment(
+  conversation: string,
+  token: string,
+  click: { method: PaymentMethod | null; advance: boolean },
+  calendar: Calendar,
+): Promise<void> {
+  return invoke("assistant_pay", { conversation, token, click, calendar });
+}
+
+/** «تغییر در فرم»: the card stops waiting and only offers the payment form. */
+export function payInForm(conversation: string, token: string, method: PaymentMethod | null, calendar: Calendar): Promise<void> {
+  return invoke("assistant_payment_form", { conversation, token, method, calendar });
+}
+
+/** Tells Rust which currency this computer shows, so it knows what an amount without a unit may mean. */
+export function setAssistantCurrency(currency: string): Promise<void> {
+  return invoke("assistant_set_currency", { currency });
+}
+
 export function retryTurn(conversation: string, calendar: Calendar): Promise<void> {
   return invoke("assistant_retry", { conversation, calendar });
 }
@@ -97,7 +120,8 @@ export function stopTurn(conversation: string): Promise<void> {
   return invoke("assistant_stop", { conversation });
 }
 
-export function undoBooking(conversation: string, token: string): Promise<void> {
+/** «برگرداندن» on a booking or a payment. */
+export function undoAction(conversation: string, token: string): Promise<void> {
   return invoke("assistant_undo", { conversation, token });
 }
 

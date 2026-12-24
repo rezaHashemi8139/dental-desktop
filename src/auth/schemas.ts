@@ -403,7 +403,7 @@ const moneyMovementFields = {
     .number()
     .nullable()
     .refine((v) => v !== null && v > 0, message("payments.errors.invalidAmount")),
-  method: z.enum(PAYMENT_METHODS),
+  method: z.enum(PAYMENT_METHODS, message("payments.errors.invalidMethod")),
   // Spaces are dropped, as Rust does.
   reference: z
     .string()

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
-import { Link } from "@tanstack/react-router";
 import {
   CheckIcon,
   CloudOffIcon,
@@ -16,6 +15,7 @@ import { useTranslation } from "react-i18next";
 import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
 import { useCalendar, useFormatDate } from "@/i18n/calendar";
+import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
 import {
@@ -26,11 +26,13 @@ import {
   listConversations,
   newConversation,
   onAssistantEvents,
+  payInForm,
   recheckCard,
+  recordPayment,
   retryTurn,
   sendMessage,
   stopTurn,
-  undoBooking,
+  undoAction,
   type ConversationItem,
   type LoggedAction,
 } from "@/lib/assistant";
@@ -46,29 +48,27 @@ import {
   type ChatItem,
   type ChatState,
   type ClashView,
-  type PatientView,
   type SlotView,
 } from "@/lib/assistant-chat";
 import { attachedConversation, onPhoneConversation } from "@/lib/mobile";
-import type { Patient } from "@/lib/patients";
+import type { Patient as SavedPatient } from "@/lib/patients";
 import { useAssistantAccess } from "@/lib/use-assistant-access";
 import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
+import { CardFrame, OnPhone, Patient, PatientFile, TIME, Undo, type CardActions } from "@/components/assistant-card-parts";
 import { ConversationList, FoldedConversations, useFoldedList, type ConversationListProps } from "@/components/assistant-conversations";
+import { PaymentCard } from "@/components/assistant-payment-card";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 
 // Keys built at runtime from Rust's codes; i18next cannot type-check them.
 type DynamicT = (key: string, options?: Record<string, unknown>) => string;
 
-const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
-const MINUTE_MS = 60_000;
 /** How far (pixels) from the end of the messages still counts as being there. */
 const AT_END_PX = 40;
 /** The tool name of a phone connection event in the log (src-tauri assistant_history.rs `PHONE_EVENT`). */
@@ -206,7 +206,12 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   const atEnd = useRef(true);
   const followNewest = useCallback(() => {
     const box = messagesRef.current;
-    if (box && atEnd.current) box.scrollTop = box.scrollHeight;
+    if (!box || !atEnd.current) return;
+    box.scrollTop = box.scrollHeight;
+    // A card that waits and is taller than the box shows its top: whom and what it is about.
+    const last = box.lastElementChild;
+    const hidden = last?.hasAttribute("data-waits") ? box.getBoundingClientRect().top - last.getBoundingClientRect().top : 0;
+    if (hidden > 0) box.scrollTop -= hidden;
   }, []);
   useLayoutEffect(followNewest, [followNewest, chat, running]);
   // The box also gets smaller when the input grows or the window shrinks.
@@ -351,13 +356,29 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   const actions: CardActions | null =
     current && !readOnly
       ? {
-          decide: (token, confirm) => run(() => decide(current, token, confirm, calendar)),
+          decide: (token, confirm) => {
+            // The card's answer follows below, also when only the top of a tall card was in sight.
+            atEnd.current = true;
+            return run(() => decide(current, token, confirm, calendar));
+          },
           undo: (token) =>
             run(async () => {
-              await undoBooking(current, token);
+              await undoAction(current, token);
               setChat((state) => spendUndo(state, token));
             }),
           recheck: (token) => run(() => recheckCard(current, token, calendar)),
+          pay: async (token, click) => {
+            let failure: RustMessage | null = null;
+            atEnd.current = true;
+            await run(() =>
+              recordPayment(current, token, click, calendar).catch((e) => {
+                failure = toRustMessage(e);
+              }),
+            );
+            return failure;
+          },
+          payInForm: (token, method) => run(() => payInForm(current, token, method, calendar)),
+          replace: (callId, card) => setChat((state) => applyEvent(state, { kind: "card", callId, card })),
           say: (words) => run(() => sendMessage(current, words, calendar, language.code)),
           busy: running,
           blocked: access.blocked,
@@ -504,18 +525,6 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   );
 }
 
-interface CardActions {
-  decide: (token: string, confirm: boolean) => Promise<void>;
-  undo: (token: string) => Promise<void>;
-  /** «بررسی دوباره»: syncs and checks a card again. */
-  recheck: (token: string) => Promise<void>;
-  /** Sends a chosen date or time as the colleague's next message. */
-  say: (words: string) => Promise<void>;
-  busy: boolean;
-  /** The assistant is off or may be: only what sends nothing to the AI can be done (AC-133). */
-  blocked: boolean;
-}
-
 function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | null }) {
   const { t } = useTranslation();
   const dt = t as unknown as DynamicT;
@@ -554,7 +563,11 @@ function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | nu
         </p>
       );
     case "card":
-      return <ActionCard card={item.card} actions={actions} />;
+      return item.card.type === "payment" ? (
+        <PaymentCard card={item.card} callId={item.callId} actions={actions} />
+      ) : (
+        <ActionCard card={item.card} actions={actions} />
+      );
   }
 }
 
@@ -562,28 +575,13 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
   const { t } = useTranslation();
   const dt = t as unknown as DynamicT;
   const formatDate = useFormatDate();
-  const ref = useRef<HTMLDivElement>(null);
   const waits = card.type === "confirm" || card.type === "chooser";
-  // Q-2: a new card that waits takes the focus itself, never its confirm button. It does not
-  // scroll: the messages follow it, unless the user scrolled up.
-  useEffect(() => {
-    if (waits) ref.current?.focus({ preventScroll: true });
-  }, [waits, card]);
   const busy = !actions || actions.busy || actions.blocked;
 
   const frame = (tone: "pending" | "danger" | "done" | "plain", children: ReactNode) => (
-    <Card
-      ref={ref}
-      tabIndex={-1}
-      className={cn(
-        "outline-none focus-visible:ring-2",
-        tone === "pending" && "ring-1 ring-primary",
-        tone === "danger" && "ring-1 ring-destructive",
-        tone === "done" && "ring-1 ring-emerald-500",
-      )}
-    >
-      <CardContent className="flex flex-col gap-2 text-sm">{children}</CardContent>
-    </Card>
+    <CardFrame tone={tone} waits={waits}>
+      {children}
+    </CardFrame>
   );
 
   switch (card.type) {
@@ -740,7 +738,12 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
           <Patient patient={card.patient} />
           <Slot slot={card.slot} />
           {actions && card.undoToken && card.undoUntil !== null && (
-            <Undo until={card.undoUntil} busy={actions.busy} onUndo={() => void actions.undo(card.undoToken ?? "")} />
+            <Undo
+              until={card.undoUntil}
+              busy={actions.busy}
+              over={t("assistant.cards.undoExpired")}
+              onUndo={() => void actions.undo(card.undoToken ?? "")}
+            />
           )}
           <PatientFile patientId={card.patient.id} />
         </>,
@@ -777,55 +780,12 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
   }
 }
 
-/** In place of a card's buttons while the phone has the conversation open (mobile FR-29d). */
-function OnPhone() {
-  const { t } = useTranslation();
-  return (
-    <p className="flex items-center gap-2 text-muted-foreground">
-      <SmartphoneIcon className="size-4 shrink-0" aria-hidden />
-      {t("mobile.readOnly.card")}
-    </p>
-  );
-}
-
-function Patient({ patient }: { patient: PatientView }) {
-  const { t } = useTranslation();
-  const formatDate = useFormatDate();
-  const details = [
-    patient.fatherName && t("assistant.cards.patient.father", { name: patient.fatherName }),
-    patient.fileNumber !== null && t("assistant.cards.patient.fileNumber", { number: patient.fileNumber }),
-    patient.maskedPhone && t("assistant.cards.patient.phone", { phone: patient.maskedPhone }),
-    patient.nextAppointment !== null &&
-      t("assistant.cards.patient.next", { when: formatDate(patient.nextAppointment, { dateStyle: "medium", ...TIME }) }),
-  ].filter(Boolean);
-  return (
-    <div>
-      <p className="font-medium">{`${patient.firstName} ${patient.lastName}`}</p>
-      {details.length > 0 && <p className="text-muted-foreground">{details.join(" · ")}</p>}
-    </div>
-  );
-}
-
-/** «پرونده‌ی بیمار»: the patient's page, for colleagues who may open it. */
-function PatientFile({ patientId }: { patientId: string }) {
-  const { t } = useTranslation();
-  const session = useSession();
-  if (!can(session, "patients.view")) return null;
-  return (
-    <Button asChild variant="link" size="sm" className="self-start px-0">
-      <Link to="/patients/$patientId" params={{ patientId }}>
-        {t("assistant.cards.openFile")}
-      </Link>
-    </Button>
-  );
-}
-
 /** FR-30: «ثبت بیمار جدید» opens the existing form with the names from the colleague's own text; only its save button saves. */
 function NotFound({ firstName, lastName }: { firstName: string; lastName: string }) {
   const { t } = useTranslation();
   const session = useSession();
   const [adding, setAdding] = useState(false);
-  const [saved, setSaved] = useState<Patient | null>(null);
+  const [saved, setSaved] = useState<SavedPatient | null>(null);
   return (
     <>
       <p className="font-medium">{t("assistant.cards.notFound.title")}</p>
@@ -848,35 +808,6 @@ function NotFound({ firstName, lastName }: { firstName: string; lastName: string
         }}
       />
     </>
-  );
-}
-
-/** Repaints once a minute until `until` (unix milliseconds), then stops. */
-function useMinuteClock(until: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (now >= until) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(MINUTE_MS, until - now));
-    return () => clearTimeout(timer);
-  }, [until, now]);
-  return now;
-}
-
-/** «برگرداندن» with its deadline; at the deadline the button goes and the expiry line stays (Rust refuses later undos). */
-function Undo({ until, busy, onUndo }: { until: number; busy: boolean; onUndo: () => void }) {
-  const { t } = useTranslation();
-  const formatDate = useFormatDate();
-  const now = useMinuteClock(until);
-  if (now >= until) return <p className="text-muted-foreground">{t("assistant.cards.undoExpired")}</p>;
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" disabled={busy} onClick={onUndo}>
-        {t("assistant.cards.undo")}
-      </Button>
-      <span className="text-muted-foreground">
-        {t("assistant.cards.undoUntil", { time: formatDate(until, TIME), minutes: Math.ceil((until - now) / MINUTE_MS) })}
-      </span>
-    </div>
   );
 }
 
@@ -919,6 +850,7 @@ function ActionLog() {
   const { t } = useTranslation();
   const dt = t as unknown as DynamicT;
   const formatDate = useFormatDate();
+  const formatMoney = useFormatMoney();
   const [rows, setRows] = useState<LoggedAction[] | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
   useEffect(() => {
@@ -957,6 +889,7 @@ function ActionLog() {
                 .join(" · ")}
             </span>
           )}
+          {row.amount !== null && <span>{formatMoney(row.amount)}</span>}
           {row.scheduledAt !== null && <span>{formatDate(row.scheduledAt, { dateStyle: "medium", ...TIME })}</span>}
           <span>{dt(`assistant.log.outcomes.${row.outcome}`)}</span>
           {row.outcome === "succeeded" && (
