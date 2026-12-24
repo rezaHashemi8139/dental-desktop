@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
-import { useFormatDate } from "@/i18n/calendar";
+import { localIsoDate, useFormatDate } from "@/i18n/calendar";
 import { currencyById, storedToInputText, useCurrency, useFormatIn, useFormatMoney, useMoneyInWords } from "@/i18n/currency";
 import { translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
@@ -381,7 +381,9 @@ function Recorded({ card, actions }: Props<"recorded">) {
           [t("payments.fields.method"), t(`payments.methods.${card.method}`)],
           [
             card.kind === "refund" ? t("payments.fields.refundedOn") : t("payments.fields.paidOn"),
-            formatDate(card.paidAt, { dateStyle: "medium", ...TIME }),
+            localIsoDate(card.paidAt) === localIsoDate(Date.now())
+              ? t("assistant.payment.todayAt", { time: formatDate(card.paidAt, TIME) })
+              : formatDate(card.paidAt, { dateStyle: "medium", ...TIME }),
           ],
         ]}
       />
