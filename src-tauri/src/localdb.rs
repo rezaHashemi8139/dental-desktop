@@ -83,7 +83,8 @@ pub fn rekey(conn: &Connection, new_key: &[u8; 32]) -> rusqlite::Result<()> {
 }
 
 /// Runs `work` with the database at `path` attached as `name`, encrypted with
-/// `key` (created if missing), and always detaches it afterwards.
+/// `key`, and always detaches it afterwards. The file must exist: a connection made
+/// by `open` never creates one, attached files included.
 fn with_attached<T>(
     conn: &Connection,
     path: &Path,
@@ -101,6 +102,11 @@ fn with_attached<T>(
 
 /// Writes a copy of the open database to a new file at `path`, encrypted with `key`.
 pub fn export_copy(conn: &Connection, path: &Path, key: &[u8; 32]) -> rusqlite::Result<()> {
+    // An empty file is an empty database (see with_attached).
+    std::fs::File::create(path).map_err(|e| {
+        let details = format!("cannot create {}: {e}", path.display());
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some(details))
+    })?;
     with_attached(conn, path, "copy", key, || {
         conn.query_row("SELECT sqlcipher_export('copy')", [], |_| Ok(()))?;
         // sqlcipher_export copies tables and data, not the schema version.
