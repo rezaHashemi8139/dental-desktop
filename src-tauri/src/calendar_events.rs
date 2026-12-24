@@ -8,7 +8,7 @@
 //! The text is Persian, as published by the source: it is data, not interface
 //! text, so it does not go through the locale files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -147,20 +147,29 @@ async fn get_text(http: &reqwest::Client, url: &str) -> Result<String, String> {
 
 fn parse_day(day: u8, body: &str) -> Result<CalendarDay, String> {
     let source: SourceDay = serde_json::from_str(body).map_err(|e| format!("day {day}: invalid answer: {e}"))?;
+    let mut titles = BTreeSet::new();
     Ok(CalendarDay {
         day,
         holiday: source.is_holiday,
         events: source
             .events
-            .into_iter()
-            .filter(|event| is_occasion(&event.additional_description))
-            .map(|event| CalendarEvent {
-                title: event.description.trim().to_string(),
-                date: event.additional_description.trim().to_string(),
-                holiday: event.is_holiday,
-            })
+            .iter()
+            .map(calendar_event)
+            .filter(|event| is_occasion(&event.date) && titles.insert(event.title.replace(['[', ']'], "")))
             .collect(),
     })
+}
+
+/// The source repeats most events with the two texts swapped and the date in brackets
+/// ("[ December 25 ]", then the title), and sends a few only that way: those are turned back.
+fn calendar_event(event: &SourceEvent) -> CalendarEvent {
+    let (description, additional) = (event.description.trim(), event.additional_description.trim());
+    let swapped_date = description.strip_prefix('[').and_then(|text| text.strip_suffix(']'));
+    let (title, date) = match swapped_date {
+        Some(date) => (additional, date.trim()),
+        None => (description, additional),
+    };
+    CalendarEvent { title: title.to_string(), date: date.to_string(), holiday: event.is_holiday }
 }
 
 /// Whether an event with this date is one of the day's occasions. Left out, as
@@ -212,6 +221,24 @@ mod tests {
         assert_eq!(day.events[0].title, "Christmas");
         assert_eq!(day.events[0].date, "December 25");
         assert!(parse_day(1, "<html>").is_err());
+    }
+
+    #[test]
+    fn swapped_events_are_turned_back_and_not_repeated() {
+        let body = r#"{"is_holiday":false,"events":[
+            {"description":"Christmas","additional_description":"December 25"},
+            {"description":"Earthquake [1382]","additional_description":"5 Dey"},
+            {"description":"[ December 25 ]","additional_description":"Christmas"},
+            {"description":"[ 5 Dey  ]","additional_description":"Earthquake 1382"},
+            {"description":"[ December 25 1642 ]","additional_description":"Someone's birthday"},
+            {"description":"[ 3 Dey  ]","additional_description":"Only sent swapped"}
+        ]}"#;
+        let events = parse_day(4, body).unwrap().events;
+        let shown: Vec<_> = events.iter().map(|event| (event.title.as_str(), event.date.as_str())).collect();
+        assert_eq!(
+            shown,
+            [("Christmas", "December 25"), ("Earthquake [1382]", "5 Dey"), ("Only sent swapped", "3 Dey")]
+        );
     }
 
     #[test]
