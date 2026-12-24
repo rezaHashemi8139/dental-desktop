@@ -132,7 +132,7 @@ struct Sent {
 
 /// One push: the request and what it contains.
 pub struct Outbox {
-    request: proto::PushRequest,
+    pub(crate) request: proto::PushRequest,
     sent: Vec<Sent>,
 }
 

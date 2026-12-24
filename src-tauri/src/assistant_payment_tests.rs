@@ -151,6 +151,40 @@ fn a_payment_is_recorded_once_on_its_click() {
     assert_eq!(last_result(&server).result_json, r#"{"status":"recorded"}"#);
 }
 
+/// db-design test 9: the amount is in `ai_actions` alone, never in the history, and neither the payment nor
+/// its log is part of a sync push.
+#[test]
+fn the_amount_stays_out_of_the_history_and_of_a_sync() {
+    let Clinic { db, boss, .. } = clinic("stays");
+    let env = env(&db, &boss, now());
+    let history = || -> String {
+        let mut rows = db.prepare("SELECT * FROM ai_messages").unwrap();
+        let columns = rows.column_count();
+        let lines = rows
+            .query_map([], |row| (0..columns).map(|i| row.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>())
+            .unwrap();
+        format!("{:?}", lines.map(Result::unwrap).collect::<Vec<_>>())
+    };
+    let pushed = || format!("{:?}", crate::sync::outbox(&db).unwrap().request);
+    let before = pushed();
+    assert!(before.contains("0012345679"), "the push is not empty: {before}");
+
+    let (mut conversation, server, _) = ask_to_pay(&env, two_million_cash());
+    let confirm = token_of(&payment_card(&mut conversation));
+    let step = conversation.pay(&env, &confirm, &PaymentClick::default()).unwrap();
+    drive(&mut conversation, &env, &server, step);
+    assert_eq!(recorded_lines(&db), (1, 1));
+    assert!(!history().contains("2000000"), "{}", history());
+    assert_eq!(pushed(), before);
+
+    let undo = token_of(&payment_card(&mut conversation));
+    conversation.undo(&env, &undo).unwrap();
+    assert_eq!(payments_saved(&db), 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM ai_actions WHERE amount IS NOT NULL"), 2, "the log keeps it");
+    assert!(!history().contains("2000000"), "{}", history());
+    assert_eq!(pushed(), before);
+}
+
 /// Every request to the server while the colleague confirms a card with `arguments`, and its results.
 fn told(clinic: &Clinic, arguments: serde_json::Value, click: PaymentClick) -> (String, Vec<String>) {
     let env = env(&clinic.db, &clinic.boss, now());
@@ -238,11 +272,11 @@ fn a_changed_account_shows_a_new_card() {
     let first = token_of(&payment_card(&mut conversation));
     fee(&db, 101, &reza, 700_000, now());
     paid(&db, &reza, payments::KIND_PAYMENT, 700_000, now());
-    assert_eq!(conversation.pay(&env, &first, &PaymentClick::default()).unwrap(), Step::Hold);
+    assert_eq!(conversation.pay(&env, &first, &picked("pos")).unwrap(), Step::Hold);
     assert_eq!(recorded_lines(&db), (0, 0));
     let card = payment_card(&mut conversation);
-    let PaymentCard::Confirm { changed, debt, .. } = &card else { panic!("{card:?}") };
-    assert_eq!((*changed, *debt), (true, rials(5_000_000)));
+    let PaymentCard::Confirm { changed, debt, method, .. } = &card else { panic!("{card:?}") };
+    assert_eq!((*changed, *debt, *method), (true, rials(5_000_000), Some("pos")), "the picked method stays");
     assert!(conversation.pay(&env, &first, &PaymentClick::default()).is_err(), "the old card is void");
     let step = conversation.pay(&env, &token_of(&card), &PaymentClick::default()).unwrap();
     drive(&mut conversation, &env, &server, step);
