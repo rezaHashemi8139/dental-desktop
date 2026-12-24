@@ -19,9 +19,18 @@ export interface AssistantAccess {
   reason: string | null;
   /** The owner's switch; on and still not available if something else is missing. */
   clinicEnabled: boolean;
+  /** Recordings can be sent now. */
+  voice: boolean;
+  /** The owner's own switch for voice. */
+  voiceEnabled: boolean;
+  /** Voice can be switched on: the text covers it and the server takes recordings. */
+  voiceOffered: boolean;
   /** For the owner only; null while the clinic cannot be turned on. */
   disclosure: Disclosure | null;
 }
+
+/** After a switch voice is not known yet; the read that follows tells. */
+const NO_VOICE = { voice: false, voiceEnabled: false, voiceOffered: false };
 
 export const DISCLOSURE_OUTDATED = "assistant.reasons.ai_disclosure_outdated";
 const CLINIC_NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
@@ -96,7 +105,7 @@ export function nextAccess(state: AccessState, event: AccessEvent): AccessState 
     case "turnedOn":
       return {
         status: "known",
-        access: { available: true, reason: null, clinicEnabled: true, disclosure: event.disclosure },
+        access: { available: true, reason: null, clinicEnabled: true, ...NO_VOICE, disclosure: event.disclosure },
         note: "turnedOn",
         unansweredAcceptance: false,
         incomplete: true,
@@ -110,7 +119,7 @@ export function nextAccess(state: AccessState, event: AccessEvent): AccessState 
       const disclosure = state.access?.reason === PAUSED ? null : (state.access?.disclosure ?? null);
       return {
         status: "known",
-        access: { available: false, reason: CLINIC_NOT_ENABLED, clinicEnabled: false, disclosure },
+        access: { available: false, reason: CLINIC_NOT_ENABLED, clinicEnabled: false, ...NO_VOICE, disclosure },
         note: "turnedOff",
         unansweredAcceptance: false,
         incomplete: true,
@@ -197,6 +206,12 @@ function offView(state: AccessState, access: AssistantAccess, tab: AccessContext
   const outdated = access.reason === DISCLOSURE_OUTDATED ? { icon: "warning" as const, key: DISCLOSURE_OUTDATED } : null;
   // On the chat tab the band at the message box says "off" and has the button, so the bar is left out.
   return { ...off, bar: tab === "log" ? "off" : null, line: turnedOff ?? outdated, foot: "off" };
+}
+
+/** The owner's switch for voice as it can be shown: null unless the assistant is on and voice can be switched. */
+export function voiceSwitch({ status, access }: AccessState, isOwner: boolean): "on" | "off" | null {
+  if (!isOwner || status !== "known" || !access?.clinicEnabled || !access.disclosure || !access.voiceOffered) return null;
+  return access.voiceEnabled ? "on" : "off";
 }
 
 export interface DisclosureBlock {

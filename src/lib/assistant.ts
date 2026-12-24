@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { Calendar } from "@/i18n/calendar";
 import type { AssistantAccess } from "@/lib/assistant-access";
 import type { AssistantEvent } from "@/lib/assistant-chat";
+import type { VoiceClip } from "@/lib/assistant-voice";
 
 /**
  * «دندان هوشمند» (src-tauri/src/assistant.rs). Rust runs every turn, every tool call and every
@@ -66,6 +67,11 @@ export function setAssistantEnabled(enabled: boolean, disclosure: { version: num
   return invoke<boolean>("assistant_set_enabled", { enabled, disclosure });
 }
 
+/** The owner's own switch for voice, with the text he has before him. Resolves to whether voice is on now. */
+export function setVoiceEnabled(enabled: boolean, disclosure: { version: number; language: string }): Promise<boolean> {
+  return invoke<boolean>("assistant_set_voice", { enabled, disclosure });
+}
+
 export function newConversation(): Promise<string> {
   return invoke<string>("assistant_new_conversation");
 }
@@ -77,6 +83,19 @@ function timeZone(): string {
 /** Sends a typed message; resolves when the turn waits for a click or ends. */
 export function sendMessage(conversation: string, text: string, calendar: Calendar, language: string): Promise<void> {
   return invoke("assistant_send", { conversation, text, calendar, language, timeZone: timeZone() });
+}
+
+/** Turns a recording into text for the message box; nothing is sent or done with it. */
+export async function transcribe(conversation: string, clip: VoiceClip, calendar: Calendar, language: string): Promise<string> {
+  // The bytes go as the request's body, so the other arguments are headers.
+  const headers = { conversation, source: clip.source, calendar, language, "time-zone": timeZone() };
+  const { text } = await invoke<{ text: string }>("assistant_transcribe", new Uint8Array(await clip.data.arrayBuffer()), { headers });
+  return text;
+}
+
+/** The text of a recording was dropped from the message box: what is sent next is typed. */
+export function discardTranscript(conversation: string): Promise<void> {
+  return invoke("assistant_discard_transcript", { conversation });
 }
 
 /** A click on a card button: `confirm` true for its action, false for «انصراف». */

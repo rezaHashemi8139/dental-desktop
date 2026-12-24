@@ -5,6 +5,7 @@ import {
   CloudOffIcon,
   InfoIcon,
   LoaderCircleIcon,
+  MicIcon,
   PowerOffIcon,
   TriangleAlertIcon,
   XIcon,
@@ -15,6 +16,7 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import {
   DISCLOSURE_OUTDATED,
   disclosureBlocks,
+  voiceSwitch,
   type AccessLine,
   type AccessView,
   type Disclosure,
@@ -31,12 +33,14 @@ export const ACCESS_LINE_ID = "assistant-access-line";
 
 interface AccessBarProps {
   bar: NonNullable<AccessView["bar"]>;
+  /** The switch for voice, which is beside the text. */
+  voice: "on" | "off" | null;
   onRead: () => void;
   onTurnOff: () => void;
 }
 
 /** The state and its buttons: in the title row from 1280 px, below that on a row of its own under the tabs. */
-export function AccessBar({ bar, onRead, onTurnOff }: AccessBarProps) {
+export function AccessBar({ bar, voice, onRead, onTurnOff }: AccessBarProps) {
   const { t } = useTranslation();
   const on = bar === "on" || bar === "turningOff";
   return (
@@ -55,6 +59,12 @@ export function AccessBar({ bar, onRead, onTurnOff }: AccessBarProps) {
         </span>
       )}
       <span className="ms-auto flex gap-2 xl:ms-0">
+        {on && voice && (
+          <Button size="sm" variant="ghost" onClick={onRead}>
+            <MicIcon aria-hidden />
+            {t(voice === "on" ? "assistant.voice.access.on" : "assistant.voice.access.off")}
+          </Button>
+        )}
         {on && (
           <Button size="sm" variant="ghost" onClick={onRead}>
             {t("assistant.access.read")}
@@ -207,7 +217,7 @@ interface DisclosureReaderProps extends Pick<DisclosureDialogProps, "access" | "
 }
 
 /** Loads the text from the server each time it is opened, together with the state (AC-134). */
-function DisclosureReader({ access: { state, load, accept }, accepting, onAccepting, onClose, bodyRef }: DisclosureReaderProps) {
+function DisclosureReader({ access: { state, load, accept, setVoice }, accepting, onAccepting, onClose, bodyRef }: DisclosureReaderProps) {
   const { t } = useTranslation();
   const [content, setContent] = useState<Content>({ kind: "loading" });
   const [error, setError] = useState<RustMessage | null>(null);
@@ -247,13 +257,16 @@ function DisclosureReader({ access: { state, load, accept }, accepting, onAccept
     if (error && bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
   }, [error, bodyRef]);
 
-  async function send(disclosure: Disclosure) {
+  // Only the owner gets a text to read here.
+  const voice = voiceSwitch(state, true);
+
+  async function send(work: () => Promise<void>) {
     onAccepting(true);
     setError(null);
     // The buttons wait, so the text takes the focus: no second Enter accepts a text not read (N-1).
     bodyRef.current?.focus({ preventScroll: true });
     try {
-      await accept(disclosure);
+      await work();
     } catch (e) {
       const message = toRustMessage(e);
       if (message.key === DISCLOSURE_OUTDATED) setReading({ refused: true });
@@ -289,9 +302,26 @@ function DisclosureReader({ access: { state, load, accept }, accepting, onAccept
           <DisclosureText disclosure={content.disclosure} />
           <div className="flex flex-col gap-3 border-t pt-4">
             {error && <Notice variant="destructive" text={translateMessage(error)} />}
+            {content.clinicEnabled && voice && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm leading-6">
+                <MicIcon className="size-4 shrink-0 text-primary" aria-hidden />
+                <p className="min-w-40 flex-1" role="status">
+                  <span className="block font-semibold">{t(voice === "on" ? "assistant.voice.access.on" : "assistant.voice.access.off")}</span>
+                  {t("assistant.voice.access.hint")}
+                </p>
+                <Button
+                  variant="outline"
+                  disabled={accepting}
+                  onClick={() => void send(() => setVoice(voice === "off", content.disclosure))}
+                >
+                  {accepting && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" aria-hidden />}
+                  {t(voice === "on" ? "assistant.voice.access.turnOff" : "assistant.voice.access.turnOn")}
+                </Button>
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               {!content.clinicEnabled && (
-                <Button disabled={accepting} onClick={() => void send(content.disclosure)}>
+                <Button disabled={accepting} onClick={() => void send(() => accept(content.disclosure))}>
                   {accepting && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" aria-hidden />}
                   {t("assistant.access.accept")}
                 </Button>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   CheckIcon,
@@ -23,6 +23,7 @@ import {
   conversationMessages,
   decide,
   deleteConversation,
+  discardTranscript,
   listActions,
   listConversations,
   newConversation,
@@ -31,11 +32,12 @@ import {
   retryTurn,
   sendMessage,
   stopTurn,
+  transcribe,
   undoBooking,
   type ConversationItem,
   type LoggedAction,
 } from "@/lib/assistant";
-import { accessView, type AccessView } from "@/lib/assistant-access";
+import { accessView, voiceSwitch, type AccessView } from "@/lib/assistant-access";
 import {
   applyEvent,
   EMPTY_CHAT,
@@ -50,11 +52,14 @@ import {
   type PatientView,
   type SlotView,
 } from "@/lib/assistant-chat";
+import { MAX_MESSAGE_CHARS, STOPPED, withTranscript, type VoiceClip } from "@/lib/assistant-voice";
 import { attachedConversation, onPhoneConversation } from "@/lib/mobile";
 import type { Patient } from "@/lib/patients";
 import { useAssistantAccess } from "@/lib/use-assistant-access";
+import { useVoiceClip } from "@/lib/use-voice-clip";
 import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
+import { VoiceButtons, VoicePanel } from "@/components/assistant-voice";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
@@ -100,7 +105,8 @@ export function AssistantPage() {
   const { language } = useLanguage();
   const offline = useOffline();
   const access = useAssistantAccess(language.code, offline);
-  const shown = accessView(access.state, { isOwner: session?.isOwner ?? false, offline, tab: view });
+  const isOwner = session?.isOwner ?? false;
+  const shown = accessView(access.state, { isOwner, offline, tab: view });
 
   const lineRef = useRef<HTMLParagraphElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -138,7 +144,7 @@ export function AssistantPage() {
           <SparklesIcon className="size-5 text-primary" aria-hidden />
           {t("assistant.title")}
         </h1>
-        {shown.bar && <AccessBar bar={shown.bar} onRead={openText} onTurnOff={() => void turnOff()} />}
+        {shown.bar && <AccessBar bar={shown.bar} voice={voiceSwitch(access.state, isOwner)} onRead={openText} onTurnOff={() => void turnOff()} />}
         {audit && (
           <div className="ms-auto flex gap-1">
             <Button size="sm" variant={view === "chat" ? "secondary" : "ghost"} onClick={() => setView("chat")}>
@@ -151,7 +157,11 @@ export function AssistantPage() {
         )}
       </div>
       {shown.line && <AccessLineText line={shown.line} ref={lineRef} />}
-      {view === "chat" ? <Chat access={shown} offline={offline} onReadText={openText} boxRef={boxRef} /> : <ActionLog />}
+      {view === "chat" ? (
+        <Chat access={shown} voiceUsable={access.state.access?.voice ?? false} offline={offline} onReadText={openText} boxRef={boxRef} />
+      ) : (
+        <ActionLog />
+      )}
       <DisclosureDialog open={textOpen} access={access} onClose={closeText} onRestoreFocus={restoreFocus} />
     </div>
   );
@@ -159,13 +169,15 @@ export function AssistantPage() {
 
 interface ChatProps {
   access: AccessView;
+  /** The clinic's owner switched voice on and it can be used now. */
+  voiceUsable: boolean;
   offline: boolean;
   /** Opens the text the owner reads before turning the assistant on. */
   onReadText: () => void;
-  boxRef: Ref<HTMLTextAreaElement>;
+  boxRef: RefObject<HTMLTextAreaElement | null>;
 }
 
-function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
+function Chat({ access, voiceUsable, offline, onReadText, boxRef }: ChatProps) {
   const { t } = useTranslation();
   const { calendar } = useCalendar();
   const { language } = useLanguage();
@@ -198,6 +210,24 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
     setAttachedState(id);
   }, []);
   const readOnly = current !== null && current === attached;
+
+  // A recording or picked file, and whether it is being turned into text or its text is in the box.
+  const voice = useVoiceClip(setError);
+  const [hearing, setHearing] = useState(false);
+  const [heard, setHeard] = useState(false);
+  const { discard } = voice;
+  const noVoice = readOnly || access.foot !== "chat";
+  useEffect(() => {
+    if (noVoice) discard();
+  }, [noVoice, discard]);
+  // The words of a recording are there to be corrected: the cursor goes behind them.
+  const correcting = heard && voice.state.kind === "none";
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!correcting || !box) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }, [correcting, boxRef]);
 
   // The messages follow the newest one, unless the user scrolled up to read.
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -280,6 +310,7 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
       // The box empties once Rust took the text, so an ended conversation keeps it (AC-83).
       if (event.kind === "sent") {
         setText("");
+        setHeard(false);
         atEnd.current = true;
       }
       setChat((state) => applyEvent(state, event));
@@ -335,16 +366,52 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
     }
   }
 
-  async function send() {
-    const message = text.trim();
-    if (!message || running || locked) return;
+  /** The open conversation, or a new one; null if nothing may be sent (any more). */
+  async function conversation(): Promise<string | null> {
     const id = current ?? (await newConversation().catch((e) => void setError(toRustMessage(e))));
-    if (!id || lockedRef.current) return;
+    if (!id || lockedRef.current) return null;
     if (!current) {
       setCurrent(id);
       setChat(EMPTY_CHAT);
     }
-    await run(() => sendMessage(id, message, calendar, language.code));
+    return id;
+  }
+
+  const message = text.trim();
+  // Only the words of a recording can be longer than the box takes.
+  const tooLong = message.length > MAX_MESSAGE_CHARS;
+
+  async function send() {
+    if (!message || tooLong || running || locked) return;
+    const id = await conversation();
+    if (id) await run(() => sendMessage(id, message, calendar, language.code));
+  }
+
+  /** The words go into the box, to be corrected and sent by hand; the recording is kept if there are none. */
+  async function hear(clip: VoiceClip) {
+    if (running || locked) return;
+    const id = await conversation();
+    if (!id) return;
+    setHearing(true);
+    await run(async () => {
+      try {
+        const words = await transcribe(id, clip, calendar, language.code);
+        setText((box) => withTranscript(box, words));
+        setHeard(true);
+        discard();
+      } catch (e) {
+        if (toRustMessage(e).key !== STOPPED) throw e;
+      }
+    });
+    setHearing(false);
+  }
+
+  function write(value: string) {
+    setText(value);
+    if (heard && !value.trim() && current) {
+      setHeard(false);
+      discardTranscript(current).catch((e) => setError(toRustMessage(e)));
+    }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -463,7 +530,7 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
           {chat.items.map((item) => (
             <ChatLine key={item.id} item={item} actions={actions} />
           ))}
-          {running && (
+          {running && !hearing && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
               <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
               {chat.working ? (t as unknown as DynamicT)(workingKey(chat.working)) : t("assistant.thinking")}
@@ -502,31 +569,43 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
                 {t("assistant.offline")}
               </p>
             )}
-            <Textarea
-              ref={boxRef}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKeyDown}
-              placeholder={t("assistant.placeholder")}
-              aria-label={t("assistant.placeholder")}
-              aria-describedby={locked && access.line ? ACCESS_LINE_ID : undefined}
-              maxLength={2000}
-              rows={3}
-              className="max-h-[min(10rem,25svh)]"
-              disabled={locked}
-            />
-            <div className="flex gap-2">
-              <Button onClick={() => void send()} disabled={running || locked || !text.trim()}>
-                {t("assistant.send")}
-              </Button>
-              {stop}
-              {!running && !locked && current && retryOffered(chat) && (
-                <Button variant="outline" onClick={() => void run(() => retryTurn(current, calendar))}>
-                  <RotateCcwIcon />
-                  {t("assistant.retry")}
-                </Button>
-              )}
-            </div>
+            {voice.state.kind !== "none" ? (
+              <VoicePanel voice={voice} hearing={hearing} disabled={running || locked} onTranscribe={(clip) => void hear(clip)} stop={stop} />
+            ) : (
+              <>
+                {heard && (
+                  <p className="text-sm" role="status">
+                    {t(tooLong ? "assistant.voice.shorten" : "assistant.voice.check")}
+                  </p>
+                )}
+                <Textarea
+                  ref={boxRef}
+                  value={text}
+                  onChange={(e) => write(e.target.value)}
+                  onKeyDown={onKeyDown}
+                  placeholder={t("assistant.placeholder")}
+                  aria-label={t("assistant.placeholder")}
+                  aria-describedby={locked && access.line ? ACCESS_LINE_ID : undefined}
+                  maxLength={MAX_MESSAGE_CHARS}
+                  rows={3}
+                  className="max-h-[min(10rem,25svh)]"
+                  disabled={locked}
+                />
+                <div className="flex gap-2">
+                  <Button onClick={() => void send()} disabled={running || locked || !message || tooLong}>
+                    {t("assistant.send")}
+                  </Button>
+                  {voiceUsable && <VoiceButtons voice={voice} disabled={running || locked} />}
+                  {stop}
+                  {!running && !locked && current && retryOffered(chat) && (
+                    <Button variant="outline" onClick={() => void run(() => retryTurn(current, calendar))}>
+                      <RotateCcwIcon />
+                      {t("assistant.retry")}
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
         {access.foot === "chat" && <p className="text-xs text-muted-foreground">{t("assistant.notice")}</p>}

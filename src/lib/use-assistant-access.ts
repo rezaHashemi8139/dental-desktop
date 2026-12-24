@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { toRustMessage, type RustMessage } from "@/i18n/message";
-import { assistantAccess, onAssistantEvents, setAssistantEnabled } from "@/lib/assistant";
+import { assistantAccess, onAssistantEvents, setAssistantEnabled, setVoiceEnabled } from "@/lib/assistant";
 import {
   INITIAL_ACCESS,
   isRefusal,
@@ -25,6 +25,8 @@ export interface AssistantAccessControl {
   /** Turns it on with the text the owner read; throws a RustMessage. */
   accept: (disclosure: Disclosure) => Promise<void>;
   turnOff: () => Promise<void>;
+  /** The switch for voice, with the text the owner has before him; throws a RustMessage. */
+  setVoice: (enabled: boolean, disclosure: Disclosure) => Promise<void>;
 }
 
 /**
@@ -135,5 +137,13 @@ export function useAssistantAccess(language: string, offline: boolean): Assistan
     [change],
   );
 
-  return { state, load, accept, turnOff };
+  const setVoice = useCallback(
+    (enabled: boolean, { version, language }: Disclosure) =>
+      change(async () => {
+        if ((await setVoiceEnabled(enabled, { version, language })) !== enabled) throw NOT_CONFIRMED;
+      }),
+    [change],
+  );
+
+  return { state, load, accept, turnOff, setVoice };
 }

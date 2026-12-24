@@ -9,6 +9,7 @@ import {
   needsReading,
   nextAccess,
   refusedBySwitch,
+  voiceSwitch,
   type AccessContext,
   type AccessEvent,
   type AccessState,
@@ -20,8 +21,9 @@ const NOT_ENABLED = "assistant.reasons.ai_clinic_not_enabled";
 const PAUSED = "assistant.reasons.ai_disabled";
 const BUDGET = "assistant.reasons.ai_budget_reached";
 
-const OFF: AssistantAccess = { available: false, reason: NOT_ENABLED, clinicEnabled: false, disclosure: DISCLOSURE };
-const ON: AssistantAccess = { available: true, reason: null, clinicEnabled: true, disclosure: DISCLOSURE };
+const NO_VOICE = { voice: false, voiceEnabled: false, voiceOffered: false };
+const OFF: AssistantAccess = { available: false, reason: NOT_ENABLED, clinicEnabled: false, ...NO_VOICE, disclosure: DISCLOSURE };
+const ON: AssistantAccess = { available: true, reason: null, clinicEnabled: true, ...NO_VOICE, disclosure: DISCLOSURE };
 const NOT_LISTED: AssistantAccess = { ...OFF, disclosure: null };
 
 const OWNER: AccessContext = { isOwner: true, offline: false, tab: "chat" };
@@ -249,4 +251,14 @@ describe("disclosureBlocks", () => {
       { title: false, heading: "1. One", body: "\nfirst\nsecond" },
     ]);
   });
+});
+
+test("voice can be switched only by the owner, while the assistant is on and the text covers voice", () => {
+  const offered: AssistantAccess = { ...ON, voiceOffered: true };
+  assert.equal(voiceSwitch(after(read(offered)), true), "off");
+  assert.equal(voiceSwitch(after(read({ ...offered, voiceEnabled: true })), true), "on");
+  assert.equal(voiceSwitch(after(read(offered)), false), null);
+  assert.equal(voiceSwitch(after(read(ON)), true), null);
+  assert.equal(voiceSwitch(after(read({ ...offered, clinicEnabled: false })), true), null);
+  assert.equal(voiceSwitch(after(read(offered), { type: "readFailed" }), true), null);
 });
