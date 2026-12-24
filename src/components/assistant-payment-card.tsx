@@ -21,7 +21,7 @@ import { useLanguage } from "@/i18n/use-language";
 import type { PaymentCardView } from "@/lib/assistant-chat";
 import { PAYMENT_METHODS } from "@/lib/payments";
 import { cn } from "@/lib/utils";
-import { CardFrame, OnPhone, Patient, TIME, Undo, type CardActions } from "@/components/assistant-card-parts";
+import { OnPhone, Patient, TIME, TitledCard, Undo, type CardActions } from "@/components/assistant-card-parts";
 import { PaymentDialog } from "@/components/payment-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -47,39 +47,19 @@ export function PaymentCard({ card, callId, actions }: Props<PaymentCardView["st
       return <Recorded card={card} callId={callId} actions={actions} />;
     case "undone":
       return (
-        <Frame tone="plain" icon={<Undo2Icon className="text-muted-foreground rtl:-scale-x-100" />} title={t("assistant.payment.undone")}>
+        <TitledCard tone="plain" icon={<Undo2Icon className="text-muted-foreground rtl:-scale-x-100" />} title={t("assistant.payment.undone")}>
           <Patient patient={card.patient} />
           <AmountBlock amount={card.amount} look="off" struck />
-        </Frame>
+        </TitledCard>
       );
     case "cancelled":
       return (
-        <Frame tone="plain" icon={<XIcon className="text-muted-foreground" />} title={t("assistant.payment.notRecorded")}>
+        <TitledCard tone="plain" icon={<XIcon className="text-muted-foreground" />} title={t("assistant.payment.notRecorded")}>
           <Patient patient={card.patient} />
           {card.amount !== null && <AmountBlock amount={card.amount} look="off" />}
-        </Frame>
+        </TitledCard>
       );
   }
-}
-
-interface FrameProps {
-  tone: "pending" | "done" | "plain";
-  icon: ReactNode;
-  title: string;
-  children: ReactNode;
-}
-
-/** Every step takes the focus when it appears, so the click that led to it does not lose it. */
-function Frame({ tone, icon, title, children }: FrameProps) {
-  return (
-    <CardFrame tone={tone} waits className="@container max-w-130">
-      <p className="flex items-center gap-2 text-[15px] font-semibold [&>svg]:size-4.5 [&>svg]:shrink-0">
-        {icon}
-        {title}
-      </p>
-      {children}
-    </CardFrame>
-  );
 }
 
 /**
@@ -160,7 +140,7 @@ function WhichAmount({ card, actions }: Props<"amount">) {
   const { t } = useTranslation();
   const busy = !actions || actions.busy || actions.blocked;
   return (
-    <Frame tone="pending" icon={<CircleHelpIcon className="text-primary" />} title={t("assistant.payment.whichAmount")}>
+    <TitledCard tone="pending" icon={<CircleHelpIcon className="text-primary" />} title={t("assistant.payment.whichAmount")}>
       <Patient patient={card.patient} />
       {!actions ? (
         <OnPhone />
@@ -185,7 +165,7 @@ function WhichAmount({ card, actions }: Props<"amount">) {
           </Button>
         </>
       )}
-    </Frame>
+    </TitledCard>
   );
 }
 
@@ -207,7 +187,7 @@ function Confirm({ card, actions }: Props<"confirm">) {
   }
 
   return (
-    <Frame tone="pending" icon={<ReceiptIcon className="text-primary" />} title={t("assistant.payment.title")}>
+    <TitledCard tone="pending" icon={<ReceiptIcon className="text-primary" />} title={t("assistant.payment.title")}>
       <Patient patient={card.patient} />
       <AmountBlock amount={card.amount} look="waiting" />
       {card.changed && (
@@ -247,7 +227,7 @@ function Confirm({ card, actions }: Props<"confirm">) {
                 value={option}
                 checked={method === option}
                 onChange={() => setMethod(option)}
-                className="size-3.5 shrink-0 accent-primary outline-none"
+                className="size-3.5 shrink-0 appearance-none rounded-full border-[1.5px] border-foreground/55 bg-background outline-none checked:border-[4.5px] checked:border-primary"
               />
               {t(`payments.methods.${option}`)}
             </label>
@@ -306,7 +286,7 @@ function Confirm({ card, actions }: Props<"confirm">) {
           )}
         </>
       )}
-    </Frame>
+    </TitledCard>
   );
 }
 
@@ -318,7 +298,7 @@ function InForm({ card, callId, actions }: Props<"form">) {
   const refund = card.reason === "refund";
   const { patient } = card;
   return (
-    <Frame
+    <TitledCard
       tone="pending"
       icon={refund ? <ArrowUpRightIcon className="text-primary" /> : <ReceiptIcon className="text-primary" />}
       title={refund ? t("payments.dialog.refundTitle") : t("payments.dialog.addTitle")}
@@ -374,7 +354,7 @@ function InForm({ card, callId, actions }: Props<"form">) {
           />
         </>
       )}
-    </Frame>
+    </TitledCard>
   );
 }
 
@@ -384,7 +364,7 @@ function Recorded({ card, actions }: Props<"recorded">) {
   const session = useSession();
   const { undoToken, undoUntil } = card;
   return (
-    <Frame
+    <TitledCard
       tone="done"
       icon={<CircleCheckIcon className="text-emerald-700 dark:text-emerald-400" />}
       title={card.kind === "refund" ? t("assistant.payment.refundRecorded") : t("assistant.payment.recorded")}
@@ -418,6 +398,6 @@ function Recorded({ card, actions }: Props<"recorded">) {
           </Button>
         )}
       </div>
-    </Frame>
+    </TitledCard>
   );
 }

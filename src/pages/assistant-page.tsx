@@ -57,6 +57,7 @@ import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
 import { CardFrame, OnPhone, Patient, PatientFile, TIME, Undo, type CardActions } from "@/components/assistant-card-parts";
 import { ConversationList, FoldedConversations, useFoldedList, type ConversationListProps } from "@/components/assistant-conversations";
+import { MemberFormCard } from "@/components/assistant-member-card";
 import { PaymentCard } from "@/components/assistant-payment-card";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
@@ -563,15 +564,11 @@ function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | nu
         </p>
       );
     case "card":
-      return item.card.type === "payment" ? (
-        <PaymentCard card={item.card} callId={item.callId} actions={actions} />
-      ) : (
-        <ActionCard card={item.card} actions={actions} />
-      );
+      return <ActionCard card={item.card} callId={item.callId} actions={actions} />;
   }
 }
 
-function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActions | null }) {
+function ActionCard({ card, callId, actions }: { card: AssistantCard; callId: string; actions: CardActions | null }) {
   const { t } = useTranslation();
   const dt = t as unknown as DynamicT;
   const formatDate = useFormatDate();
@@ -748,6 +745,10 @@ function ActionCard({ card, actions }: { card: AssistantCard; actions: CardActio
           <PatientFile patientId={card.patient.id} />
         </>,
       );
+    case "payment":
+      return <PaymentCard card={card} callId={callId} actions={actions} />;
+    case "memberForm":
+      return <MemberFormCard card={card} />;
     case "cancelled":
       return frame("plain", <p>{dt(`assistant.cards.cancelled.${card.action}`)}</p>);
     case "denied":

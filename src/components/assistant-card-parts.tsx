@@ -67,6 +67,26 @@ export function CardFrame({ tone, waits, className, children }: CardFrameProps) 
   );
 }
 
+interface TitledCardProps {
+  tone: "pending" | "done" | "plain";
+  icon: ReactNode;
+  title: string;
+  children: ReactNode;
+}
+
+/** A payment or colleague card. Every step takes the focus when it appears, so the click that led to it does not lose it. */
+export function TitledCard({ tone, icon, title, children }: TitledCardProps) {
+  return (
+    <CardFrame tone={tone} waits className="@container max-w-130">
+      <p className="flex items-center gap-2 text-[15px] font-semibold [&>svg]:size-4.5 [&>svg]:shrink-0">
+        {icon}
+        {title}
+      </p>
+      {children}
+    </CardFrame>
+  );
+}
+
 /** In place of a card's buttons while the phone has the conversation open (mobile FR-29d). */
 export function OnPhone() {
   const { t } = useTranslation();
