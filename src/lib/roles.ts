@@ -50,6 +50,8 @@ export type Permission =
   | "ai.appointments.autoCreate"
   | "ai.appointments.edit"
   | "ai.appointments.cancel"
+  | "ai.payments.record"
+  | "ai.employees.add"
   | "ai.audit"
   | "mobile.use"
   | "employees.view"

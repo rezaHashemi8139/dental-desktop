@@ -380,6 +380,7 @@ impl Conversation {
             context: trimmed(&self.context),
             allowed_tools: offered.iter().map(|name| (*name).to_owned()).collect(),
             tool_catalog_version: tools::CATALOG_VERSION,
+            unavailable_tools: Vec::new(),
             // No role name: the clinic writes it, so it can hold a person's name (SEC-008 R6).
             role: Some(proto::AssistantRoleSnapshot { role_id: role_id.to_owned(), role_name: String::new() }),
             client_context: Some(client_context(env, language, time_zone)),
