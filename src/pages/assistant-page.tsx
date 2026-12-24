@@ -10,7 +10,6 @@ import {
   SmartphoneIcon,
   SparklesIcon,
   SquareIcon,
-  Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -55,6 +54,7 @@ import type { Patient } from "@/lib/patients";
 import { useAssistantAccess } from "@/lib/use-assistant-access";
 import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
+import { ConversationList, FoldedConversations, useFoldedList, type ConversationListProps } from "@/components/assistant-conversations";
 import { PatientDialog } from "@/components/patient-dialog";
 import { AlertChip } from "@/components/patient-medical-card";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
@@ -199,6 +199,8 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   }, []);
   const readOnly = current !== null && current === attached;
 
+  const [pageRef, folded] = useFoldedList();
+
   // The messages follow the newest one, unless the user scrolled up to read.
   const messagesRef = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
@@ -227,18 +229,10 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
       (e) => setError(toRustMessage(e)),
     );
   }, []);
-  // The next page is read once the end of the list comes into sight.
-  const listEndRef = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    if (!listEndRef.current) return;
-    const observer = new IntersectionObserver(([end]) => {
-      if (!end.isIntersecting) return;
-      pages.current += 1;
-      reload();
-    });
-    observer.observe(listEndRef.current);
-    return () => observer.disconnect();
-  }, [conversations, reload]);
+  const readOlder = useCallback(() => {
+    pages.current += 1;
+    reload();
+  }, [reload]);
   useEffect(() => {
     reload();
     attachedConversation().then(setAttached, () => setAttached(null));
@@ -383,6 +377,19 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
       },
     });
 
+  const list: ConversationListProps = {
+    conversations,
+    older,
+    onOlder: readOlder,
+    current,
+    attached,
+    running,
+    blocked: access.blocked,
+    onStart: () => void start(),
+    onOpen: (id) => void open(id),
+    onDelete: askDelete,
+  };
+
   const stop = running && current && (
     <Button variant="outline" onClick={() => void stopTurn(current)}>
       <SquareIcon />
@@ -391,61 +398,23 @@ function Chat({ access, offline, onReadText, boxRef }: ChatProps) {
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
-      <aside className="flex max-h-[30%] shrink-0 flex-col gap-2 md:max-h-none md:w-64" aria-label={t("assistant.conversations")}>
-        <Button variant="outline" onClick={() => void start()} disabled={running || access.blocked}>
-          <PlusIcon />
-          {t("assistant.newConversation")}
-        </Button>
-        {conversations === null ? (
-          <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
-        ) : conversations.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("assistant.noConversations")}</p>
-        ) : (
-          // The margin and padding leave room for the focus ring, which scrolling areas cut off.
-          <ul className="-m-1 flex min-h-0 flex-col gap-1 overflow-y-auto p-1">
-            {conversations.map((c) => (
-              <li key={c.id} className="flex items-center gap-1">
-                <Button
-                  variant={c.id === current ? "secondary" : "ghost"}
-                  className="min-w-0 flex-1 justify-start truncate"
-                  disabled={running}
-                  onClick={() => void open(c.id)}
-                >
-                  {c.origin === "phone" && (
-                    <>
-                      <SmartphoneIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                      <span className="sr-only">{t("mobile.readOnly.badge")}</span>
-                    </>
-                  )}
-                  <span className="truncate">{c.title || t("assistant.untitled")}</span>
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={t("assistant.deleteConversation")}
-                  title={t("assistant.deleteConversation")}
-                  disabled={running || c.id === attached}
-                  onClick={() => askDelete(c)}
-                >
-                  <Trash2Icon />
-                </Button>
-              </li>
-            ))}
-            {older && <li ref={listEndRef} className="h-px shrink-0" aria-hidden />}
-          </ul>
-        )}
-        <ConfirmDialog
-          request={confirm}
-          onClose={() => setConfirm(null)}
-          onDone={() => {
-            setConfirm(null);
-            reload();
-          }}
-        />
-      </aside>
+    <div ref={pageRef} className="flex min-h-0 flex-1 gap-3">
+      {!folded && (
+        <aside className="flex w-64 shrink-0 flex-col gap-2" aria-label={t("assistant.conversations")}>
+          <ConversationList {...list} />
+        </aside>
+      )}
+      <ConfirmDialog
+        request={confirm}
+        onClose={() => setConfirm(null)}
+        onDone={() => {
+          setConfirm(null);
+          reload();
+        }}
+      />
 
       <section className="flex min-h-0 min-w-0 max-w-[720px] flex-1 flex-col gap-3">
+        {folded && <FoldedConversations {...list} />}
         {readOnly && (
           <Badge variant="outline" className="self-start">
             <SmartphoneIcon aria-hidden />
