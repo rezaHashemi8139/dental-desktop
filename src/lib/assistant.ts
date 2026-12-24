@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Calendar } from "@/i18n/calendar";
+import type { AssistantAccess } from "@/lib/assistant-access";
 import type { AssistantEvent } from "@/lib/assistant-chat";
 
 /**
@@ -53,6 +54,16 @@ export interface LoggedAction {
 /** Calls `handle` with each event and the conversation it belongs to; resolves to the unsubscribe function. */
 export function onAssistantEvents(handle: (conversation: string, event: AssistantEvent) => void): Promise<() => void> {
   return listen<{ conversation: string; event: AssistantEvent }>("assistant", ({ payload }) => handle(payload.conversation, payload.event));
+}
+
+/** Whether the clinic can use the assistant now; for the owner also the text to read, in `language` if there is one. */
+export function assistantAccess(language: string): Promise<AssistantAccess> {
+  return invoke<AssistantAccess>("assistant_access", { language });
+}
+
+/** The owner's switch: on with the text he read, off with null. Resolves to whether it is on now. */
+export function setAssistantEnabled(enabled: boolean, disclosure: { version: number; language: string } | null): Promise<boolean> {
+  return invoke<boolean>("assistant_set_enabled", { enabled, disclosure });
 }
 
 export function newConversation(): Promise<string> {
