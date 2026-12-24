@@ -21,7 +21,7 @@ import { useLanguage } from "@/i18n/use-language";
 import type { PaymentCardView } from "@/lib/assistant-chat";
 import { PAYMENT_METHODS } from "@/lib/payments";
 import { cn } from "@/lib/utils";
-import { OnPhone, Patient, TIME, TitledCard, Undo, type CardActions } from "@/components/assistant-card-parts";
+import { ActionRow, OnPhone, Patient, TIME, TitledCard, Undo, type CardActions } from "@/components/assistant-card-parts";
 import { PaymentDialog } from "@/components/payment-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -103,7 +103,7 @@ const AMOUNT_LOOK = { waiting: "bg-primary/10", done: "bg-emerald-500/10", off: 
 
 function AmountBlock({ amount, look, label, struck }: { amount: number; look: keyof typeof AMOUNT_LOOK; label?: string; struck?: boolean }) {
   return (
-    <div className={cn("flex flex-col rounded-lg px-3 pt-1.5 pb-2", AMOUNT_LOOK[look])}>
+    <div data-read-first className={cn("flex flex-col rounded-lg px-3 pt-1.5 pb-2 group-data-tight/card:py-1", AMOUNT_LOOK[look])}>
       {label && <span className="text-xs opacity-80">{label}</span>}
       <AmountLines amount={amount} struck={struck} />
     </div>
@@ -112,7 +112,10 @@ function AmountBlock({ amount, look, label, struck }: { amount: number; look: ke
 
 function Warning({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-s-4 border-amber-500/60 border-s-amber-500 bg-amber-50 px-2.5 py-2 text-[13px] leading-relaxed text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+    <div
+      data-read-first
+      className="flex items-start gap-2 rounded-lg border border-s-4 border-amber-500/60 border-s-amber-500 bg-amber-50 px-2.5 py-2 text-[13px] leading-relaxed text-amber-900 group-data-tight/card:py-1.5 dark:bg-amber-950/40 dark:text-amber-200"
+    >
       <TriangleAlertIcon className="mt-1 size-3.5 shrink-0" aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-1">{children}</div>
     </div>
@@ -261,7 +264,7 @@ function Confirm({ card, actions }: Props<"confirm">) {
       {!actions ? (
         <OnPhone />
       ) : (
-        <>
+        <ActionRow>
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -289,7 +292,7 @@ function Confirm({ card, actions }: Props<"confirm">) {
               {t("assistant.payment.methodMissing")}
             </p>
           )}
-        </>
+        </ActionRow>
       )}
     </TitledCard>
   );
@@ -318,19 +321,21 @@ function InForm({ card, callId, actions }: Props<"form">) {
         <OnPhone />
       ) : (
         <>
-          <div className="flex flex-wrap gap-2">
-            <Button ref={openRef} size="sm" onClick={() => setOpen(true)}>
-              <FileTextIcon />
-              {t("assistant.payment.openForm")}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => actions.replace(callId, { type: "payment", step: "cancelled", patient, amount: card.amount })}
-            >
-              {t("assistant.cards.confirm.dismiss")}
-            </Button>
-          </div>
+          <ActionRow>
+            <div className="flex flex-wrap gap-2">
+              <Button ref={openRef} size="sm" onClick={() => setOpen(true)}>
+                <FileTextIcon />
+                {t("assistant.payment.openForm")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => actions.replace(callId, { type: "payment", step: "cancelled", patient, amount: card.amount })}
+              >
+                {t("assistant.cards.confirm.dismiss")}
+              </Button>
+            </div>
+          </ActionRow>
           <PaymentDialog
             open={open}
             onOpenChange={setOpen}

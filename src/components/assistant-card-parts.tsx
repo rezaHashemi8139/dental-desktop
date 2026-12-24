@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "@tanstack/react-router";
 import { SmartphoneIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -34,16 +34,72 @@ export interface CardActions {
   blocked: boolean;
 }
 
+/**
+ * Marks a card that is taller than the messages box with `data-tight`, which sets it closer together, and
+ * with `data-stuck` while its action row (`ActionRow`) may stay in sight at the box's lower edge. It may only
+ * while everything marked `data-read-first` ends above the row: no one clicks past a warning that is covered.
+ * A card that fits gets neither and looks as without this. The attributes are set here, not by React, since the
+ * card's full height can only be measured without them.
+ */
+function useShortBox(ref: RefObject<HTMLDivElement | null>, on: boolean) {
+  useLayoutEffect(() => {
+    const card = ref.current;
+    const box = card?.parentElement;
+    if (!on || !card || !box) return;
+    const placeRow = () => {
+      const row = card.querySelector<HTMLElement>("[data-row]");
+      const edge = box.getBoundingClientRect().bottom - (row?.offsetHeight ?? 0);
+      const covered = [...card.querySelectorAll("[data-read-first]")].some((part) => part.getBoundingClientRect().bottom > edge);
+      card.toggleAttribute("data-stuck", card.hasAttribute("data-tight") && !!row && !covered);
+    };
+    const fit = () => {
+      card.removeAttribute("data-tight");
+      card.toggleAttribute("data-tight", card.offsetHeight > box.clientHeight);
+      placeRow();
+    };
+    // What takes the focus never stays under the row. A mouse press does not scroll: its click would miss.
+    const reveal = () => {
+      const focused = document.activeElement;
+      const row = card.querySelector("[data-row]");
+      if (!focused || focused === card || !card.contains(focused) || !row || row.contains(focused)) return;
+      if (focused.matches("input, button") && !focused.matches(":focus-visible")) return;
+      // Twice: the first scroll can be what lets the row stay in sight.
+      for (let round = 0; round < 2; round++) {
+        placeRow();
+        const edge = card.hasAttribute("data-stuck") ? row.getBoundingClientRect().top : box.getBoundingClientRect().bottom;
+        const covered = (focused.closest("label") ?? focused).getBoundingClientRect().bottom + 4 - edge;
+        if (covered > 0) box.scrollTop += covered;
+      }
+    };
+    // After the browser has scrolled the focused element into the box itself.
+    const onFocus = () => requestAnimationFrame(reveal);
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    observer.observe(card);
+    box.addEventListener("scroll", placeRow, { passive: true });
+    card.addEventListener("focusin", onFocus);
+    return () => {
+      card.removeEventListener("focusin", onFocus);
+      observer.disconnect();
+      box.removeEventListener("scroll", placeRow);
+    };
+  }, [ref, on]);
+}
+
 interface CardFrameProps {
   tone: "pending" | "danger" | "done" | "plain";
   /** A new card that waits for a click. */
   waits: boolean;
+  /** Fits itself to a short messages box (`useShortBox`). */
+  fitsShortBox?: boolean;
   className?: string;
   children: ReactNode;
 }
 
-export function CardFrame({ tone, waits, className, children }: CardFrameProps) {
+export function CardFrame({ tone, waits, fitsShortBox = false, className, children }: CardFrameProps) {
   const ref = useRef<HTMLDivElement>(null);
+  useShortBox(ref, fitsShortBox);
   // Q-2: a new card that waits takes the focus itself, never its confirm button. It does not
   // scroll: the messages follow it, unless the user scrolled up.
   useEffect(() => {
@@ -62,7 +118,7 @@ export function CardFrame({ tone, waits, className, children }: CardFrameProps) 
         className,
       )}
     >
-      <CardContent className="flex flex-col gap-2 text-sm">{children}</CardContent>
+      <CardContent className="flex flex-col gap-2 text-sm group-data-tight/card:gap-1.5">{children}</CardContent>
     </Card>
   );
 }
@@ -77,13 +133,31 @@ interface TitledCardProps {
 /** A payment or colleague card. Every step takes the focus when it appears, so the click that led to it does not lose it. */
 export function TitledCard({ tone, icon, title, children }: TitledCardProps) {
   return (
-    <CardFrame tone={tone} waits className="@container max-w-130">
+    <CardFrame
+      tone={tone}
+      waits
+      fitsShortBox
+      // Clipped, not hidden: a row cannot stay in sight inside a box that scrolls by itself.
+      className="@container max-w-130 data-tight:overflow-clip data-tight:[--card-spacing:--spacing(2.5)]"
+    >
       <p className="flex items-center gap-2 text-[15px] font-semibold [&>svg]:size-4.5 [&>svg]:shrink-0">
         {icon}
         {title}
       </p>
       {children}
     </CardFrame>
+  );
+}
+
+/** A titled card's buttons, and why one is disabled. In sight at the lower edge of a short messages box (`useShortBox`). */
+export function ActionRow({ children }: { children: ReactNode }) {
+  return (
+    <div
+      data-row
+      className="flex flex-col gap-2 border-transparent group-data-tight/card:-mx-(--card-spacing) group-data-tight/card:-mb-(--card-spacing) group-data-tight/card:gap-1 group-data-tight/card:border-t group-data-tight/card:px-(--card-spacing) group-data-tight/card:pt-1.5 group-data-tight/card:pb-2 group-data-stuck/card:sticky group-data-stuck/card:-bottom-1 group-data-stuck/card:z-10 group-data-stuck/card:border-border group-data-stuck/card:bg-card"
+    >
+      {children}
+    </div>
   );
 }
 
@@ -109,7 +183,7 @@ export function Patient({ patient }: { patient: PatientView }) {
       t("assistant.cards.patient.next", { when: formatDate(patient.nextAppointment, { dateStyle: "medium", ...TIME }) }),
   ].filter(Boolean);
   return (
-    <div>
+    <div className="group-data-tight/card:flex group-data-tight/card:flex-wrap group-data-tight/card:items-baseline group-data-tight/card:gap-x-2">
       <p className="font-medium">{`${patient.firstName} ${patient.lastName}`}</p>
       {details.length > 0 && <p className="text-muted-foreground">{details.join(" · ")}</p>}
     </div>
