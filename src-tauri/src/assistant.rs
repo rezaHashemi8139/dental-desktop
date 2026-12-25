@@ -1405,6 +1405,7 @@ mod tests {
             first_name: first_name.into(),
             last_name: last_name.into(),
             father_name: String::new(),
+            supplementary_insurance: String::new(),
             birth_date: String::new(),
             gender: String::new(),
             blood_type: String::new(),

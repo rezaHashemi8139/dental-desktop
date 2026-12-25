@@ -40,6 +40,8 @@ export interface PatientInput extends PersonIdentityInput {
   lastName: string;
   /** Optional; "" for none. */
   fatherName: string;
+  /** The name of the supplementary insurance; "" for none. */
+  supplementaryInsurance: string;
   /** Gregorian "YYYY-MM-DD", or "". */
   birthDate: string;
   gender: Gender;
@@ -62,6 +64,8 @@ export interface Patient {
   lastName: string;
   /** "" for none. */
   fatherName: string;
+  /** "" for none. */
+  supplementaryInsurance: string;
   birthDate: string;
   gender: Gender;
   bloodType: BloodType;
@@ -126,6 +130,7 @@ export interface PatientHistory {
   firstName: string;
   lastName: string;
   fatherName: string;
+  supplementaryInsurance: string;
   birthDate: string;
   gender: Gender;
   bloodType: BloodType;

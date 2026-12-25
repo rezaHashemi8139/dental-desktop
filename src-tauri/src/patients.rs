@@ -207,6 +207,9 @@ pub struct PatientInput {
     /// Optional; empty for none.
     #[serde(default)]
     pub father_name: String,
+    /// Optional name of the supplementary insurance; empty for none.
+    #[serde(default)]
+    pub supplementary_insurance: String,
     #[serde(default)]
     pub birth_date: String,
     /// "", "male" or "female".
@@ -240,6 +243,8 @@ pub struct PatientRecord {
     pub last_name: String,
     /// Empty for none.
     pub father_name: String,
+    /// Empty for none.
+    pub supplementary_insurance: String,
     pub birth_date: String,
     pub gender: String,
     /// Empty for none.
@@ -261,7 +266,8 @@ pub struct PatientRecord {
 }
 
 const PATIENT_COLUMNS: &str = "id, identity, first_name, last_name, birth_date, gender, phone, address, medical_notes, \
-     created_at, updated_at, sync_state, email, blood_type, landline, file_number, father_name";
+     created_at, updated_at, sync_state, email, blood_type, landline, file_number, father_name, \
+     supplementary_insurance";
 
 fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
     Ok(PatientRecord {
@@ -282,6 +288,7 @@ fn patient_from_row(row: &Row) -> rusqlite::Result<PatientRecord> {
         landline: row.get(14)?,
         file_number: row.get(15)?,
         father_name: row.get(16)?,
+        supplementary_insurance: row.get(17)?,
     })
 }
 
@@ -320,6 +327,7 @@ struct CheckedPatient {
     first_name: String,
     last_name: String,
     father_name: String,
+    supplementary_insurance: String,
     birth_date: String,
     gender: String,
     blood_type: String,
@@ -342,6 +350,7 @@ fn check_patient(input: &PatientInput) -> Result<CheckedPatient, Message> {
         first_name: required(&input.first_name, MAX_NAME_CHARS, "patients.errors.nameRequired")?,
         last_name: required(&input.last_name, MAX_NAME_CHARS, "patients.errors.nameRequired")?,
         father_name: optional(&input.father_name, MAX_NAME_CHARS)?,
+        supplementary_insurance: optional(&input.supplementary_insurance, MAX_NAME_CHARS)?,
         birth_date: check_date(&input.birth_date)?,
         gender,
         blood_type: check_blood_type(&input.blood_type)?,
@@ -453,13 +462,14 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
         patient.blood_type,
         patient.landline,
         patient.father_name,
+        patient.supplementary_insurance,
     ];
     if previous.is_some() {
         // A patient the server refused was never stored there: still new.
         tx.execute(
             "UPDATE patients SET identity = ?2, first_name = ?3, last_name = ?4, birth_date = ?5, gender = ?6,
                 phone = ?7, address = ?8, medical_notes = ?9, updated_at = ?10, email = ?11, blood_type = ?12,
-                landline = ?13, father_name = ?14,
+                landline = ?13, father_name = ?14, supplementary_insurance = ?15,
                 sync_state = CASE sync_state WHEN 'new' THEN 'new' WHEN 'rejected' THEN 'new' ELSE 'changed' END
              WHERE id = ?1",
             values,
@@ -467,8 +477,9 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
     } else {
         tx.execute(
             "INSERT INTO patients (id, identity, first_name, last_name, birth_date, gender, phone, address,
-                medical_notes, updated_at, created_at, sync_state, email, blood_type, landline, father_name)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11, ?12, ?13, ?14)",
+                medical_notes, updated_at, created_at, sync_state, email, blood_type, landline, father_name,
+                supplementary_insurance)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 'new', ?11, ?12, ?13, ?14, ?15)",
             values,
         )
     }
@@ -839,6 +850,7 @@ pub struct PatientHistory {
     pub first_name: String,
     pub last_name: String,
     pub father_name: String,
+    pub supplementary_insurance: String,
     pub birth_date: String,
     pub gender: String,
     pub blood_type: String,
@@ -884,6 +896,7 @@ pub fn history_from_proto(db: &Connection, response: crate::proto::GetPatientHis
         first_name: patient.first_name,
         last_name: patient.last_name,
         father_name: patient.father_name,
+        supplementary_insurance: patient.supplementary_insurance,
         birth_date: patient.birth_date,
         gender: match crate::proto::Gender::try_from(patient.gender) {
             Ok(crate::proto::Gender::Male) => "male".to_owned(),
@@ -942,6 +955,7 @@ mod tests {
             phone: "0912 123 4567".into(),
             landline: "021-8888 7777".into(),
             father_name: String::new(),
+            supplementary_insurance: String::new(),
             email: " sara@example.com ".into(),
             address: String::new(),
             medical_notes: "Penicillin allergy".into(),

@@ -177,6 +177,7 @@ export const patientSchema = z.object({
   firstName: z.string().trim().min(1, message("patients.errors.nameRequired")),
   lastName: z.string().trim().min(1, message("patients.errors.nameRequired")),
   fatherName: z.string().trim(),
+  supplementaryInsurance: z.string().trim(),
   birthDate: optionalDate,
   gender: z.enum(["", "male", "female"]),
   bloodType: z.enum(["", ...BLOOD_TYPES]),

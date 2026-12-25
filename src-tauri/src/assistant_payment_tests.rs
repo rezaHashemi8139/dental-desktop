@@ -707,6 +707,7 @@ fn an_identity_correction_ends_the_undo() {
         first_name: "رضا".into(),
         last_name: "احمدی".into(),
         father_name: String::new(),
+        supplementary_insurance: String::new(),
         birth_date: String::new(),
         gender: String::new(),
         blood_type: String::new(),

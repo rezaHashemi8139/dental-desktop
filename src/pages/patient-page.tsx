@@ -6,6 +6,7 @@ import {
   MailIcon,
   MapPinIcon,
   PencilIcon,
+  ShieldPlusIcon,
   Trash2Icon,
   TriangleAlertIcon,
   UserIcon,
@@ -453,13 +454,19 @@ function OtherDetails({ patient, open, onToggle }: { patient: Patient; open: boo
       label: t("patients.fields.gender"),
       value: patient.gender ? t(`patients.gender.${patient.gender}`) : null,
     },
+    {
+      key: "supplementaryInsurance",
+      icon: ShieldPlusIcon,
+      label: t("patients.fields.supplementaryInsurance"),
+      value: patient.supplementaryInsurance || null,
+    },
     { key: "email", icon: MailIcon, label: t("patients.fields.email"), value: patient.email || null, className: "basis-full", latin: true },
     {
       key: "address",
       icon: MapPinIcon,
       label: t("patients.fields.address"),
       value: patient.address || null,
-      className: "basis-full @min-[47.5rem]:col-start-3 @min-[47.5rem]:row-span-2 @min-[47.5rem]:row-start-1",
+      className: "basis-full @min-[47.5rem]:col-start-3 @min-[47.5rem]:row-span-3 @min-[47.5rem]:row-start-1",
     },
   ];
   // Nothing to open for: the closed line says so (AC-86).
@@ -485,7 +492,7 @@ function OtherDetails({ patient, open, onToggle }: { patient: Patient; open: boo
         </button>
       </h3>
       <CollapsibleBody id={bodyId} open={open}>
-        <dl className="flex flex-wrap gap-x-6 gap-y-0.5 pt-1 text-sm @min-[47.5rem]:grid @min-[47.5rem]:grid-flow-col @min-[47.5rem]:grid-cols-[minmax(0,max-content)_minmax(0,max-content)_minmax(14rem,1fr)] @min-[47.5rem]:grid-rows-2 @min-[47.5rem]:gap-x-8">
+        <dl className="flex flex-wrap gap-x-6 gap-y-0.5 pt-1 text-sm @min-[47.5rem]:grid @min-[47.5rem]:grid-flow-col @min-[47.5rem]:grid-cols-[minmax(0,max-content)_minmax(0,max-content)_minmax(14rem,1fr)] @min-[47.5rem]:grid-rows-3 @min-[47.5rem]:gap-x-8">
           {fields.map((field) => (
             <div key={field.key} className={cn("flex min-w-0 gap-1.5", field.className)}>
               <dt className="flex shrink-0 items-start gap-1.5 text-muted-foreground">

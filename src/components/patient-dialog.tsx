@@ -33,6 +33,7 @@ type LookedUpFields = Pick<
   | "firstName"
   | "lastName"
   | "fatherName"
+  | "supplementaryInsurance"
   | "birthDate"
   | "gender"
   | "bloodType"
@@ -47,6 +48,7 @@ const EMPTY_FIELDS: LookedUpFields = {
   firstName: "",
   lastName: "",
   fatherName: "",
+  supplementaryInsurance: "",
   birthDate: "",
   gender: "",
   bloodType: "",
@@ -136,6 +138,7 @@ function PatientForm({
       firstName: patient?.firstName ?? initialName?.firstName ?? "",
       lastName: patient?.lastName ?? initialName?.lastName ?? "",
       fatherName: patient?.fatherName ?? "",
+      supplementaryInsurance: patient?.supplementaryInsurance ?? "",
       birthDate: patient?.birthDate ?? "",
       gender: patient?.gender ?? "",
       bloodType: patient?.bloodType ?? "",
@@ -152,6 +155,7 @@ function PatientForm({
     setValue("firstName", found.firstName, options);
     setValue("lastName", found.lastName, options);
     setValue("fatherName", found.fatherName, options);
+    setValue("supplementaryInsurance", found.supplementaryInsurance, options);
     setValue("birthDate", found.birthDate, options);
     setValue("gender", found.gender, options);
     setValue("bloodType", found.bloodType, options);
@@ -202,6 +206,7 @@ function PatientForm({
           firstName: values.firstName,
           lastName: values.lastName,
           fatherName: values.fatherName,
+          supplementaryInsurance: values.supplementaryInsurance,
           birthDate: values.birthDate,
           gender: values.gender,
           bloodType: values.bloodType,
@@ -363,6 +368,13 @@ function PatientForm({
             triggerRef={field.ref}
           />
         )}
+      />
+      <FormField
+        id="patient-supplementary-insurance"
+        label={t("patients.fields.supplementaryInsurance")}
+        error={fieldError(errors.supplementaryInsurance)}
+        maxLength={100}
+        {...register("supplementaryInsurance")}
       />
       <TextareaField
         id="patient-address"

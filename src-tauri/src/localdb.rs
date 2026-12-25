@@ -656,7 +656,20 @@ const MIGRATIONS: &[Migration] = &[
         created_at   INTEGER NOT NULL,   -- unix milliseconds
         last_used_at INTEGER NOT NULL    -- unix milliseconds
     );"),
+    // 44: the name of a patient's optional supplementary insurance, synced like their father's name. Every pull starts
+    // from the beginning once: an older version of the app dropped the names it received. Checks the column first, as 41 does.
+    Migration::Code(patient_supplementary_insurance),
 ];
+
+fn patient_supplementary_insurance(db: &Connection) -> rusqlite::Result<()> {
+    if column_names(db, "main", "patients")?.iter().any(|column| column == "supplementary_insurance") {
+        return Ok(());
+    }
+    db.execute_batch(
+        "ALTER TABLE patients ADD COLUMN supplementary_insurance TEXT NOT NULL DEFAULT '';  -- '' for none
+         DELETE FROM sync_cursors;",
+    )
+}
 
 fn assistant_payment_columns(db: &Connection) -> rusqlite::Result<()> {
     let columns = column_names(db, "main", "ai_actions")?;
@@ -1165,10 +1178,12 @@ mod tests {
 
         const FINANCIAL_WORDS: &[&str] =
             &["fee", "price", "cost", "amount", "payment", "paid", "balance", "debt", "invoice", "discount", "insurance", "money"];
+        // Only the insurer's name, without any amount: the owner decided that it is shared like the patient's other details.
+        const SHARED_COLUMNS: &[&str] = &["supplementary_insurance"];
         for table in SYNCED_TABLES {
             for column in column_names(&conn, "main", table).unwrap() {
                 assert!(
-                    !FINANCIAL_WORDS.iter().any(|word| column.contains(word)),
+                    SHARED_COLUMNS.contains(&column.as_str()) || !FINANCIAL_WORDS.iter().any(|word| column.contains(word)),
                     "{table}.{column} looks financial: financial data must stay in local-only tables"
                 );
             }

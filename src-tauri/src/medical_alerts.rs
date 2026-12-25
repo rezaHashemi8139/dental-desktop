@@ -330,6 +330,7 @@ mod tests {
             phone: String::new(),
             landline: String::new(),
             father_name: String::new(),
+            supplementary_insurance: String::new(),
             email: String::new(),
             address: String::new(),
             medical_notes: String::new(),

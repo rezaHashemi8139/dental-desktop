@@ -550,6 +550,7 @@ mod tests {
                 first_name: "سارا".into(),
                 last_name: "نمونه".into(),
                 father_name: String::new(),
+                supplementary_insurance: String::new(),
                 birth_date: String::new(),
                 gender: String::new(),
                 blood_type: String::new(),
