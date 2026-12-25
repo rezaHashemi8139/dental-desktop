@@ -34,6 +34,9 @@ struct TestHost {
     mobile_allowed: AtomicBool,
     /// How long every request waits before it runs.
     slow_ms: AtomicU64,
+    files_allowed: AtomicBool,
+    /// The last word on the newest file from the phone and to it.
+    files: Mutex<(Option<phone_files::FileView>, Option<phone_files::FileView>)>,
 }
 
 struct Clinic {
@@ -218,6 +221,17 @@ impl phone_bridge::Host for TestHost {
     fn mobile_allowed(&self) -> bool {
         self.mobile_allowed.load(Ordering::SeqCst)
     }
+    fn files_allowed(&self) -> bool {
+        self.files_allowed.load(Ordering::SeqCst)
+    }
+    fn show_file(&self, file: &phone_files::FileView) {
+        let mut files = self.files.lock().unwrap();
+        let newest = match file.direction {
+            phone_files::Direction::FromPhone => &mut files.0,
+            phone_files::Direction::ToPhone => &mut files.1,
+        };
+        *newest = Some(file.clone());
+    }
     fn connected(&self, phone: &phone_bridge::Phone) -> phone_bridge::Opened {
         let (opening, seen) = self
             .clinic
@@ -337,7 +351,14 @@ fn serve(installation: u8) -> Served {
         epoch,
         mobile_allowed: true,
     };
-    let host = Arc::new(TestHost { clinic, code: Mutex::default(), mobile_allowed: AtomicBool::new(true), slow_ms: AtomicU64::new(0) });
+    let host = Arc::new(TestHost {
+        clinic,
+        code: Mutex::default(),
+        mobile_allowed: AtomicBool::new(true),
+        slow_ms: AtomicU64::new(0),
+        files_allowed: AtomicBool::new(true),
+        files: Mutex::default(),
+    });
     let bridge = phone_bridge::PhoneBridge::start(Arc::clone(&host) as Arc<dyn phone_bridge::Host>, "DESKTOP-TEST".into()).unwrap();
     bridge.apply(Some(user.clone()));
     Served { bridge, host, user, locked: false }
@@ -345,7 +366,11 @@ fn serve(installation: u8) -> Served {
 
 /// What the colleague does at a computer, for the phone's QR tests: `new` starts another computer and answers
 /// its port; `code`, `cancel`, `lock`, `unlock`, `role` (takes `mobile.use` away), `slow` (each request waits
-/// this many milliseconds first) and `appointments` (how many there are) are for the computer of that port.
+/// this many milliseconds first) and `appointments` (how many there are) are for the computer of that port, as are
+/// those about files: `file` answers how the newest `fromPhone` or `toPhone` file stands, as JSON (`null`: none yet);
+/// `offer` sends the phone the file at the path that follows; `save` saves the asked file as that path; `end` declines
+/// or stops the newest `fromPhone` or `toPhone` file; `nofiles` takes `mobile.files` away. `offer` and `save` answer the
+/// key of what went wrong, or nothing.
 fn command(computers: &Mutex<Vec<Served>>, line: &str) -> String {
     let mut computers = computers.lock().unwrap();
     let mut words = line.split_whitespace();
@@ -358,7 +383,22 @@ fn command(computers: &Mutex<Vec<Served>>, line: &str) -> String {
     }
     let port: u16 = words.next().and_then(|port| port.parse().ok()).expect("a port");
     let computer = computers.iter_mut().find(|computer| computer.bridge.port() == port).expect("a computer");
+    let newest = |direction: &str| {
+        let files = computer.host.files.lock().unwrap();
+        if direction == "fromPhone" { files.0.clone() } else { files.1.clone() }
+    };
+    // A path may have spaces: the rest of the line.
+    let path = || std::path::PathBuf::from(line.trim_end().splitn(3, ' ').nth(2).expect("a path"));
+    let outcome = |result: Result<(), Message>| result.err().map(|message| message.key).unwrap_or_default();
     match name {
+        "file" => return serde_json::to_string(&newest(words.next().expect("a direction"))).unwrap(),
+        "offer" => return outcome(computer.bridge.phone().expect("a phone").offer_file(&path())),
+        "save" => return outcome(computer.bridge.phone().expect("a phone").save_file(newest("fromPhone").expect("a file").id, path())),
+        "end" => {
+            let file = newest(words.next().expect("a direction")).expect("a file");
+            computer.bridge.phone().expect("a phone").end_file(file.direction, file.id);
+        }
+        "nofiles" => computer.host.files_allowed.store(false, Ordering::SeqCst),
         "code" => return computer.host.code.lock().unwrap().clone().unwrap_or_default(),
         "cancel" => computer.bridge.cancel_qr(),
         "lock" => {

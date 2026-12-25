@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::channel::ResumeSecret;
+use crate::files::OfferedFile;
 
 /// A frame with its number in the phone session, if it has one: only those are sent again to a phone
 /// that comes back (`FromPhone::Resume`).
@@ -34,8 +35,14 @@ pub enum ToPhone {
     Failed { request: u64, message: Message },
     /// Something of it changed.
     Connectivity(Status),
-    /// So many bytes of the attachment of request `request` arrived.
+    /// So many bytes of the attachment or file of request `request` arrived.
     Received { request: u64, bytes: usize },
+    /// The colleague chose where to save the file of request `request`: its pieces may come (files.rs).
+    FileAccepted { request: u64 },
+    /// The computer wants to send a file.
+    FileOffer(OfferedFile),
+    /// The computer does not send file `file`, or not the rest of it.
+    FileWithdrawn { file: u64, message: Message },
     Ended { message: Option<Message> },
     Pong,
 }
@@ -63,6 +70,8 @@ pub struct Connected {
     #[serde(flatten)]
     pub status: Status,
     pub conversation: Option<Conversation>,
+    /// The offer from an earlier link that still waits for its answer.
+    pub file_offer: Option<OfferedFile>,
 }
 
 /// What the phone's screen needs to know of the session besides the conversation.

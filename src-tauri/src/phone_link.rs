@@ -73,16 +73,20 @@ impl Link {
         queue.frames.pop_front()
     }
 
-    /// Queues a frame; false when the link takes no more: it is ending, broken, or cut right now because
-    /// the phone is too far behind.
+    /// Queues a frame; false when the link takes no more (`queue`).
     pub fn send<T: Serialize>(&self, frame: &T) -> bool {
-        let plain = match serde_json::to_vec(frame) {
-            Ok(plain) => Zeroizing::new(plain),
+        match serde_json::to_vec(frame) {
+            Ok(plain) => self.queue(Zeroizing::new(plain)),
             Err(e) => {
                 eprintln!("Phone frame not written: {e}");
-                return true;
+                true
             }
-        };
+        }
+    }
+
+    /// Queues a frame as it goes on the network; false when the link takes no more: it is ending, broken, or cut
+    /// right now because the phone is too far behind.
+    pub fn queue(&self, plain: Plain) -> bool {
         let mut queue = self.shared.queue.lock().unwrap();
         if queue.ending {
             return false;

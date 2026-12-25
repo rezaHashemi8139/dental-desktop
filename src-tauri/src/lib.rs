@@ -46,6 +46,7 @@ mod phone_bridge;
 mod phone_cards;
 mod phone_channel;
 mod phone_conversations;
+mod phone_files;
 #[cfg(test)]
 mod phone_frames;
 mod phone_guard;
@@ -2766,6 +2767,8 @@ fn set_lan_enabled(state: State<'_, AuthState>, enabled: bool) -> Result<(), Mes
 
 /// Sent when the QR screen for a phone opens (payload `QrScreenEvent`) or closes (null) (mobile FR-11).
 const MOBILE_QR_EVENT: &str = "mobile-qr";
+/// How a file between the phone and this computer stands (`phone_files::FileView`).
+const MOBILE_FILE_EVENT: &str = "mobile-file";
 /// The language of phone turns: the phone app is Persian only in v1.
 const PHONE_LANGUAGE: &str = "fa";
 
@@ -2825,6 +2828,10 @@ impl phone_bridge::Host for BridgeHost {
 
     fn mobile_allowed(&self) -> bool {
         with_session(&self.0.state::<AuthState>(), |session| require_fresh(session, roles::MOBILE_USE)).is_ok()
+    }
+
+    fn files_allowed(&self) -> bool {
+        with_session(&self.0.state::<AuthState>(), |session| require_fresh(session, roles::MOBILE_FILES)).is_ok()
     }
 
     fn connected(&self, phone: &phone_bridge::Phone) -> phone_bridge::Opened {
@@ -2905,6 +2912,10 @@ impl phone_bridge::Host for BridgeHost {
                 let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
             }
         }
+    }
+
+    fn show_file(&self, file: &phone_files::FileView) {
+        let _ = self.0.emit(MOBILE_FILE_EVENT, file);
     }
 
     fn detached(&self, conversation: [u8; 16]) {
@@ -3153,6 +3164,35 @@ fn mobile_disconnect(state: State<'_, AuthState>) -> Result<(), Message> {
     with_session(&state, |_| Ok(()))?;
     if let Some(bridge) = state.phone.get() {
         bridge.disconnect();
+    }
+    Ok(())
+}
+
+/// The phone of the open session, if its user's role has `permission` now. Used after the session's lock is free: a
+/// file waits for the disk.
+fn phone_for_files(state: &AuthState, permission: &str) -> Result<phone_bridge::Phone, Message> {
+    with_session(state, |session| require_fresh(session, permission))?;
+    state.phone.get().and_then(|bridge| bridge.phone()).ok_or_else(|| Message::new("mobile.files.away"))
+}
+
+/// Offers the phone the file at `path`, which the user chose in an Open dialog.
+#[tauri::command]
+async fn mobile_file_send(state: State<'_, AuthState>, path: PathBuf) -> Result<(), Message> {
+    phone_for_files(&state, roles::MOBILE_FILES)?.offer_file(&path)
+}
+
+/// Saves the file `id` the phone wants to send as `path`, which the user chose in a Save dialog.
+#[tauri::command]
+async fn mobile_file_save(state: State<'_, AuthState>, id: u64, path: PathBuf) -> Result<(), Message> {
+    phone_for_files(&state, roles::MOBILE_USE)?.save_file(id, path)
+}
+
+/// Declines or stops the file `id`. Nothing left to end is fine: it may just have finished.
+#[tauri::command]
+async fn mobile_file_end(state: State<'_, AuthState>, direction: phone_files::Direction, id: u64) -> Result<(), Message> {
+    with_session(&state, |_| Ok(()))?;
+    if let Some(phone) = state.phone.get().and_then(|bridge| bridge.phone()) {
+        phone.end_file(direction, id);
     }
     Ok(())
 }
@@ -3589,6 +3629,9 @@ pub fn run() {
             mobile_connected,
             mobile_disconnect,
             mobile_attached_conversation,
+            mobile_file_send,
+            mobile_file_save,
+            mobile_file_end,
             assistant_actions,
             list_medical_alerts,
             save_medical_alert,
@@ -3754,6 +3797,10 @@ mod tests {
         fn mobile_allowed(&self) -> bool {
             true
         }
+        fn files_allowed(&self) -> bool {
+            true
+        }
+        fn show_file(&self, _: &phone_files::FileView) {}
         fn connected(&self, phone: &phone_bridge::Phone) -> phone_bridge::Opened {
             phone.attach(self.conversation);
             phone_bridge::Opened::default()
@@ -3887,6 +3934,17 @@ mod tests {
         connected.bridge.apply(None);
         let guard = connected.session.lock().unwrap();
         assert_eq!(phone_events(guard.as_ref().unwrap()), ["connected_password", "disconnected_session"]);
+    }
+
+    /// `mobile_file_send` needs `mobile.files` in the role as it is now, `mobile_file_save` only `mobile.use`.
+    #[test]
+    fn a_file_to_the_phone_needs_mobile_files() {
+        let connected = Connected::new("files");
+        let refused = |permission| require_fresh(connected.session.lock().unwrap().as_ref().unwrap(), permission).err().map(|e| e.key);
+        assert_eq!((refused(roles::MOBILE_FILES), refused(roles::MOBILE_USE)), (None, None));
+        connected.set_role(localdb::ROLE_STAFF);
+        let denied = Some("roles.errors.denied".to_owned());
+        assert_eq!((refused(roles::MOBILE_FILES), refused(roles::MOBILE_USE)), (denied.clone(), denied));
     }
 
     /// SEC B-3: a phone's request is checked where it runs. Ended before that, or its role changed, it

@@ -1793,7 +1793,7 @@ mod tests {
     fn a_phones_turn_stops_without_mobile_use() {
         let db = database("mobile-use");
         patient(&db, "0012345679", "سارا", "نمونه");
-        let without = roles::all().into_iter().filter(|p| p != roles::MOBILE_USE).collect();
+        let without = roles::all().into_iter().filter(|p| p != roles::MOBILE_USE && p != roles::MOBILE_FILES).collect();
         let user = colleague_with(&db, without);
         for (origin, booked) in [(history::ORIGIN_PHONE, 0), (history::ORIGIN_DESKTOP, 1)] {
             let env = Env { origin, ..env(&db, &user, now()) };
@@ -3140,7 +3140,7 @@ mod tests {
     #[test]
     fn a_phones_recording_needs_mobile_use() {
         let db = database("voice-phone");
-        let user = colleague_with(&db, roles::all().into_iter().filter(|p| p != roles::MOBILE_USE).collect());
+        let user = colleague_with(&db, roles::all().into_iter().filter(|p| p != roles::MOBILE_USE && p != roles::MOBILE_FILES).collect());
         let phone = Env { origin: history::ORIGIN_PHONE, ..env(&db, &user, now()) };
         let mut conversation = Conversation::new(&phone).unwrap();
         assert_eq!(heard_from(&mut conversation, &phone, hears("سلام")), Err(voice::STOPPED.into()));

@@ -80,6 +80,9 @@ pub const AI_AUDIT: &str = "ai.audit";
 /// Using the assistant from the phone app, connected to this computer (phone_bridge.rs). Off in
 /// every template; only the manager has it until the owner ticks it (mobile spec).
 pub const MOBILE_USE: &str = "mobile.use";
+/// Sending files from this computer to the connected phone (phone_files.rs): they leave the clinic with it. Off in
+/// every template like `mobile.use`, which is enough to receive files from the phone.
+pub const MOBILE_FILES: &str = "mobile.files";
 pub const EMPLOYEES_VIEW: &str = "employees.view";
 /// Ending and restarting employment. The server also requires the clinic owner.
 pub const EMPLOYEES_EMPLOYMENT: &str = "employees.employment";
@@ -158,6 +161,7 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     ai_permission(AI_EMPLOYEES_ADD, &[AI_USE], Some(EMPLOYEES_ADD)),
     ai_permission(AI_AUDIT, &[], None),
     permission(MOBILE_USE, &[AI_USE]),
+    permission(MOBILE_FILES, &[MOBILE_USE]),
     permission(EMPLOYEES_VIEW, &[]),
     permission(EMPLOYEES_EMPLOYMENT, &[EMPLOYEES_VIEW]),
     permission(EMPLOYEES_ADD, &[]),
@@ -647,6 +651,16 @@ mod tests {
         require(&manager(1), MOBILE_USE).unwrap();
     }
 
+    /// Files to the phone have a permission of their own: no template has it, and phone use alone does not bring it.
+    #[test]
+    fn files_to_the_phone_need_their_own_permission() {
+        assert_eq!(with_requirements(&[MOBILE_FILES]), strings(&[AI_USE, MOBILE_USE, MOBILE_FILES]));
+        assert!(TEMPLATES.iter().all(|template| !template.permissions.contains(&MOBILE_FILES)));
+        let phone_user = session(2, ROLE_STAFF, with_requirements(&[MOBILE_USE]));
+        assert_eq!(require(&phone_user, MOBILE_FILES).unwrap_err().key, "roles.errors.denied");
+        require(&manager(1), MOBILE_FILES).unwrap();
+    }
+
     /// Payments to colleagues are new: no stored role has them, and expenses do not open them.
     #[test]
     fn colleague_payments_need_their_permissions() {
@@ -722,6 +736,7 @@ mod tests {
             (AI_PAYMENTS_RECORD, vec![AI_USE, AI_PATIENTS_SEARCH, AI_PAYMENTS_RECORD]),
             (AI_EMPLOYEES_ADD, vec![AI_USE, AI_EMPLOYEES_ADD]),
             (MOBILE_USE, vec![AI_USE, MOBILE_USE]),
+            (MOBILE_FILES, vec![AI_USE, MOBILE_USE, MOBILE_FILES]),
         ] {
             let ticked = [&app[..], &[key]].concat();
             let expected = strings(&[&app[..], &brought].concat());

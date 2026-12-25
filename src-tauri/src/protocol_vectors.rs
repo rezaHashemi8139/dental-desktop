@@ -240,7 +240,7 @@ fn lan_handshake() {
     }
 }
 
-const PHONE: &[u8] = b"DMOB\x02";
+const PHONE: &[u8] = b"DMOB\x03";
 /// 3 bytes of the attachment of request 258. The phone's repository has the same vector (rust/src/session.rs).
 const PIECE: &[u8] = b"\x00\x00\x00\x00\x00\x00\x00\x01\x02RIF";
 
@@ -268,7 +268,7 @@ fn phone_handshake_of_the_computer() {
     });
     write(&mut stream, &[PHONE, &public(ephemeral)].concat());
     let reply = read(&mut stream);
-    assert_eq!(reply[..6], *b"DMOB\x02\x00");
+    assert_eq!(reply[..6], *b"DMOB\x03\x00");
     let e_c = &reply[6..38];
     let ee = dh(ephemeral, e_c);
     let (_, to_phone) = keys(&ee, &[&public(ephemeral), e_c].concat(), b"dental/phone/v1/handshake");
@@ -288,7 +288,7 @@ fn phone_handshake_of_the_computer() {
 /// What the computer tells a phone when nobody is logged in, and a phone of another version.
 #[test]
 fn phone_refusals() {
-    for (hello, answer) in [(b"DMOB\x02", b"DMOB\x02\x01"), (b"DMOB\x01", b"DMOB\x02\x02")] {
+    for (hello, answer) in [(b"DMOB\x03", b"DMOB\x03\x01"), (b"DMOB\x02", b"DMOB\x03\x02")] {
         let (mut stream, theirs) = pair();
         let code = thread::spawn(move || phone_channel::accept(theirs, None, Instant::now() + HANDSHAKE_TIMEOUT).is_err());
         write(&mut stream, &[hello.as_slice(), &public([31; 32])].concat());
@@ -330,8 +330,8 @@ fn bare_side() {
     let (e_1, e_2) = (public([31; 32]), public([41; 32]));
     let (ee, es, se) = (dh([31; 32], &e_2), dh([31; 32], &public([5; 32])), dh([22; 32], &e_2));
     let (to_computer, to_phone) = phone_channel_keys(&ee, &es, &e_1, &e_2, b"certificate");
-    assert_eq!(hex::encode(to_computer), "65a7c2a4bccd36cfc8c5e949fc7e579f06e4c8c4c1fdf8b74a119a137b832547");
-    assert_eq!(hex::encode(to_phone), "fa0fd5bfcd3b2cfd558894b21938a6b26378306e1b61e5f4d4a679a89cd46910");
+    assert_eq!(hex::encode(to_computer), "62db610d827677fdf0d6f17ea281517ad21dfa52ca759bb7933292a01e08c2a6");
+    assert_eq!(hex::encode(to_phone), "e3ff66b15690ddc4a407e01129caf81506a139d5d1aa81750780b86595d6e538");
     let (to_responder, to_initiator) = lan_channel_keys([&ee, &se, &es], &e_1, &e_2, b"responder", b"initiator");
     assert_eq!(hex::encode(to_responder), "f3abe60d34b51c93151c42d7b6085dbac86015cf8886f0ffa000b7021ef28348");
     assert_eq!(hex::encode(to_initiator), "338f2c9b9c3318e06be2d21ca4516d3a22ac1c0ee399e06e93bd61603fcf7d99");

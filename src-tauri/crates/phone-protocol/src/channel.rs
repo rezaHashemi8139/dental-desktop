@@ -29,12 +29,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{self, ChannelCipher, KeyPair};
 use crate::frames::{self, ChannelError, Result};
+use crate::files::FileEnd;
 use crate::media::{Kind, Piece};
 use crate::proto::SignedPeerCertificate;
 
 const MAGIC: &[u8; 4] = b"DMOB";
 /// The bridge protocol's version: a phone of another version is told to update (FR-7, AC-59).
-pub const BRIDGE_VERSION: u8 = 2;
+pub const BRIDGE_VERSION: u8 = 3;
 const HELLO_LEN: usize = MAGIC.len() + 1 + 32;
 const READY: u8 = 0;
 /// Nobody is logged in and unlocked here: the phone shows "found, but no account open".
@@ -108,6 +109,17 @@ pub enum FromPhone {
     Retry,
     Stop,
     Undo { token: String },
+    /// Asks to send a file of `size` bytes (files.rs). Its pieces follow after `FileAccepted`; `Done` when all of it
+    /// is saved.
+    SendFile { name: String, size: u64 },
+    /// The colleague stopped sending the file of request `request`, which then gets its `Failed`. Like the three
+    /// frames below it has no `id` and no answer of its own, and is ignored when that file is over.
+    StopFile { request: u64 },
+    /// The colleague chose where to save the offered file `file`: its pieces may come.
+    TakeFile { file: u64 },
+    /// So many bytes of it are written: the computer may send its next piece.
+    FileReceived { file: u64, bytes: u64 },
+    FileEnded { file: u64, end: FileEnd },
     /// «قطع اتصال».
     Disconnect,
     Ping,
@@ -136,7 +148,7 @@ pub struct ListedAt {
 }
 
 /// A frame of a connected phone. `id`, counted up by the phone from 1 in a phone session, comes back in the `Done` or `Failed`
-/// that ends the request (`Ping` and `Disconnect` need none).
+/// that ends the request (`Ping`, `Disconnect` and the frames about a file on its way need none).
 #[derive(Debug, PartialEq, Deserialize)]
 #[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
 pub struct Request {

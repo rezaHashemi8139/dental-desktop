@@ -54,6 +54,7 @@ export type Permission =
   | "ai.employees.add"
   | "ai.audit"
   | "mobile.use"
+  | "mobile.files"
   | "employees.view"
   | "employees.employment"
   | "employees.add"

@@ -43,7 +43,8 @@ impl Kind {
     }
 }
 
-/// A piece of the attachment that request `request` announced.
+/// A piece of the attachment or file that request `request` announced; from the computer, of its offered file with
+/// this number (files.rs).
 pub struct Piece {
     pub request: u64,
     plain: Zeroizing<Vec<u8>>,
@@ -65,7 +66,6 @@ impl Piece {
 }
 
 /// The frame of a piece, before it is sealed.
-#[cfg(any(test, feature = "phone"))]
 pub fn piece_frame(request: u64, bytes: &[u8]) -> Zeroizing<Vec<u8>> {
     Zeroizing::new([&[PIECE], &request.to_be_bytes()[..], bytes].concat())
 }

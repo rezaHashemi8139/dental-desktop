@@ -33,8 +33,9 @@ use crate::peer_identity::PeerIdentity;
 use crate::phone_channel::{
     self, Conversation, FromPhone, Incoming, Numbered, Password, Receiver, Request, ResumeSecret, Sender, Status, ToPhone, HANDSHAKE_TIMEOUT,
 };
+use crate::phone_files::{self, FileView, Files};
 use crate::phone_guard::{self, LoginGuard, QrFailure, QrGuard};
-use crate::phone_link::Link;
+use crate::phone_link::{Link, LAST_FRAME_TIME};
 use crate::phone_media::{self, Added, Attachment, Attachments, Broken};
 use crate::secure;
 
@@ -127,6 +128,10 @@ pub enum Event {
     Replaced,
     PasswordLocked,
     QrIssued,
+    /// A file from the phone was saved here.
+    FileReceived,
+    /// The phone saved a file from here.
+    FileSent,
 }
 
 impl Event {
@@ -142,6 +147,8 @@ impl Event {
             Event::Replaced => "replaced",
             Event::PasswordLocked => "password_locked",
             Event::QrIssued => "qr_issued",
+            Event::FileReceived => "file_received",
+            Event::FileSent => "file_sent",
         }
     }
 }
@@ -170,6 +177,8 @@ pub trait Host: Send + Sync + 'static {
     fn verify_password(&self, user: &Wanted, password: &str) -> Result<(), Message>;
     /// Whether the session's colleague has `mobile.use` now, read from the stored role.
     fn mobile_allowed(&self) -> bool;
+    /// Whether the session's colleague has `mobile.files` now: a file from here may go to the phone.
+    fn files_allowed(&self) -> bool;
     /// The phone logged in, or came back holding nothing: what it shows.
     fn connected(&self, phone: &Phone) -> Opened;
     /// What the phone's screen needs to know of the session now.
@@ -184,6 +193,9 @@ pub trait Host: Send + Sync + 'static {
     fn show_qr(&self, screen: Option<QrScreen>);
     /// Brings the window with the QR screen to the front, or makes its taskbar button flash (FR-11).
     fn call_attention(&self);
+    /// Shows how a file on its way stands. Called under the lock of `phone_files::Files`: it must not call the bridge
+    /// or wait for the session's lock.
+    fn show_file(&self, file: &FileView);
     /// The phone let go of `conversation` (it disconnected, was away too long or shows another): the
     /// desktop may continue it, and a card still waiting there is dropped (FR-29b, FR-29d).
     fn detached(&self, conversation: [u8; 16]);
@@ -257,6 +269,39 @@ impl Phone {
         self.session.outbox.lock().unwrap().last_seq
     }
 
+    pub fn host(&self) -> &dyn Host {
+        &*self.shared.host
+    }
+
+    pub fn files(&self) -> &Mutex<Files> {
+        &self.session.files
+    }
+
+    /// The link the phone is here on, if it is.
+    pub fn link(&self) -> Option<u64> {
+        self.session.outbox.lock().unwrap().link.as_ref().map(|(number, _)| *number)
+    }
+
+    /// Sends a frame that counts only on `link`; false when the phone is no longer on it.
+    pub fn tell_on(&self, link: u64, frame: &ToPhone) -> bool {
+        self.session.on_link(link, |link| link.send(frame))
+    }
+
+    /// Sends a piece of a file on `link`, if the phone is still on it.
+    pub fn send_piece(&self, link: u64, piece: Zeroizing<Vec<u8>>) {
+        self.session.on_link(link, |link| link.queue(piece));
+    }
+
+    /// Notes request `id` of a file that came on `link`. It ends with its link, so it is never among those a phone that
+    /// comes back still waits for. False when that link is no longer the phone's.
+    pub fn note_request(&self, link: u64, id: u64) -> bool {
+        self.session.outbox.lock().unwrap().note_request(link, id)
+    }
+
+    pub fn record(&self, event: Event) {
+        self.shared.host.record(&self.session.binding.user_id, event);
+    }
+
     /// Lets go of the conversation of a phone away for `HOLD_LIMIT`, and gives a phone that is here the
     /// conversation it waits for (FR-29d, FR-33).
     fn follow(&self, now: Instant) {
@@ -274,10 +319,11 @@ impl Phone {
     }
 }
 
-struct PhoneSession {
+pub struct PhoneSession {
     id: u64,
     binding: Binding,
     outbox: Mutex<Outbox>,
+    pub files: Mutex<Files>,
     /// Since when its link is down; None while connected.
     dropped_at: Mutex<Option<Instant>>,
     secrets: Mutex<Secrets>,
@@ -379,11 +425,19 @@ impl Outbox {
     /// Takes request `id` that came on `link`; false when the phone has a newer link already and was told that
     /// this one never arrived.
     fn take_request(&mut self, link: u64, id: u64) -> bool {
+        let taken = self.note_request(link, id);
+        if taken {
+            self.running.push(id);
+        }
+        taken
+    }
+
+    /// `take_request` for one that does not outlive its link.
+    fn note_request(&mut self, link: u64, id: u64) -> bool {
         if self.ended.is_some() || self.newest_link != link {
             return false;
         }
         self.last_request = self.last_request.max(id);
-        self.running.push(id);
         true
     }
 
@@ -410,6 +464,7 @@ impl PhoneSession {
             id,
             binding,
             outbox: Mutex::default(),
+            files: Mutex::default(),
             dropped_at: Mutex::default(),
             secrets: Mutex::new(Secrets { current: secure::random_bytes(), link: 0, previous: None }),
             shown: Mutex::default(),
@@ -423,6 +478,7 @@ impl PhoneSession {
     /// meanwhile only says so.
     fn open(&self, number: u64, sender: Sender, hello: Hello) -> std::io::Result<()> {
         let link = Link::start(sender)?;
+        let mut files = self.files.lock().unwrap();
         let mut outbox = self.outbox.lock().unwrap();
         if let Some(ended) = &outbox.ended {
             link.end_with(ended);
@@ -445,6 +501,7 @@ impl PhoneSession {
             running: outbox.running.clone(),
             status: hello.status,
             conversation: hello.opened.conversation,
+            file_offer: files.move_offer(number),
         });
         for (seq, frame) in outbox.kept.iter().filter(|(seq, frame)| *seq > hello.opened.seen || (!hello.resumed && is_answer(frame))) {
             link.send(&Numbered { seq: *seq, frame });
@@ -549,6 +606,17 @@ impl PhoneSession {
         if outbox.link.as_ref().is_some_and(|(_, link)| !link.send(frame)) {
             self.link_broken(outbox);
         }
+    }
+
+    /// Queues something on `link`; false when the phone is no longer on it.
+    fn on_link(&self, link: u64, queue: impl FnOnce(&Link) -> bool) -> bool {
+        let mut outbox = self.outbox.lock().unwrap();
+        let Some((_, open)) = outbox.link.as_ref().filter(|(number, _)| *number == link) else { return false };
+        let queued = queue(open);
+        if !queued {
+            self.link_broken(&mut outbox);
+        }
+        queued
     }
 
     fn pong(&self) {
@@ -711,16 +779,21 @@ impl PhoneBridge {
         }
     }
 
-    /// The app closes: the phone is told that the connection is gone (AC-41). Waits for that frame,
-    /// `phone_link::LAST_FRAME_TIME` at most: the process ends right after.
+    /// The app closes: the phone is told that the connection is gone (AC-41). Waits for that frame and for an
+    /// unfinished file to be deleted, `LAST_FRAME_TIME` each at most: the process ends right after.
     pub fn close(&self) {
         let session = self.shared.state.lock().unwrap().session.take();
+        let unfinished = session.as_ref().and_then(|session| session.end_files(&*self.shared.host));
         let link = session.and_then(|session| {
             self.shared.finish(&session, Some(Message::new(ENDED_LOST)), Event::DisconnectedSessionEnded)
         });
         self.apply(None);
         if let Some(link) = link {
             link.wait_done();
+        }
+        if let Some(unfinished) = unfinished {
+            // Fails when it closes: the unfinished file is deleted.
+            let _ = unfinished.recv_timeout(LAST_FRAME_TIME);
         }
     }
 
@@ -1029,9 +1102,11 @@ impl Shared {
             phone.session.dropped(link, Instant::now());
             return Err(e.into());
         }
+        phone.session.drop_files(&*self.host, |of| of != link);
         if let Some(dropped_at) = self.read_loop(phone, link, receiver) {
             phone.session.dropped(link, dropped_at);
         }
+        phone.session.drop_files(&*self.host, |of| of == link);
         Ok(())
     }
 
@@ -1046,11 +1121,14 @@ impl Shared {
             }
             let received = match received {
                 Ok(Incoming::Frame(request)) => Ok(request),
-                Ok(Incoming::Piece(piece)) if phone.session.add_piece(link, &piece) => {
+                Ok(Incoming::Piece(piece)) => {
+                    let taken = phone.file_piece(link, piece).is_ok_and(|other| other.is_none_or(|piece| phone.session.add_piece(link, &piece)));
+                    if !taken {
+                        return Some(Instant::now());
+                    }
                     heard = Instant::now();
                     continue;
                 }
-                Ok(Incoming::Piece(_)) => return Some(Instant::now()),
                 Err(e) => Err(e),
             };
             match received {
@@ -1070,6 +1148,11 @@ impl Shared {
                 }
                 Ok(Request { id, frame: FromPhone::DropAttachments }) => {
                     if !phone.session.drop_attachments(link, id) {
+                        return Some(Instant::now());
+                    }
+                }
+                Ok(Request { id, frame }) if phone_files::is_about_file(&frame) => {
+                    if !phone.file_frame(link, id, frame) {
                         return Some(Instant::now());
                     }
                 }
@@ -1100,6 +1183,7 @@ impl Shared {
         session.over.store(true, Ordering::SeqCst);
         self.state.lock().unwrap().last_ended = Some((Arc::clone(session), message.clone()));
         let link = session.close(message);
+        session.end_files(&*self.host);
         self.host.record(&session.binding.user_id, event);
         let shown = session.shown.lock().unwrap().take();
         if let Some(shown) = shown.filter(|shown| shown.held) {
@@ -1151,17 +1235,19 @@ pub mod tests {
     pub const PASSWORD: &str = "Passw0rd-user10";
 
     #[derive(Default)]
-    struct FakeHost {
+    pub struct FakeHost {
         denied: AtomicBool,
+        pub files_denied: AtomicBool,
+        pub files: Mutex<Vec<FileView>>,
         checked: AtomicUsize,
-        events: Mutex<Vec<Event>>,
+        pub events: Mutex<Vec<Event>>,
         screens: Mutex<Vec<Option<QrScreen>>>,
         requests: Mutex<Vec<Request>>,
         detached: Mutex<Vec<[u8; 16]>>,
         /// With `hold`, requests keep running until this is cleared.
         hold: AtomicBool,
         running: Mutex<Vec<Running>>,
-        attention: AtomicUsize,
+        pub attention: AtomicUsize,
         /// A turn runs or a card waits in the phone's conversation.
         busy: AtomicBool,
         status: Mutex<Status>,
@@ -1175,6 +1261,9 @@ pub mod tests {
         }
         fn mobile_allowed(&self) -> bool {
             !self.denied.load(Ordering::SeqCst)
+        }
+        fn files_allowed(&self) -> bool {
+            !self.files_denied.load(Ordering::SeqCst)
         }
         fn connected(&self, phone: &Phone) -> Opened {
             phone.attach([4; 16]);
@@ -1198,6 +1287,9 @@ pub mod tests {
         }
         fn call_attention(&self) {
             self.attention.fetch_add(1, Ordering::SeqCst);
+        }
+        fn show_file(&self, file: &FileView) {
+            self.files.lock().unwrap().push(file.clone());
         }
         fn detached(&self, conversation: [u8; 16]) {
             self.detached.lock().unwrap().push(conversation);
@@ -1223,7 +1315,7 @@ pub mod tests {
         }
     }
 
-    fn bridge() -> (PhoneBridge, Arc<FakeHost>, SocketAddr) {
+    pub fn bridge() -> (PhoneBridge, Arc<FakeHost>, SocketAddr) {
         let host = Arc::new(FakeHost::default());
         let bridge = PhoneBridge::start(Arc::clone(&host) as Arc<dyn Host>, "DESKTOP-TEST".into()).unwrap();
         let address = SocketAddr::from(([127, 0, 0, 1], bridge.port()));
@@ -1246,10 +1338,10 @@ pub mod tests {
         fn send(&mut self, frame: &FromPhone) {
             self.sender.send(frame).unwrap();
         }
-        fn request(&mut self, id: u64, frame: FromPhone) {
+        pub fn request(&mut self, id: u64, frame: FromPhone) {
             self.sender.send(&Request { id, frame }).unwrap();
         }
-        fn resume(address: SocketAddr, secret: &str, last_seq: impl Into<Option<u64>>) -> (TestPhone, serde_json::Value) {
+        pub fn resume(address: SocketAddr, secret: &str, last_seq: impl Into<Option<u64>>) -> (TestPhone, serde_json::Value) {
             let mut phone = Self::open(address).unwrap();
             phone.send(&FromPhone::Resume { secret: secret.into(), last_seq: last_seq.into() });
             let answer = phone.next();
@@ -1257,6 +1349,17 @@ pub mod tests {
         }
         pub fn next(&mut self) -> serde_json::Value {
             self.receiver.receive(Duration::from_secs(5)).unwrap()
+        }
+        pub fn piece(&mut self, request: u64, bytes: &[u8]) {
+            self.sender.send_plain(&phone_protocol::media::piece_frame(request, bytes)).unwrap();
+        }
+        /// The next frame, a piece of file `file`.
+        pub fn next_piece(&mut self, file: u64) -> Vec<u8> {
+            match self.receiver.receive_incoming_by::<serde_json::Value>(Instant::now() + Duration::from_secs(5)).unwrap() {
+                Incoming::Piece(piece) if piece.request == file => piece.bytes().to_vec(),
+                Incoming::Piece(piece) => panic!("a piece of {}", piece.request),
+                Incoming::Frame(frame) => panic!("{frame}"),
+            }
         }
         pub fn login(address: SocketAddr, username: &str, password: &str) -> (TestPhone, serde_json::Value) {
             let mut phone = Self::open(address).unwrap();
@@ -1266,7 +1369,7 @@ pub mod tests {
         }
     }
 
-    fn wait_for(what: impl Fn() -> bool) {
+    pub fn wait_for(what: impl Fn() -> bool) {
         let started = Instant::now();
         while !what() {
             assert!(started.elapsed() < Duration::from_secs(5), "timed out");
@@ -1393,11 +1496,11 @@ pub mod tests {
     }
 
     /// The secret of a `connected` frame.
-    fn secret(connected: &serde_json::Value) -> String {
+    pub fn secret(connected: &serde_json::Value) -> String {
         connected["resumeSecret"].as_str().unwrap().to_owned()
     }
 
-    fn drop_link(bridge: &PhoneBridge, phone: TestPhone) {
+    pub fn drop_link(bridge: &PhoneBridge, phone: TestPhone) {
         phone.sender.shutdown();
         wait_for(|| bridge.phone().is_some_and(|p| p.session.dropped_at.lock().unwrap().is_some()));
     }

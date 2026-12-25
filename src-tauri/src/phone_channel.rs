@@ -10,6 +10,7 @@ use serde::Serialize;
 #[cfg(test)]
 pub use phone_protocol::channel::{phone, BRIDGE_VERSION};
 pub use phone_protocol::channel::{FromPhone, Incoming, ListedAt, Password, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
+use phone_protocol::files::OfferedFile;
 
 use crate::assistant;
 use crate::lan_channel::{self, Result};
@@ -50,6 +51,8 @@ pub enum ToPhone {
         #[serde(flatten)]
         status: Status,
         conversation: Option<Conversation>,
+        /// The offer from an earlier link that still waits for its answer.
+        file_offer: Option<OfferedFile>,
     },
     /// The conversation the phone shows from now on, in place of what it shows.
     Conversation(Conversation),
@@ -71,8 +74,14 @@ pub enum ToPhone {
     Failed { request: u64, message: Message },
     /// Something of it changed, such as the internet or the server (AC-20); the connection stays.
     Connectivity(Status),
-    /// So many bytes of the attachment of request `request` arrived: the phone may send its next piece.
+    /// So many bytes of the attachment or file of request `request` arrived: the phone may send its next piece.
     Received { request: u64, bytes: usize },
+    /// The colleague chose where to save the file of request `request`: its pieces may come (phone_files.rs).
+    FileAccepted { request: u64 },
+    /// The colleague wants to send the phone a file.
+    FileOffer(OfferedFile),
+    /// This computer does not send file `file`, or not the rest of it.
+    FileWithdrawn { file: u64, message: Message },
     /// The connection is over (FR-17); the phone clears its screen and shows the reason.
     Ended { message: Option<Message> },
     Pong,
@@ -307,13 +316,14 @@ mod tests {
             running: Vec::new(),
             status: Status { offline: true, can_create_patients: false, photos: 3, voice: true },
             conversation: None,
+            file_offer: None,
         };
         assert_eq!(
             serde_json::to_value(&connected).unwrap(),
             serde_json::json!({
                 "type": "connected", "fullName": "User 10", "computer": "DESKTOP-TEST", "resumeSecret": "00", "resumed": false,
                 "lastSeq": 0, "lastRequest": 0, "running": [],
-                "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null
+                "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null, "fileOffer": null
             })
         );
         let shown = ToPhone::Assistant { conversation: "0a".into(), event: PhoneEvent::Same(assistant::Event::Working { tool: "create_appointment" }) };

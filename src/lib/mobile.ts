@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { RustMessage } from "@/i18n/message";
 
 /**
  * The phone bridge (src-tauri/src/phone_bridge.rs): Rust runs the connection; this page only shows
- * the QR screen and which conversation the phone has open.
+ * the QR screen, which conversation the phone has open and the files on their way.
  */
 
 /** The QR screen over the whole window (mobile FR-11). */
@@ -52,4 +53,41 @@ export function onPhoneConnection(handle: (connected: boolean) => void): Promise
 /** «قطع اتصال گوشی»: the phone comes back only with a new login. */
 export function disconnectPhone(): Promise<void> {
   return invoke("mobile_disconnect");
+}
+
+/** The way a file goes: from the phone to this computer, or to the phone. */
+export type FileDirection = "fromPhone" | "toPhone";
+
+/** A file between the phone and this computer (src-tauri/src/phone_files.rs). */
+export interface PhoneFile {
+  direction: FileDirection;
+  id: number;
+  name: string;
+  /** In bytes, as `done`. */
+  size: number;
+  done: number;
+  /** "asking": the receiver has not chosen yet where to save it. "closed": ended here, nothing more to show. */
+  state: "asking" | "moving" | "saved" | "failed" | "closed";
+  /** Why it failed. */
+  message: RustMessage | null;
+}
+
+/** Calls `handle` when a file is asked for, moves on or ends. */
+export function onPhoneFile(handle: (file: PhoneFile) => void): Promise<() => void> {
+  return listen<PhoneFile>("mobile-file", ({ payload }) => handle(payload));
+}
+
+/** Offers the phone the file at `path`; needs `mobile.files`. */
+export function sendFileToPhone(path: string): Promise<void> {
+  return invoke("mobile_file_send", { path });
+}
+
+/** Saves the file the phone wants to send as `path`. */
+export function savePhoneFile(id: number, path: string): Promise<void> {
+  return invoke("mobile_file_save", { id, path });
+}
+
+/** Declines the file or stops it on its way. */
+export function endPhoneFile({ direction, id }: PhoneFile): Promise<void> {
+  return invoke("mobile_file_end", { direction, id });
 }

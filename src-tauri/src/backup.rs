@@ -223,7 +223,7 @@ const RENAME_ATTEMPTS: u32 = 10;
 /// Renames `from` to `to`. On Windows another program (usually the antivirus,
 /// scanning the new file) may still hold `from` for a moment after it was
 /// closed; the rename is then retried a few times, waiting a little longer each time.
-fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
     let mut attempt = 1;
     loop {
         match fs::rename(from, to) {

@@ -1,6 +1,7 @@
 import { Navigate, Outlet } from "@tanstack/react-router";
 import { useSession } from "@/auth/store";
 import { AppSidebar } from "@/components/app-sidebar";
+import { PhoneFiles } from "@/components/phone-files";
 import { PhoneQrScreen } from "@/components/phone-qr-screen";
 import { AuthBackdrop } from "@/components/auth-backdrop";
 import { VisitSavedToast } from "@/components/visit-saved-toast";
@@ -30,6 +31,7 @@ export function AppLayout() {
         </PageArea>
       </div>
       <VisitSavedToast />
+      <PhoneFiles />
       <PhoneQrScreen />
     </>
   );

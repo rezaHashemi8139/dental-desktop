@@ -10,6 +10,7 @@
 pub mod certificate;
 pub mod channel;
 pub mod crypto;
+pub mod files;
 pub mod frames;
 pub mod media;
 pub mod pairing;

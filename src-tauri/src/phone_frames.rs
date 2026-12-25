@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use phone_protocol::files::OfferedFile;
 use phone_protocol::to_phone as phone;
 use serde_json::{json, Value};
 
@@ -181,6 +182,7 @@ fn conversation(state: ConversationState, live: Vec<Event>) -> Conversation {
 
 fn frames() -> Vec<ToPhone> {
     let message = || Message::new("mobile.errors.tooManyAttempts").with("minutes", 15);
+    let offer = || OfferedFile { file: 1, name: "نامه.pdf".into(), size: 5_000_000_000 };
     let connected = |filled: bool| ToPhone::Connected {
         full_name: "User 10".into(),
         computer: "DESKTOP-TEST".into(),
@@ -191,6 +193,7 @@ fn frames() -> Vec<ToPhone> {
         running: if filled { vec![2, 3] } else { Vec::new() },
         status: Status { offline: filled, can_create_patients: filled, photos: if filled { 3 } else { 0 }, voice: filled },
         conversation: filled.then(|| conversation(ConversationState::Open, events())),
+        file_offer: filled.then(offer),
     };
     let mut frames = vec![
         ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true },
@@ -209,6 +212,9 @@ fn frames() -> Vec<ToPhone> {
         ToPhone::Connectivity(Status { offline: true, can_create_patients: false, photos: 4, voice: true }),
         ToPhone::Received { request: 7, bytes: 262_144 },
         ToPhone::Transcript { request: 7, text: "سلام".into() },
+        ToPhone::FileAccepted { request: 7 },
+        ToPhone::FileOffer(offer()),
+        ToPhone::FileWithdrawn { file: 1, message: message() },
         ToPhone::Ended { message: Some(message()) },
         ToPhone::Ended { message: None },
         ToPhone::Pong,
@@ -235,6 +241,9 @@ fn frame_number(frame: &ToPhone) -> usize {
         ToPhone::Messages { .. } => 12,
         ToPhone::Received { .. } => 13,
         ToPhone::Transcript { .. } => 14,
+        ToPhone::FileAccepted { .. } => 15,
+        ToPhone::FileOffer(_) => 16,
+        ToPhone::FileWithdrawn { .. } => 17,
     }
 }
 
@@ -302,7 +311,7 @@ fn shown(frame: phone::ToPhone) -> Value {
             let mut shown = json!({
                 "type": "connected", "computer": connected.computer, "resumeSecret": connected.resume_secret.expose(),
                 "resumed": connected.resumed, "lastSeq": connected.last_seq, "lastRequest": connected.last_request,
-                "running": connected.running, "conversation": connected.conversation,
+                "running": connected.running, "conversation": connected.conversation, "fileOffer": connected.file_offer,
             });
             let Value::Object(status) = json!(connected.status) else { panic!("an object") };
             shown.as_object_mut().unwrap().extend(status);
@@ -317,6 +326,9 @@ fn shown(frame: phone::ToPhone) -> Value {
         phone::ToPhone::Connectivity(status) => with_type("connectivity", json!(status)),
         phone::ToPhone::Received { request, bytes } => json!({ "type": "received", "request": request, "bytes": bytes }),
         phone::ToPhone::Transcript { request, text } => json!({ "type": "transcript", "request": request, "text": text }),
+        phone::ToPhone::FileAccepted { request } => json!({ "type": "fileAccepted", "request": request }),
+        phone::ToPhone::FileOffer(offer) => with_type("fileOffer", json!(offer)),
+        phone::ToPhone::FileWithdrawn { file, message: reason } => json!({ "type": "fileWithdrawn", "file": file, "message": message(reason) }),
         phone::ToPhone::Ended { message: reason } => json!({ "type": "ended", "message": reason.map(message) }),
         phone::ToPhone::Pong => json!({ "type": "pong" }),
     }
@@ -329,7 +341,7 @@ fn with_type(name: &str, mut frame: Value) -> Value {
 
 #[test]
 fn the_phone_reads_every_frame() {
-    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (15, 6, 12));
+    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (18, 6, 12));
     for (seq, frame) in (1..).zip(frames()) {
         // Numbered or not, as the link sends it.
         let numbered = Numbered { seq, frame: &frame };
