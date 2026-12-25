@@ -12,6 +12,7 @@ import { LoginLockoutScreen } from "@/components/login-lockout-screen";
 import { ReminderToast } from "@/components/reminder-toast";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { SyncIndicator } from "@/components/sync-indicator";
+import { SidebarSwitcher } from "@/components/sidebar-switcher";
 import { ThemeSwitcher } from "@/components/theme-switcher";
 import { TodayIndicators } from "@/components/today-indicators";
 import { UpdateButton } from "@/components/update-button";
@@ -41,6 +42,7 @@ export function RootLayout() {
     <div className="flex h-svh flex-col">
       <header className="flex items-center justify-between gap-4 border-b px-4 py-2">
         <div className="flex items-center gap-2">
+          {loggedIn && !update.required && <SidebarSwitcher />}
           <img src="/logo.svg" alt="" className="size-6" />
           <h1 className="text-sm font-semibold">{t("app.title")}</h1>
         </div>

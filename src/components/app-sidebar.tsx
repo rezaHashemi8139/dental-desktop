@@ -21,6 +21,7 @@ import { useTranslation } from "react-i18next";
 import { can, canAny, useSession } from "@/auth/store";
 import { useOnlineColleagues } from "@/lib/lan";
 import { DATABASE_PERMISSIONS, EXPENSES_SECTION_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
+import { useSidebar } from "@/lib/sidebar";
 import { UserMenu } from "@/components/user-menu";
 import { Button } from "@/components/ui/button";
 
@@ -48,11 +49,16 @@ type NavGroup = {
  * shown is left out. Every group but the first one shown starts with its small label and line. The clinic owner
  * also has the subscription page; a restricted login has nothing else. Messages also needs a colleague online on the
  * local network. The logged-in user and their menu stay at the bottom while the list scrolls.
+ *
+ * While it is not open beside the page (src/lib/sidebar.ts), only its icons take room there: hovering them, or
+ * reaching them by keyboard, opens the whole sidebar over the page, whose width stays the same (the `rail` variant,
+ * src/index.css).
  */
 export function AppSidebar() {
   const { t } = useTranslation();
   const session = useSession();
   const { colleagues } = useOnlineColleagues();
+  const { open } = useSidebar();
   const restricted = !!session?.billing;
   const workHours = canAny(session, WORK_HOURS_PERMISSIONS);
   const groups: NavGroup[] = [
@@ -135,21 +141,29 @@ export function AppSidebar() {
     .filter((group) => group.items.length > 0);
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-e bg-muted/40">
-      <nav aria-label={t("nav.label")} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pt-3 pb-1">
-        {shownGroups.map((group, index) =>
-          index > 0 && group.label ? (
-            <LabelledNavGroup key={group.id} label={group.label} items={group.items} />
-          ) : (
-            <NavItems key={group.id} items={group.items} />
-          ),
-        )}
-      </nav>
-      {session && (
-        <div className="mx-3 shrink-0 border-t py-3">
-          <UserMenu session={session} />
+    <aside data-sidebar={open ? "open" : "rail"} className="relative z-10 w-60 shrink-0 data-[sidebar=rail]:w-14.5">
+      <div className="absolute inset-y-0 start-0 w-60 overflow-hidden bg-background transition-[width] duration-200 in-data-[sidebar=rail]:shadow-lg motion-reduce:transition-none rail:w-14.5 rail:shadow-none">
+        {/* Takes its new width at once, so nothing in it wraps or moves while the edge slides. */}
+        <div className="flex h-full w-60 flex-col border-e bg-muted/40 rail:w-14.5">
+          <nav
+            aria-label={t("nav.label")}
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pt-3 pb-1 rail:[&::-webkit-scrollbar]:hidden"
+          >
+            {shownGroups.map((group, index) =>
+              index > 0 && group.label ? (
+                <LabelledNavGroup key={group.id} label={group.label} items={group.items} />
+              ) : (
+                <NavItems key={group.id} items={group.items} />
+              ),
+            )}
+          </nav>
+          {session && (
+            <div className="mx-3 shrink-0 border-t py-3">
+              <UserMenu session={session} />
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </aside>
   );
 }
@@ -160,7 +174,7 @@ function LabelledNavGroup({ label, items }: { label: string; items: NavItem[] })
   return (
     <div role="group" aria-labelledby={labelId} className="flex shrink-0 flex-col gap-0.5">
       <div className="flex min-h-4.5 cursor-default items-center gap-2 ps-2 pe-1 text-[11px]/[18px] font-medium text-muted-foreground select-none after:h-px after:flex-[1_0_16px] after:bg-border">
-        <span id={labelId} className="min-w-0 wrap-anywhere">
+        <span id={labelId} className="min-w-0 wrap-anywhere rail:hidden">
           {label}
         </span>
       </div>
@@ -197,7 +211,7 @@ function SidebarLink({ to, exact, icon: Icon, label }: Omit<NavItem, "isVisible"
     <Button asChild variant="ghost" className={`w-full justify-start ${ACTIVE_ITEM_CLASSES}`}>
       <Link to={to} activeOptions={{ exact }}>
         <Icon data-icon="inline-start" />
-        {label}
+        <span className="truncate rail:opacity-0">{label}</span>
       </Link>
     </Button>
   );

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import { ChevronsUpDownIcon, LoaderCircleIcon, LockIcon, LogOutIcon, UserPenIcon, UserXIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { lockSession, type Session } from "@/auth/session";
@@ -39,6 +39,7 @@ export function UserMenu({ session }: { session: Session }) {
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const birthday = useTodayBirthdays().mine;
+  const menuFocus = useMenuFocus();
 
   async function lock() {
     try {
@@ -55,12 +56,12 @@ export function UserMenu({ session }: { session: Session }) {
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
-            className="h-auto w-full justify-start gap-2.5 px-2 py-2 text-start data-[state=open]:bg-muted"
+            className="h-auto w-full justify-start gap-2.5 px-2 py-2 text-start data-[state=open]:bg-muted rail:px-0"
             aria-label={t("account.menu.label")}
           >
             <UserAvatar session={session} birthday={birthday} />
             {/* items-start lines both up on the UI's side, whatever each line's own direction. */}
-            <span className="flex min-w-0 flex-1 flex-col items-start">
+            <span className="flex min-w-0 flex-1 flex-col items-start rail:opacity-0">
               {/* Its own direction, so a name in the other script is cut at its end, not its start. */}
               <span dir="auto" className="max-w-full truncate font-medium">
                 {session.fullName || session.username}
@@ -70,10 +71,10 @@ export function UserMenu({ session }: { session: Session }) {
                 {session.username}
               </span>
             </span>
-            <ChevronsUpDownIcon className="text-muted-foreground" />
+            <ChevronsUpDownIcon className="text-muted-foreground rail:opacity-0" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" className="w-(--radix-dropdown-menu-trigger-width)">
+        <DropdownMenuContent side="top" className="w-(--radix-dropdown-menu-trigger-width)" {...menuFocus}>
           <DropdownMenuItem onSelect={() => setProfileOpen(true)}>
             <UserPenIcon />
             {t("account.menu.editProfile")}
@@ -104,6 +105,24 @@ export function UserMenu({ session }: { session: Session }) {
       <LogoutDialog open={logoutOpen} onOpenChange={setLogoutOpen} />
     </>
   );
+}
+
+/**
+ * For the menu's content: after a mouse click in it, the focus does not go back to the menu's button, where it
+ * would hold a collapsed sidebar open. By keyboard it does.
+ */
+function useMenuFocus() {
+  const clicked = useRef(false);
+  return {
+    onClick: (event: MouseEvent) => {
+      // 0: a key chose the item.
+      clicked.current = event.detail > 0;
+    },
+    onCloseAutoFocus: (event: Event) => {
+      if (clicked.current) event.preventDefault();
+      clicked.current = false;
+    },
+  };
 }
 
 /** The first letter of the user's name, on the logo's colours; with a party hat on their birthday. */

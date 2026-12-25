@@ -5,6 +5,9 @@
 @import "@fontsource-variable/vazirmatn";
 
 @custom-variant dark (&:is(.dark *));
+/* Inside the sidebar while it shows only its icons: not open beside the page, and neither hovered, used by keyboard
+   nor with one of its menus open (src/components/app-sidebar.tsx). */
+@custom-variant rail (&:is([data-sidebar=rail]:not(:hover, :has(:focus-visible, [data-state=open])) *));
 
 @theme inline {
     --font-heading: var(--font-sans);
