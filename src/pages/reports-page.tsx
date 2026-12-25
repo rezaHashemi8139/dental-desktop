@@ -345,7 +345,7 @@ function useChartAxes(config: ChartConfig, format: (value: number) => string) {
   return {
     grid: <CartesianGrid vertical={false} />,
     xAxis: <XAxis dataKey="label" reversed={rtl} tickLine={false} axisLine={false} tickMargin={8} minTickGap={8} />,
-    yAxisProps: { orientation: rtl ? "right" : "left", tickLine: false, axisLine: false, width: Y_AXIS_WIDTH } as const,
+    yAxisProps: { orientation: rtl ? "right" : "left", textAnchor: "end", tickLine: false, axisLine: false, width: Y_AXIS_WIDTH } as const,
     tooltip,
     legend: <ChartLegend content={<ChartLegendContent />} />,
   };
