@@ -240,12 +240,18 @@ impl phone_bridge::Host for TestHost {
     fn verify_password(&self, _: &phone_bridge::Wanted, password: &str) -> Result<(), Message> {
         if password == PASSWORD { Ok(()) } else { Err(Message::new(auth::WRONG_PASSWORD)) }
     }
-    fn remember_phone(&self, user_id: &str, device: &phone_keys::Device) -> Option<String> {
+    fn remember_phone(&self, user_id: &str, device: &phone_keys::Device) -> Option<phone_keys::NewKey> {
+        println!("login of {:?}", device.about);
         self.clinic.with_live(|session, _| phone_keys::remember(&session.db, user_id, device, clock::now_millis())).ok()
     }
-    fn knows_phone(&self, user_id: &str, key: &phone_channel::PhoneKey) -> Result<bool, Message> {
-        self.clinic.with_live(|session, _| phone_keys::is_known(&session.db, user_id, key, clock::now_millis()))
+    fn knows_phone(&self, user_id: &str, key: &phone_channel::PhoneKey, about: Option<&phone_channel::AboutPhone>) -> Result<bool, Message> {
+        println!("QR request of {about:?}");
+        self.clinic.with_live(|session, _| phone_keys::is_known(&session.db, user_id, key, about))
     }
+    fn phone_came(&self, user_id: &str, stored: &phone_keys::StoredId, about: Option<&phone_channel::AboutPhone>) -> Result<bool, Message> {
+        self.clinic.with_live(|session, _| phone_keys::came(&session.db, user_id, stored, about, clock::now_millis()))
+    }
+    fn link_changed(&self) {}
     fn mobile_allowed(&self) -> bool {
         self.mobile_allowed.load(Ordering::SeqCst)
     }

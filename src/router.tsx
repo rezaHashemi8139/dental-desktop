@@ -31,6 +31,7 @@ import { InvoicesPage } from "@/pages/invoices-page";
 import { MessagesPage } from "@/pages/messages-page";
 import { PatientPage } from "@/pages/patient-page";
 import { PatientsPage } from "@/pages/patients-page";
+import { PhonesPage } from "@/pages/phones-page";
 import { ReportsPage } from "@/pages/reports-page";
 import { RolesPage } from "@/pages/roles-page";
 import { RunningCostsPage } from "@/pages/running-costs-page";
@@ -64,6 +65,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /expenses/colleagues │ payments to colleagues: salaries, advances, bonuses, doctors' shares
  * /suppliers   │ suppliers and collaborators, shared with other clinics (never anything financial)
  * /database    │ backups and clearing the clinic database
+ * /phones      │ the user's own phones: first and last connection, removing one
  * /employees   │ everyone who works or worked at the clinic: employment status, history, ending and restarting
  * /roles       │ roles, their permissions, and who has which
  * /subscription┘ the owner's subscription; the only page of a restricted (billing-only) login
@@ -294,6 +296,13 @@ const databaseRoute = createRoute({
   component: DatabasePage,
 });
 
+const phonesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "phones",
+  beforeLoad: requireAny("mobile.use"),
+  component: PhonesPage,
+});
+
 const employeesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "employees",
@@ -336,6 +345,7 @@ const routeTree = rootRoute.addChildren([
     ]),
     suppliersRoute,
     databaseRoute,
+    phonesRoute,
     employeesRoute,
     rolesRoute,
     subscriptionRoute,

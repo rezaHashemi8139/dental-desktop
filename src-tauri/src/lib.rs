@@ -2927,7 +2927,7 @@ impl phone_bridge::Host for BridgeHost {
         auth::verify_password(&state.ctx, &info, password)
     }
 
-    fn remember_phone(&self, user_id: &str, device: &phone_keys::Device) -> Option<String> {
+    fn remember_phone(&self, user_id: &str, device: &phone_keys::Device) -> Option<phone_keys::NewKey> {
         with_session(&self.0.state::<AuthState>(), |session| {
             require_user(session, user_id)?;
             phone_keys::remember(&session.db, user_id, device, clock::now_millis())
@@ -2936,11 +2936,22 @@ impl phone_bridge::Host for BridgeHost {
         .ok()
     }
 
-    fn knows_phone(&self, user_id: &str, key: &phone_channel::PhoneKey) -> Result<bool, Message> {
+    fn knows_phone(&self, user_id: &str, key: &phone_channel::PhoneKey, about: Option<&phone_channel::AboutPhone>) -> Result<bool, Message> {
         with_session(&self.0.state::<AuthState>(), |session| {
             require_user(session, user_id)?;
-            phone_keys::is_known(&session.db, user_id, key, clock::now_millis())
+            phone_keys::is_known(&session.db, user_id, key, about)
         })
+    }
+
+    fn phone_came(&self, user_id: &str, stored: &phone_keys::StoredId, about: Option<&phone_channel::AboutPhone>) -> Result<bool, Message> {
+        with_session(&self.0.state::<AuthState>(), |session| {
+            require_user(session, user_id)?;
+            phone_keys::came(&session.db, user_id, stored, about, clock::now_millis())
+        })
+    }
+
+    fn link_changed(&self) {
+        phones_changed(&self.0);
     }
 
     fn mobile_allowed(&self) -> bool {
@@ -3009,7 +3020,7 @@ impl phone_bridge::Host for BridgeHost {
             state.assistant.lock().unwrap().heard.remove(assistant_history::ORIGIN_PHONE);
             refresh_media(&self.0);
         }
-        let _ = self.0.emit(PHONE_CONNECTION_EVENT, has_phone(&state));
+        phones_changed(&self.0);
     }
 
     fn show_qr(&self, screen: Option<phone_bridge::QrScreen>) {
@@ -3279,6 +3290,63 @@ fn mobile_qr_cancel(state: State<'_, AuthState>) {
 /// Whether a phone is connected to the open session, also while it is away.
 fn has_phone(state: &AuthState) -> bool {
     state.phone.get().is_some_and(|bridge| bridge.phone().is_some())
+}
+
+/// Tells the frontend that the colleague's phones, or the connection of one, changed.
+fn phones_changed(app: &AppHandle) {
+    let _ = app.emit(PHONE_CONNECTION_EVENT, has_phone(&app.state::<AuthState>()));
+}
+
+/// How the phone of the open session is connected.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PhoneConnection {
+    Online,
+    /// Locked or out of reach: it comes back by itself.
+    Away,
+}
+
+/// One of the colleague's phones, sent to the frontend.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedPhone {
+    #[serde(flatten)]
+    phone: phone_keys::StoredPhone,
+    connection: Option<PhoneConnection>,
+}
+
+/// The phones the session's own user connected; `connected`: the one of the open session.
+fn own_phones(session: &Session, connected: Option<&phone_bridge::Phone>) -> Result<Vec<ListedPhone>, Message> {
+    roles::require(&session.info, roles::MOBILE_USE)?;
+    let connection = |phone: &phone_keys::StoredPhone| {
+        let connected = connected.filter(|connected| connected.stored().map(hex::encode).as_ref() == Some(&phone.id))?;
+        Some(if connected.link().is_some() { PhoneConnection::Online } else { PhoneConnection::Away })
+    };
+    let phones = phone_keys::list(&session.db, &session.info.user_id)?;
+    Ok(phones.into_iter().map(|phone| ListedPhone { connection: connection(&phone), phone }).collect())
+}
+
+/// Forgets the phone `id` of the session's own user: from now on it needs the password.
+fn forget_own_phone(session: &Session, id: &str) -> Result<phone_keys::StoredId, Message> {
+    roles::require(&session.info, roles::MOBILE_USE)?;
+    phone_keys::forget(&session.db, &session.info.user_id, id)
+}
+
+#[tauri::command]
+fn mobile_phones(state: State<'_, AuthState>) -> Result<Vec<ListedPhone>, Message> {
+    let connected = state.phone.get().and_then(|bridge| bridge.phone());
+    with_session(&state, |session| own_phones(session, connected.as_ref()))
+}
+
+/// Removes one of the user's phones and ends its connection.
+#[tauri::command]
+fn mobile_phone_remove(app: AppHandle, state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    let stored = with_session(&state, |session| forget_own_phone(session, &id))?;
+    if let Some(bridge) = state.phone.get() {
+        bridge.disconnect_stored(&stored);
+    }
+    phones_changed(&app);
+    Ok(())
 }
 
 /// Whether the assistant page shows the phone's line (FR-31).
@@ -3757,6 +3825,8 @@ pub fn run() {
             assistant_delete_conversation,
             mobile_qr_cancel,
             mobile_connected,
+            mobile_phones,
+            mobile_phone_remove,
             mobile_disconnect,
             mobile_attached_conversation,
             mobile_file_send,
@@ -3924,12 +3994,16 @@ mod tests {
         fn verify_password(&self, _: &phone_bridge::Wanted, _: &str) -> Result<(), Message> {
             Ok(())
         }
-        fn remember_phone(&self, _: &str, _: &phone_keys::Device) -> Option<String> {
-            None
+        fn remember_phone(&self, user_id: &str, device: &phone_keys::Device) -> Option<phone_keys::NewKey> {
+            phone_keys::remember(&self.session.lock().unwrap().as_ref()?.db, user_id, device, 5).ok()
         }
-        fn knows_phone(&self, _: &str, _: &phone_channel::PhoneKey) -> Result<bool, Message> {
+        fn knows_phone(&self, _: &str, _: &phone_channel::PhoneKey, _: Option<&phone_channel::AboutPhone>) -> Result<bool, Message> {
             Ok(true)
         }
+        fn phone_came(&self, user_id: &str, stored: &phone_keys::StoredId, about: Option<&phone_channel::AboutPhone>) -> Result<bool, Message> {
+            phone_keys::came(&self.session.lock().unwrap().as_ref().unwrap().db, user_id, stored, about, 9)
+        }
+        fn link_changed(&self) {}
         fn mobile_allowed(&self) -> bool {
             true
         }
@@ -3970,6 +4044,7 @@ mod tests {
         bridge: phone_bridge::PhoneBridge,
         /// The phone's own side, kept so its link stays open.
         _phone: TestPhone,
+        resume_secret: String,
     }
 
     impl Connected {
@@ -3991,7 +4066,8 @@ mod tests {
             let address = std::net::SocketAddr::from(([127, 0, 0, 1], bridge.port()));
             let (_phone, answer) = TestPhone::login(address, "user10", PASSWORD);
             assert_eq!(answer["type"], "connected");
-            Self { session, live, conversation, bridge, _phone }
+            let resume_secret = answer["resumeSecret"].as_str().unwrap().to_owned();
+            Self { session, live, conversation, bridge, _phone, resume_secret }
         }
 
         /// Runs a `send` for `caller` as `with_conversation` does.
@@ -4065,6 +4141,40 @@ mod tests {
         connected.bridge.apply(None);
         let guard = connected.session.lock().unwrap();
         assert_eq!(phone_events(guard.as_ref().unwrap()), ["connected_password", "disconnected_session"]);
+    }
+
+    /// A colleague sees and removes their own phones, with `mobile.use` only. A removed phone is cut off and does not come back
+    /// with what it still holds.
+    #[test]
+    fn a_removed_phone_is_cut_off() {
+        let connected = Connected::new("phones");
+        let phone = connected.bridge.phone().unwrap();
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], connected.bridge.port()));
+        let id = {
+            let mut guard = connected.session.lock().unwrap();
+            let session = guard.as_mut().unwrap();
+            let listed = own_phones(session, Some(&phone)).unwrap();
+            assert_eq!((listed.len(), listed[0].connection, listed[0].phone.last_connected_at), (1, Some(PhoneConnection::Online), 5));
+            assert_eq!(own_phones(session, None).unwrap()[0].connection, None);
+
+            let permissions = std::mem::take(&mut session.info.permissions);
+            assert_eq!(own_phones(session, None).unwrap_err().key, "roles.errors.denied");
+            assert_eq!(forget_own_phone(session, &listed[0].phone.id).unwrap_err().key, "roles.errors.denied");
+            session.info.permissions = permissions;
+            listed[0].phone.id.clone()
+        };
+
+        // Another phone of theirs is removed: this one stays.
+        connected.bridge.disconnect_stored(&[0; 32]);
+        assert!(connected.bridge.phone().is_some());
+
+        let stored = forget_own_phone(connected.session.lock().unwrap().as_ref().unwrap(), &id).unwrap();
+        // Even before its connection is ended here, it does not come back silently.
+        let (_, answer) = TestPhone::resume(address, &connected.resume_secret, 0);
+        assert_eq!((answer["type"].as_str(), answer["message"]["key"].as_str()), (Some("refused"), Some("mobile.ended.byComputer")));
+        connected.bridge.disconnect_stored(&stored);
+        assert!(connected.bridge.phone().is_none());
+        assert!(own_phones(connected.session.lock().unwrap().as_ref().unwrap(), None).unwrap().is_empty());
     }
 
     /// `mobile_file_send` needs `mobile.files` in the role as it is now, `mobile_file_save` only `mobile.use`.

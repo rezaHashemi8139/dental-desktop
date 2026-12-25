@@ -9,6 +9,7 @@ import { ConnectivityIndicator } from "@/components/connectivity-indicator";
 import { HeaderClock } from "@/components/header-clock";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { LoginLockoutScreen } from "@/components/login-lockout-screen";
+import { PhoneIndicator } from "@/components/phone-indicator";
 import { ReminderToast } from "@/components/reminder-toast";
 import { SettingsDialog } from "@/components/settings-dialog";
 import { SyncIndicator } from "@/components/sync-indicator";
@@ -50,6 +51,7 @@ export function RootLayout() {
           <TodayIndicators />
           <HeaderClock />
           <UpdateButton />
+          <PhoneIndicator />
           <SyncIndicator />
           <ConnectivityIndicator />
           {/* Only while logged in (not on the login or lock screen). */}

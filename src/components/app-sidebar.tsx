@@ -11,6 +11,7 @@ import {
   MessagesSquareIcon,
   ReceiptIcon,
   ShieldCheckIcon,
+  SmartphoneIcon,
   SparklesIcon,
   TruckIcon,
   UsersIcon,
@@ -22,6 +23,7 @@ import { can, canAny, useSession } from "@/auth/store";
 import { useOnlineColleagues } from "@/lib/lan";
 import { DATABASE_PERMISSIONS, EXPENSES_SECTION_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
 import { useSidebar } from "@/lib/sidebar";
+import { usePhones } from "@/lib/use-phones";
 import { UserMenu } from "@/components/user-menu";
 import { Button } from "@/components/ui/button";
 
@@ -48,7 +50,7 @@ type NavGroup = {
  * `exact`). Each page shows only if the user's role opens it (the router checks the same); a group with no page
  * shown is left out. Every group but the first one shown starts with its small label and line. The clinic owner
  * also has the subscription page; a restricted login has nothing else. Messages also needs a colleague online on the
- * local network. The logged-in user and their menu stay at the bottom while the list scrolls.
+ * local network, and Phones a phone the user connected before. The logged-in user and their menu stay at the bottom while the list scrolls.
  *
  * While it is not open beside the page (src/lib/sidebar.ts), only its icons take room there: hovering them, or
  * reaching them by keyboard, opens the whole sidebar over the page, whose width stays the same (the `rail` variant,
@@ -58,6 +60,7 @@ export function AppSidebar() {
   const { t } = useTranslation();
   const session = useSession();
   const { colleagues } = useOnlineColleagues();
+  const { phones } = usePhones();
   const { open } = useSidebar();
   const restricted = !!session?.billing;
   const workHours = canAny(session, WORK_HOURS_PERMISSIONS);
@@ -132,6 +135,7 @@ export function AppSidebar() {
           icon: DatabaseIcon,
           label: t("nav.database"),
         },
+        { isVisible: !!phones?.length, to: "/phones", icon: SmartphoneIcon, label: t("nav.phones") },
         { isVisible: !!session?.isOwner, to: "/subscription", icon: CreditCardIcon, label: t("nav.subscription") },
       ],
     },

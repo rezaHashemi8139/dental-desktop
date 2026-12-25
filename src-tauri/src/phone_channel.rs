@@ -9,7 +9,7 @@ use serde::Serialize;
 
 #[cfg(test)]
 pub use phone_protocol::channel::{phone, BRIDGE_VERSION};
-pub use phone_protocol::channel::{FromPhone, Incoming, ListedAt, Password, PhoneKey, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
+pub use phone_protocol::channel::{AboutPhone, FromPhone, Incoming, ListedAt, Password, PhoneKey, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
 use phone_protocol::files::OfferedFile;
 
 use crate::assistant;
@@ -226,13 +226,13 @@ mod tests {
             let (mut sender, mut receiver) = accepted.unwrap();
             sender.send(&welcome()).unwrap();
             let login: FromPhone = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
-            assert_eq!(login, FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None });
+            assert_eq!(login, FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None, phone: None });
             sender.send(&ToPhone::Pong).unwrap();
         });
         let Answer::Open { certificate, mut sender, mut receiver, welcome } = answer.unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
         assert_eq!((welcome.computer.as_str(), welcome.mobile_allowed), ("DESKTOP-TEST", true));
-        sender.send(&FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None }).unwrap();
+        sender.send(&FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None, phone: None }).unwrap();
         let pong: serde_json::Value = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
         assert_eq!(pong["type"], "pong");
     }
@@ -283,7 +283,7 @@ mod tests {
             assert!(matches!(large, Err(ChannelError::Refused("frame too large"))), "{large:?}");
         });
         let Answer::Open { mut sender, .. } = answer.unwrap() else { panic!("not open") };
-        let _ = sender.send(&FromPhone::Login { username: "x".repeat(5000), password: "".into(), device: String::new(), key: None });
+        let _ = sender.send(&FromPhone::Login { username: "x".repeat(5000), password: "".into(), device: String::new(), key: None, phone: None });
         drop(side);
 
         let me = identity(&server, CLINIC, 1, 10, 2000);
@@ -296,7 +296,7 @@ mod tests {
         sender.send(&serde_json::json!({ "type": "dropTables" })).unwrap();
         drop(side);
         assert!(!FromPhone::Send { text: String::new(), time_zone: String::new(), photos: Vec::new() }.is_pre_login());
-        assert!(FromPhone::QrRequest { key: "00".into() }.is_pre_login());
+        assert!(FromPhone::QrRequest { key: "00".into(), phone: None }.is_pre_login());
     }
 
     /// The wire form the phone's client is built from (dev-notes-phase-a.md, "Wire protocol").
@@ -311,9 +311,13 @@ mod tests {
         let login = r#"{"type":"login","username":"user10","password":"secret","device":"Pixel","key":null}"#;
         assert_eq!(
             serde_json::from_str::<FromPhone>(login).unwrap(),
-            FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None }
+            FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None, phone: None }
         );
-        assert_eq!(serde_json::from_str::<FromPhone>(r#"{"type":"qrRequest","key":"0a"}"#).unwrap(), FromPhone::QrRequest { key: "0a".into() });
+        assert_eq!(serde_json::from_str::<FromPhone>(r#"{"type":"qrRequest","key":"0a"}"#).unwrap(), FromPhone::QrRequest { key: "0a".into(), phone: None });
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(r#"{"type":"qrRequest","key":"0a","phone":{"id":null,"name":"","model":"Pixel 9"}}"#).unwrap(),
+            FromPhone::QrRequest { key: "0a".into(), phone: Some(AboutPhone { model: "Pixel 9".into(), ..AboutPhone::default() }) }
+        );
 
         let failed = ToPhone::Failed { request: 7, message: Message::new("assistant.errors.busy") };
         assert_eq!(

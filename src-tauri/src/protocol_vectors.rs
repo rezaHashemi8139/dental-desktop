@@ -258,7 +258,7 @@ fn phone_handshake_of_the_computer() {
         let me = identity([5; 32], 1, 10);
         let (mut sender, mut receiver) = phone_channel::accept(theirs, Some(&me), Instant::now() + HANDSHAKE_TIMEOUT).unwrap();
         sender.send(&ToPhone::Pong).unwrap();
-        assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::QrRequest { key: "0a".into() });
+        assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::QrRequest { key: "0a".into(), phone: None });
         assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::Ping);
         let mut incoming = || receiver.receive_incoming_by::<Request>(Instant::now() + HANDSHAKE_TIMEOUT).unwrap();
         let Incoming::Frame(attach) = incoming() else { panic!("no frame") };
@@ -307,7 +307,7 @@ fn phone_handshake_of_the_phone() {
     let code = thread::spawn(move || {
         let Answer::Open { certificate, mut sender, .. } = connect(theirs, &server_public, NOW, BRIDGE_VERSION, Instant::now() + HANDSHAKE_TIMEOUT).unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
-        sender.send(&FromPhone::QrRequest { key: "0a".into() }).unwrap();
+        sender.send(&FromPhone::QrRequest { key: "0a".into(), phone: None }).unwrap();
         sender.send_plain(&media::piece_frame(258, b"RIF")).unwrap();
     });
     let hello = read(&mut stream);

@@ -659,7 +659,21 @@ const MIGRATIONS: &[Migration] = &[
     // 44: the name of a patient's optional supplementary insurance, synced like their father's name. Every pull starts
     // from the beginning once: an older version of the app dropped the names it received. Checks the column first, as 41 does.
     Migration::Code(patient_supplementary_insurance),
+    // 45: what a phone says of itself (phone_keys.rs), to recognize it and to show it to its colleague. Checks the columns
+    // first, as 41 does.
+    Migration::Code(phone_about_columns),
 ];
+
+fn phone_about_columns(db: &Connection) -> rusqlite::Result<()> {
+    add_missing_columns(
+        db,
+        "phone_keys",
+        &[
+            ("phone_id", "TEXT"),                       // the phone's own id, 64 hex digits; NULL if it gave none
+            ("owner_name", "TEXT NOT NULL DEFAULT ''"), // what its owner calls it; '' if unknown
+        ],
+    )
+}
 
 fn patient_supplementary_insurance(db: &Connection) -> rusqlite::Result<()> {
     if column_names(db, "main", "patients")?.iter().any(|column| column == "supplementary_insurance") {
@@ -672,13 +686,22 @@ fn patient_supplementary_insurance(db: &Connection) -> rusqlite::Result<()> {
 }
 
 fn assistant_payment_columns(db: &Connection) -> rusqlite::Result<()> {
-    let columns = column_names(db, "main", "ai_actions")?;
-    for (name, kind) in [
-        ("payment_id", "BLOB"), // patient_payments.id; still set after an undo removed that row
-        ("amount", "REAL"),     // stored amount, as in patient_payments.amount
-    ] {
-        if !columns.iter().any(|column| column == name) {
-            db.execute_batch(&format!("ALTER TABLE ai_actions ADD COLUMN {name} {kind};"))?;
+    add_missing_columns(
+        db,
+        "ai_actions",
+        &[
+            ("payment_id", "BLOB"), // patient_payments.id; still set after an undo removed that row
+            ("amount", "REAL"),     // stored amount, as in patient_payments.amount
+        ],
+    )
+}
+
+/// Adds each of `columns` (name and definition) that `table` does not have yet.
+fn add_missing_columns(db: &Connection, table: &str, columns: &[(&str, &str)]) -> rusqlite::Result<()> {
+    let existing = column_names(db, "main", table)?;
+    for (name, definition) in columns {
+        if !existing.iter().any(|column| column == name) {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {definition};"))?;
         }
     }
     Ok(())

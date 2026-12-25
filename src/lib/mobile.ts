@@ -45,7 +45,7 @@ export function phoneConnected(): Promise<boolean> {
   return invoke<boolean>("mobile_connected");
 }
 
-/** Calls `handle` when `phoneConnected` changed. */
+/** Calls `handle` when `phoneConnected` or `listPhones` may have changed. */
 export function onPhoneConnection(handle: (connected: boolean) => void): Promise<() => void> {
   return listen<boolean>("mobile-connection", ({ payload }) => handle(payload));
 }
@@ -53,6 +53,29 @@ export function onPhoneConnection(handle: (connected: boolean) => void): Promise
 /** «قطع اتصال گوشی»: the phone comes back only with a new login. */
 export function disconnectPhone(): Promise<void> {
   return invoke("mobile_disconnect");
+}
+
+/** A phone the user connected to this computer (src-tauri/src/phone_keys.rs). */
+export interface Phone {
+  id: string;
+  /** What its owner calls it; "" if unknown. */
+  name: string;
+  model: string;
+  /** Unix milliseconds, as `lastConnectedAt`. */
+  firstConnectedAt: number;
+  lastConnectedAt: number;
+  /** "away": locked or out of reach, it comes back by itself. null: not connected. */
+  connection: "online" | "away" | null;
+}
+
+/** The user's own phones, the last connected first; needs `mobile.use`. */
+export function listPhones(): Promise<Phone[]> {
+  return invoke<Phone[]>("mobile_phones");
+}
+
+/** Ends the phone's connection and forgets it: it comes back only with username and password. */
+export function removePhone(id: string): Promise<void> {
+  return invoke("mobile_phone_remove", { id });
 }
 
 /** The way a file goes: from the phone to this computer, or to the phone. */

@@ -65,10 +65,21 @@ pub enum FromPhone {
     /// Method (a): the phone matched `username` with this computer's signed username (RC-1).
     /// `device`: the phone's model, for display. `key`: the phone key it holds already for this computer and colleague,
     /// which the new one replaces.
-    Login { username: String, password: Password, device: String, key: Option<PhoneKey> },
+    Login {
+        username: String,
+        password: Password,
+        device: String,
+        key: Option<PhoneKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phone: Option<AboutPhone>,
+    },
     /// Method (b): show a QR code on this computer for this link. Only for a phone that logged in here with the
     /// password before: `key` is what it got then (`phone_key` of `Connected`).
-    QrRequest { key: PhoneKey },
+    QrRequest {
+        key: PhoneKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phone: Option<AboutPhone>,
+    },
     /// The scanned code's secret (hex), on the link that asked for it.
     QrSubmit { code: String },
     /// A silent return to the phone's session with its single-use secret (RC-5, FR-19). `last_seq`: the
@@ -128,6 +139,22 @@ pub enum FromPhone {
     /// «قطع اتصال».
     Disconnect,
     Ping,
+}
+
+/// What a phone says of itself. It is no proof, as a changed app could say anything: only the phone key is one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(any(test, feature = "phone"), derive(Serialize))]
+pub struct AboutPhone {
+    /// The same whenever this phone connects, also after the app was installed again: 64 hex digits. None: Android
+    /// gave none.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// What its owner calls it, "" if unknown.
+    #[serde(default)]
+    pub name: String,
+    /// Maker and model.
+    #[serde(default)]
+    pub model: String,
 }
 
 /// All the phone may add to the tap on a payment card. Any other field ends the link, so a changed app cannot name an amount or
@@ -451,9 +478,9 @@ mod tests {
     /// SEC D-4: a password or phone key never reaches a log through `{:?}`.
     #[test]
     fn a_password_is_never_printed() {
-        let login = FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: Some("secret".into()) };
+        let login = FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: Some("secret".into()), phone: None };
         assert!(!format!("{login:?}").contains("secret"));
-        assert!(!format!("{:?}", FromPhone::QrRequest { key: "secret".into() }).contains("secret"));
+        assert!(!format!("{:?}", FromPhone::QrRequest { key: "secret".into(), phone: None }).contains("secret"));
     }
 
     /// RC-6: a device sending one byte at a time is cut off at the deadline, not kept per byte.
