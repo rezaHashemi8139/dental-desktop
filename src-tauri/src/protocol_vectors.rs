@@ -240,7 +240,7 @@ fn lan_handshake() {
     }
 }
 
-const PHONE: &[u8] = b"DMOB\x03";
+const PHONE: &[u8] = b"DMOB\x04";
 /// 3 bytes of the attachment of request 258. The phone's repository has the same vector (rust/src/session.rs).
 const PIECE: &[u8] = b"\x00\x00\x00\x00\x00\x00\x00\x01\x02RIF";
 
@@ -258,7 +258,7 @@ fn phone_handshake_of_the_computer() {
         let me = identity([5; 32], 1, 10);
         let (mut sender, mut receiver) = phone_channel::accept(theirs, Some(&me), Instant::now() + HANDSHAKE_TIMEOUT).unwrap();
         sender.send(&ToPhone::Pong).unwrap();
-        assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::QrRequest);
+        assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::QrRequest { key: "0a".into() });
         assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::Ping);
         let mut incoming = || receiver.receive_incoming_by::<Request>(Instant::now() + HANDSHAKE_TIMEOUT).unwrap();
         let Incoming::Frame(attach) = incoming() else { panic!("no frame") };
@@ -268,7 +268,7 @@ fn phone_handshake_of_the_computer() {
     });
     write(&mut stream, &[PHONE, &public(ephemeral)].concat());
     let reply = read(&mut stream);
-    assert_eq!(reply[..6], *b"DMOB\x03\x00");
+    assert_eq!(reply[..6], *b"DMOB\x04\x00");
     let e_c = &reply[6..38];
     let ee = dh(ephemeral, e_c);
     let (_, to_phone) = keys(&ee, &[&public(ephemeral), e_c].concat(), b"dental/phone/v1/handshake");
@@ -278,7 +278,7 @@ fn phone_handshake_of_the_computer() {
 
     let (to_computer, to_phone) = phone_channel_keys(&ee, &dh(ephemeral, &public([5; 32])), &public(ephemeral), e_c, &signed);
     assert_eq!(json(&open(&to_phone, 0, &read(&mut stream))), serde_json::json!({ "type": "pong" }));
-    write(&mut stream, &seal(&to_computer, 0, br#"{"type":"qrRequest"}"#));
+    write(&mut stream, &seal(&to_computer, 0, br#"{"type":"qrRequest","key":"0a"}"#));
     write(&mut stream, &seal(&to_computer, 1, br#"{"type":"ping"}"#));
     write(&mut stream, &seal(&to_computer, 2, br#"{"id":258,"type":"attach","kind":"audioFile","size":3}"#));
     write(&mut stream, &seal(&to_computer, 3, PIECE));
@@ -288,7 +288,7 @@ fn phone_handshake_of_the_computer() {
 /// What the computer tells a phone when nobody is logged in, and a phone of another version.
 #[test]
 fn phone_refusals() {
-    for (hello, answer) in [(b"DMOB\x03", b"DMOB\x03\x01"), (b"DMOB\x02", b"DMOB\x03\x02")] {
+    for (hello, answer) in [(b"DMOB\x04", b"DMOB\x04\x01"), (b"DMOB\x03", b"DMOB\x04\x02")] {
         let (mut stream, theirs) = pair();
         let code = thread::spawn(move || phone_channel::accept(theirs, None, Instant::now() + HANDSHAKE_TIMEOUT).is_err());
         write(&mut stream, &[hello.as_slice(), &public([31; 32])].concat());
@@ -307,7 +307,7 @@ fn phone_handshake_of_the_phone() {
     let code = thread::spawn(move || {
         let Answer::Open { certificate, mut sender, .. } = connect(theirs, &server_public, NOW, BRIDGE_VERSION, Instant::now() + HANDSHAKE_TIMEOUT).unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
-        sender.send(&FromPhone::QrRequest).unwrap();
+        sender.send(&FromPhone::QrRequest { key: "0a".into() }).unwrap();
         sender.send_plain(&media::piece_frame(258, b"RIF")).unwrap();
     });
     let hello = read(&mut stream);
@@ -319,7 +319,7 @@ fn phone_handshake_of_the_phone() {
     let (to_computer, to_phone) = phone_channel_keys(&ee, &dh(computer_static, e_p), e_p, &public(ephemeral), &signed);
     let welcome = br#"{"type":"welcome","computer":"DESKTOP-TEST","mobileAllowed":true}"#;
     write(&mut stream, &seal(&to_phone, 0, welcome));
-    assert_eq!(json(&open(&to_computer, 0, &read(&mut stream))), serde_json::json!({ "type": "qrRequest" }));
+    assert_eq!(json(&open(&to_computer, 0, &read(&mut stream))), serde_json::json!({ "type": "qrRequest", "key": "0a" }));
     assert_eq!(open(&to_computer, 1, &read(&mut stream)), PIECE);
     code.join().unwrap();
 }
@@ -330,8 +330,8 @@ fn bare_side() {
     let (e_1, e_2) = (public([31; 32]), public([41; 32]));
     let (ee, es, se) = (dh([31; 32], &e_2), dh([31; 32], &public([5; 32])), dh([22; 32], &e_2));
     let (to_computer, to_phone) = phone_channel_keys(&ee, &es, &e_1, &e_2, b"certificate");
-    assert_eq!(hex::encode(to_computer), "62db610d827677fdf0d6f17ea281517ad21dfa52ca759bb7933292a01e08c2a6");
-    assert_eq!(hex::encode(to_phone), "e3ff66b15690ddc4a407e01129caf81506a139d5d1aa81750780b86595d6e538");
+    assert_eq!(hex::encode(to_computer), "5ccf9b9b101bad52a7faab238e47d37cd0d02421972a96d59fbf2bb594ae5250");
+    assert_eq!(hex::encode(to_phone), "0135913f04a171e31ac9fbdf9a9f79c187a30f0fc43df3c1ee2038d66b472208");
     let (to_responder, to_initiator) = lan_channel_keys([&ee, &se, &es], &e_1, &e_2, b"responder", b"initiator");
     assert_eq!(hex::encode(to_responder), "f3abe60d34b51c93151c42d7b6085dbac86015cf8886f0ffa000b7021ef28348");
     assert_eq!(hex::encode(to_initiator), "338f2c9b9c3318e06be2d21ca4516d3a22ac1c0ee399e06e93bd61603fcf7d99");

@@ -10,7 +10,8 @@
 //!   (FR-19, RC-5) and gets the frames it missed, numbered and kept in memory (`Outbox`), or its
 //!   conversation anew. Away for 5 minutes, it lets go of its conversation (FR-29d). What it attached and did
 //!   not use goes with the link (phone_media.rs).
-//! - Phone password attempts and QR codes follow phone_guard.rs.
+//! - Phone password attempts and QR codes follow phone_guard.rs. A QR code is only for a phone that logged in here
+//!   with the password before (phone_keys.rs).
 //! - Before a phone is connected: at most `MAX_UNCONNECTED` links, small frames, 10 s for the handshake
 //!   and the first request together (RC-6).
 //!
@@ -31,10 +32,11 @@ use crate::lan_channel::ChannelError;
 use crate::message::Message;
 use crate::peer_identity::PeerIdentity;
 use crate::phone_channel::{
-    self, Conversation, FromPhone, Incoming, Numbered, Password, Receiver, Request, ResumeSecret, Sender, Status, ToPhone, HANDSHAKE_TIMEOUT,
+    self, Conversation, FromPhone, Incoming, Numbered, Password, PhoneKey, Receiver, Request, ResumeSecret, Sender, Status, ToPhone, HANDSHAKE_TIMEOUT,
 };
 use crate::phone_files::{self, FileView, Files};
 use crate::phone_guard::{self, LoginGuard, QrFailure, QrGuard};
+use crate::phone_keys::Device;
 use crate::phone_link::{Link, LAST_FRAME_TIME};
 use crate::phone_media::{self, Added, Attachment, Attachments, Broken};
 use crate::secure;
@@ -69,6 +71,8 @@ pub const ROLE_NOT_ALLOWED: &str = "mobile.errors.roleNotAllowed";
 pub const QR_BUSY: &str = "mobile.errors.qrBusy";
 pub const QR_INVALID: &str = "mobile.errors.qrInvalid";
 pub const QR_CANCELLED: &str = "mobile.errors.qrCancelled";
+/// The phone asked for a QR code with a key unknown here: it logs in with the password first.
+pub const PHONE_UNKNOWN: &str = "mobile.errors.phoneUnknown";
 pub const ENDED_LOCKED: &str = "mobile.ended.locked";
 pub const ENDED_LOST: &str = "mobile.ended.lost";
 pub const ENDED_REPLACED: &str = "mobile.ended.replaced";
@@ -177,6 +181,10 @@ pub trait Host: Send + Sync + 'static {
     fn verify_password(&self, user: &Wanted, password: &str) -> Result<(), Message>;
     /// Whether the session's colleague has `mobile.use` now, read from the stored role.
     fn mobile_allowed(&self) -> bool;
+    /// Remembers a phone that logged in as `user_id` with the password: its key from now on, if it could be stored.
+    fn remember_phone(&self, user_id: &str, device: &Device) -> Option<String>;
+    /// Whether `key` belongs to a phone that logged in as `user_id` before; `Err` if that cannot be told now.
+    fn knows_phone(&self, user_id: &str, key: &PhoneKey) -> Result<bool, Message>;
     /// Whether the session's colleague has `mobile.files` now: a file from here may go to the phone.
     fn files_allowed(&self) -> bool;
     /// The phone logged in, or came back holding nothing: what it shows.
@@ -502,6 +510,7 @@ impl PhoneSession {
             status: hello.status,
             conversation: hello.opened.conversation,
             file_offer: files.move_offer(number),
+            phone_key: hello.phone_key,
         });
         for (seq, frame) in outbox.kept.iter().filter(|(seq, frame)| *seq > hello.opened.seen || (!hello.resumed && is_answer(frame))) {
             link.send(&Numbered { seq: *seq, frame });
@@ -679,6 +688,7 @@ struct Hello {
     resumed: bool,
     status: Status,
     opened: Opened,
+    phone_key: Option<String>,
 }
 
 #[derive(Default)]
@@ -870,14 +880,14 @@ impl Shared {
         sender.send(&ToPhone::Welcome { computer: self.computer.clone(), mobile_allowed })?;
         let link = self.next_id.fetch_add(1, Ordering::SeqCst);
         let request: FromPhone = receiver.receive_by(deadline)?;
-        let connected = match request {
-            FromPhone::Login { username, password } => self.login(&wanted, &username, &password),
-            FromPhone::QrRequest => self.qr(&wanted, link, &mut sender, &mut receiver),
+        let (connected, device) = match request {
+            FromPhone::Login { username, password, device, key } => (self.login(&wanted, &username, &password), Some(Device { name: device, key })),
+            FromPhone::QrRequest { key } => (self.qr(&wanted, &key, link, &mut sender, &mut receiver), None),
             FromPhone::Resume { secret, last_seq } => return self.resume(&wanted, &secret, last_seq, link, sender, receiver, counted),
             _ => return Err(ChannelError::Refused("not a pre-login request")),
         };
         match connected {
-            Ok(method) => self.connect(&wanted, method, link, sender, receiver, counted),
+            Ok(method) => self.connect(&wanted, method, device, link, sender, receiver, counted),
             Err(message) => {
                 let _ = sender.send(&ToPhone::Refused { message });
                 sender.shutdown();
@@ -912,9 +922,13 @@ impl Shared {
     }
 
     /// Method (b) (FR-11..FR-13): shows the code, then waits on this link for its scan.
-    fn qr(&self, wanted: &Wanted, link: u64, sender: &mut Sender, receiver: &mut Receiver) -> Result<Method, Message> {
+    fn qr(&self, wanted: &Wanted, key: &PhoneKey, link: u64, sender: &mut Sender, receiver: &mut Receiver) -> Result<Method, Message> {
         if !self.host.mobile_allowed() {
             return Err(role_not_allowed());
+        }
+        // Before a code is issued: a strange phone neither opens the screen nor uses up the requests.
+        if !self.host.knows_phone(&wanted.user_id, key)? {
+            return Err(Message::new(PHONE_UNKNOWN));
         }
         let fingerprint = phone_guard::key_fingerprint(&wanted.identity.public_key());
         let issued = self.state.lock().unwrap().qr.issue(link, &fingerprint, Instant::now());
@@ -1041,11 +1055,14 @@ impl Shared {
         ended.and_then(|(_, reason)| reason.clone()).unwrap_or_else(|| Message::new(ENDED_LOST))
     }
 
-    /// A phone logged in: replaces the session's earlier phone (FR-16) and serves it.
+    /// A phone logged in: replaces the session's earlier phone (FR-16) and serves it. `device` after a login with the
+    /// password.
+    #[allow(clippy::too_many_arguments)]
     fn connect(
         self: &Arc<Self>,
         wanted: &Wanted,
         method: Method,
+        device: Option<Device>,
         link: u64,
         mut sender: Sender,
         receiver: Receiver,
@@ -1076,13 +1093,14 @@ impl Shared {
         self.host.record(&wanted.user_id, Event::Connected(method));
         let phone = Phone { session, shared: Arc::clone(self) };
         let opened = self.host.connected(&phone);
-        let hello = self.hello(wanted, phone.session.resume_secret(), false, opened);
+        let phone_key = device.and_then(|device| self.host.remember_phone(&wanted.user_id, &device));
+        let hello = Hello { phone_key, ..self.hello(wanted, phone.session.resume_secret(), false, opened) };
         self.serve_phone(&phone, link, sender, receiver, counted, hello)
     }
 
     fn hello(&self, wanted: &Wanted, resume_secret: String, resumed: bool, opened: Opened) -> Hello {
         let (full_name, computer) = (wanted.full_name.clone(), self.computer.clone());
-        Hello { full_name, computer, resume_secret, resumed, status: self.host.status(), opened }
+        Hello { full_name, computer, resume_secret, resumed, status: self.host.status(), opened, phone_key: None }
     }
 
     /// Serves a connected phone on `link` until the link ends. Dropped without an end, the phone
@@ -1252,12 +1270,27 @@ pub mod tests {
         busy: AtomicBool,
         status: Mutex<Status>,
         taken_over: AtomicUsize,
+        /// The keys of the phones it knows, each with its user.
+        keys: Mutex<Vec<(String, String)>>,
+        /// Phones cannot be stored.
+        forgetful: AtomicBool,
     }
 
     impl Host for FakeHost {
         fn verify_password(&self, _: &Wanted, password: &str) -> Result<(), Message> {
             self.checked.fetch_add(1, Ordering::SeqCst);
             if password == PASSWORD { Ok(()) } else { Err(Message::new(crate::auth::WRONG_PASSWORD)) }
+        }
+        fn remember_phone(&self, user_id: &str, _: &Device) -> Option<String> {
+            if self.forgetful.load(Ordering::SeqCst) {
+                return None;
+            }
+            let key = hex::encode(secure::random_bytes::<32>().as_slice());
+            self.keys.lock().unwrap().push((user_id.to_owned(), key.clone()));
+            Some(key)
+        }
+        fn knows_phone(&self, user_id: &str, key: &PhoneKey) -> Result<bool, Message> {
+            Ok(self.keys.lock().unwrap().iter().any(|(user, known)| user == user_id && known == key.expose()))
         }
         fn mobile_allowed(&self) -> bool {
             !self.denied.load(Ordering::SeqCst)
@@ -1347,6 +1380,13 @@ pub mod tests {
             let answer = phone.next();
             (phone, answer)
         }
+        /// A phone that `host` knows as user 10's asks for a QR code.
+        fn ask_for_code(address: SocketAddr, host: &FakeHost) -> TestPhone {
+            let key = host.remember_phone(&hex::encode([10; 16]), &Device { name: "Pixel".into(), key: None }).unwrap();
+            let mut phone = Self::open(address).unwrap();
+            phone.send(&FromPhone::QrRequest { key: key.as_str().into() });
+            phone
+        }
         pub fn next(&mut self) -> serde_json::Value {
             self.receiver.receive(Duration::from_secs(5)).unwrap()
         }
@@ -1363,7 +1403,7 @@ pub mod tests {
         }
         pub fn login(address: SocketAddr, username: &str, password: &str) -> (TestPhone, serde_json::Value) {
             let mut phone = Self::open(address).unwrap();
-            phone.send(&FromPhone::Login { username: username.into(), password: password.into() });
+            phone.send(&FromPhone::Login { username: username.into(), password: password.into(), device: "Pixel".into(), key: None });
             let answer = phone.next();
             (phone, answer)
         }
@@ -1428,7 +1468,7 @@ pub mod tests {
             .map(|_| {
                 thread::spawn(move || {
                     let mut phone = TestPhone::open(address).unwrap();
-                    phone.send(&FromPhone::Login { username: "user10".into(), password: "wrong".into() });
+                    phone.send(&FromPhone::Login { username: "user10".into(), password: "wrong".into(), device: "Pixel".into(), key: None });
                     let answer: serde_json::Value = phone.receiver.receive(Duration::from_secs(20)).unwrap();
                     answer["message"]["key"].as_str().unwrap().to_owned()
                 })
@@ -1842,8 +1882,7 @@ pub mod tests {
     fn a_qr_code_connects_the_phone_that_scans_it() {
         let (bridge, host, address) = bridge();
         bridge.apply(Some(wanted(10, 1)));
-        let mut phone = TestPhone::open(address).unwrap();
-        phone.send(&FromPhone::QrRequest);
+        let mut phone = TestPhone::ask_for_code(address, &host);
         assert_eq!(phone.next()["type"], "qrShown");
         let screen = host.screens.lock().unwrap().last().cloned().flatten().unwrap();
         assert_eq!((screen.full_name.as_str(), screen.seconds), ("User 10", phone_guard::QR_CODE_SECONDS));
@@ -1851,29 +1890,64 @@ pub mod tests {
         let secret = screen.text.split('.').nth(1).unwrap().to_owned();
 
         // Another phone asking now is refused; the first code still works.
-        let mut other = TestPhone::open(address).unwrap();
-        other.send(&FromPhone::QrRequest);
+        let mut other = TestPhone::ask_for_code(address, &host);
         assert_eq!(other.next()["message"]["key"], QR_BUSY);
 
         phone.send(&FromPhone::QrSubmit { code: secret });
-        assert_eq!(phone.next()["type"], "connected");
+        let answer = phone.next();
+        assert_eq!((answer["type"].as_str(), answer["phoneKey"].is_null()), (Some("connected"), true));
         assert_eq!(host.screens.lock().unwrap().last(), Some(&None), "the QR screen closed");
         assert!(host.events.lock().unwrap().contains(&Event::Connected(Method::Qr)));
 
-        let mut leaving = TestPhone::open(address).unwrap();
-        leaving.send(&FromPhone::QrRequest);
+        let mut leaving = TestPhone::ask_for_code(address, &host);
         assert_eq!(leaving.next()["type"], "qrShown");
         leaving.sender.shutdown();
         wait_for(|| host.screens.lock().unwrap().last() == Some(&None));
     }
 
+    /// Only a phone that logged in as this colleague with the password gets a code; a strange one neither opens the
+    /// screen nor uses up the requests.
+    #[test]
+    fn a_qr_code_is_only_for_a_phone_that_logged_in_before() {
+        let (bridge, host, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let others = host.remember_phone(&hex::encode([11; 16]), &Device { name: "Pixel".into(), key: None }).unwrap();
+        for key in ["", "00", others.as_str(), &"00".repeat(32)] {
+            let mut phone = TestPhone::open(address).unwrap();
+            phone.send(&FromPhone::QrRequest { key: key.into() });
+            let answer = phone.next();
+            assert_eq!((answer["type"].as_str(), answer["message"]["key"].as_str()), (Some("refused"), Some(PHONE_UNKNOWN)), "{key}");
+        }
+        assert!(host.screens.lock().unwrap().is_empty());
+        assert!(!host.events.lock().unwrap().contains(&Event::QrIssued));
+
+        let (_phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        let mut phone = TestPhone::open(address).unwrap();
+        phone.send(&FromPhone::QrRequest { key: answer["phoneKey"].as_str().unwrap().into() });
+        assert_eq!(phone.next()["type"], "qrShown");
+    }
+
+    /// The key comes only with a login; a phone that could not be stored is connected all the same.
+    #[test]
+    fn a_phone_gets_its_key_only_when_it_logs_in() {
+        let (bridge, host, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let (_phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        assert!(answer["phoneKey"].is_string());
+        let (_phone, answer) = TestPhone::resume(address, answer["resumeSecret"].as_str().unwrap(), 0);
+        assert_eq!((answer["type"].as_str(), answer["phoneKey"].is_null()), (Some("connected"), true));
+
+        host.forgetful.store(true, Ordering::SeqCst);
+        let (_phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        assert_eq!((answer["type"].as_str(), answer["phoneKey"].is_null()), (Some("connected"), true));
+    }
+
     /// FR-13: «انصراف» on the computer closes the code and tells the phone.
     #[test]
     fn cancelling_the_qr_screen_tells_the_phone() {
-        let (bridge, _, address) = bridge();
+        let (bridge, host, address) = bridge();
         bridge.apply(Some(wanted(10, 1)));
-        let mut phone = TestPhone::open(address).unwrap();
-        phone.send(&FromPhone::QrRequest);
+        let mut phone = TestPhone::ask_for_code(address, &host);
         assert_eq!(phone.next()["type"], "qrShown");
         bridge.cancel_qr();
         assert_eq!(phone.next()["message"]["key"], QR_CANCELLED);

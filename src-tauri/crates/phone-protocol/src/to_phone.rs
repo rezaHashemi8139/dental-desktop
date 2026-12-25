@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::channel::ResumeSecret;
+use crate::channel::{PhoneKey, ResumeSecret};
 use crate::files::OfferedFile;
 
 /// A frame with its number in the phone session, if it has one: only those are sent again to a phone
@@ -72,6 +72,8 @@ pub struct Connected {
     pub conversation: Option<Conversation>,
     /// The offer from an earlier link that still waits for its answer.
     pub file_offer: Option<OfferedFile>,
+    /// After a login with the password: what this phone asks for a QR code with from now on.
+    pub phone_key: Option<PhoneKey>,
 }
 
 /// What the phone's screen needs to know of the session besides the conversation.

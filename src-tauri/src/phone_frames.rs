@@ -194,6 +194,7 @@ fn frames() -> Vec<ToPhone> {
         status: Status { offline: filled, can_create_patients: filled, photos: if filled { 3 } else { 0 }, voice: filled },
         conversation: filled.then(|| conversation(ConversationState::Open, events())),
         file_offer: filled.then(offer),
+        phone_key: filled.then(|| "0a".into()),
     };
     let mut frames = vec![
         ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true },
@@ -312,6 +313,7 @@ fn shown(frame: phone::ToPhone) -> Value {
                 "type": "connected", "computer": connected.computer, "resumeSecret": connected.resume_secret.expose(),
                 "resumed": connected.resumed, "lastSeq": connected.last_seq, "lastRequest": connected.last_request,
                 "running": connected.running, "conversation": connected.conversation, "fileOffer": connected.file_offer,
+                "phoneKey": connected.phone_key.as_ref().map(|key| key.expose()),
             });
             let Value::Object(status) = json!(connected.status) else { panic!("an object") };
             shown.as_object_mut().unwrap().extend(status);

@@ -9,7 +9,7 @@ use serde::Serialize;
 
 #[cfg(test)]
 pub use phone_protocol::channel::{phone, BRIDGE_VERSION};
-pub use phone_protocol::channel::{FromPhone, Incoming, ListedAt, Password, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
+pub use phone_protocol::channel::{FromPhone, Incoming, ListedAt, Password, PhoneKey, Receiver, Request, ResumeSecret, Sender, HANDSHAKE_TIMEOUT};
 use phone_protocol::files::OfferedFile;
 
 use crate::assistant;
@@ -53,6 +53,8 @@ pub enum ToPhone {
         conversation: Option<Conversation>,
         /// The offer from an earlier link that still waits for its answer.
         file_offer: Option<OfferedFile>,
+        /// Only after a login with the password: the phone's key for QR codes (phone_keys.rs).
+        phone_key: Option<String>,
     },
     /// The conversation the phone shows from now on, in place of what it shows.
     Conversation(Conversation),
@@ -219,13 +221,13 @@ mod tests {
             let (mut sender, mut receiver) = accepted.unwrap();
             sender.send(&welcome()).unwrap();
             let login: FromPhone = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
-            assert_eq!(login, FromPhone::Login { username: "user10".into(), password: "secret".into() });
+            assert_eq!(login, FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None });
             sender.send(&ToPhone::Pong).unwrap();
         });
         let Answer::Open { certificate, mut sender, mut receiver, welcome } = answer.unwrap() else { panic!("not open") };
         assert_eq!(certificate.username, "user10");
         assert_eq!((welcome.computer.as_str(), welcome.mobile_allowed), ("DESKTOP-TEST", true));
-        sender.send(&FromPhone::Login { username: "user10".into(), password: "secret".into() }).unwrap();
+        sender.send(&FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None }).unwrap();
         let pong: serde_json::Value = receiver.receive(HANDSHAKE_TIMEOUT).unwrap();
         assert_eq!(pong["type"], "pong");
     }
@@ -276,7 +278,7 @@ mod tests {
             assert!(matches!(large, Err(ChannelError::Refused("frame too large"))), "{large:?}");
         });
         let Answer::Open { mut sender, .. } = answer.unwrap() else { panic!("not open") };
-        let _ = sender.send(&FromPhone::Login { username: "x".repeat(5000), password: "".into() });
+        let _ = sender.send(&FromPhone::Login { username: "x".repeat(5000), password: "".into(), device: String::new(), key: None });
         drop(side);
 
         let me = identity(&server, CLINIC, 1, 10, 2000);
@@ -289,7 +291,7 @@ mod tests {
         sender.send(&serde_json::json!({ "type": "dropTables" })).unwrap();
         drop(side);
         assert!(!FromPhone::Send { text: String::new(), time_zone: String::new(), photos: Vec::new() }.is_pre_login());
-        assert!(FromPhone::QrRequest.is_pre_login());
+        assert!(FromPhone::QrRequest { key: "00".into() }.is_pre_login());
     }
 
     /// The wire form the phone's client is built from (dev-notes-phase-a.md, "Wire protocol").
@@ -300,6 +302,13 @@ mod tests {
         let ping: Request = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
         assert_eq!(ping, Request { id: 0, frame: FromPhone::Ping });
         assert!(serde_json::from_str::<Request>(r#"{"id":8,"type":"dropTables"}"#).is_err());
+
+        let login = r#"{"type":"login","username":"user10","password":"secret","device":"Pixel","key":null}"#;
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(login).unwrap(),
+            FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: None }
+        );
+        assert_eq!(serde_json::from_str::<FromPhone>(r#"{"type":"qrRequest","key":"0a"}"#).unwrap(), FromPhone::QrRequest { key: "0a".into() });
 
         let failed = ToPhone::Failed { request: 7, message: Message::new("assistant.errors.busy") };
         assert_eq!(
@@ -317,13 +326,15 @@ mod tests {
             status: Status { offline: true, can_create_patients: false, photos: 3, voice: true },
             conversation: None,
             file_offer: None,
+            phone_key: None,
         };
         assert_eq!(
             serde_json::to_value(&connected).unwrap(),
             serde_json::json!({
                 "type": "connected", "fullName": "User 10", "computer": "DESKTOP-TEST", "resumeSecret": "00", "resumed": false,
                 "lastSeq": 0, "lastRequest": 0, "running": [],
-                "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null, "fileOffer": null
+                "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null, "fileOffer": null,
+                "phoneKey": null
             })
         );
         let shown = ToPhone::Assistant { conversation: "0a".into(), event: PhoneEvent::Same(assistant::Event::Working { tool: "create_appointment" }) };

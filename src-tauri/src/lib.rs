@@ -51,6 +51,7 @@ mod phone_files;
 mod phone_frames;
 mod phone_guard;
 mod phone_history;
+mod phone_keys;
 mod phone_link;
 mod phone_media;
 #[cfg(test)]
@@ -2826,6 +2827,22 @@ impl phone_bridge::Host for BridgeHost {
         auth::verify_password(&state.ctx, &info, password)
     }
 
+    fn remember_phone(&self, user_id: &str, device: &phone_keys::Device) -> Option<String> {
+        with_session(&self.0.state::<AuthState>(), |session| {
+            require_user(session, user_id)?;
+            phone_keys::remember(&session.db, user_id, device, clock::now_millis())
+        })
+        .inspect_err(|e| eprintln!("Phone not remembered: {}", e.key))
+        .ok()
+    }
+
+    fn knows_phone(&self, user_id: &str, key: &phone_channel::PhoneKey) -> Result<bool, Message> {
+        with_session(&self.0.state::<AuthState>(), |session| {
+            require_user(session, user_id)?;
+            phone_keys::is_known(&session.db, user_id, key, clock::now_millis())
+        })
+    }
+
     fn mobile_allowed(&self) -> bool {
         with_session(&self.0.state::<AuthState>(), |session| require_fresh(session, roles::MOBILE_USE)).is_ok()
     }
@@ -2956,6 +2973,11 @@ impl phone_bridge::Host for BridgeHost {
 fn send_opening(phone: &phone_bridge::Phone, opening: phone_conversations::Opening) -> (Option<[u8; 16]>, Option<[u8; 16]>) {
     phone.send(phone_channel::ToPhone::Conversation(opening.conversation));
     (opening.let_go, opening.dropped)
+}
+
+/// Whether `session` is still that of `user_id`, whom a phone link was opened for.
+fn require_user(session: &Session, user_id: &str) -> Result<(), Message> {
+    if session.info.user_id == user_id { Ok(()) } else { Err(Message::new(phone_bridge::NOT_OPEN)) }
 }
 
 /// Writes a phone event of `user_id` to their open session's log (mobile RC-9): locked or not. `now` is
@@ -3793,6 +3815,12 @@ mod tests {
     impl phone_bridge::Host for SessionHost {
         fn verify_password(&self, _: &phone_bridge::Wanted, _: &str) -> Result<(), Message> {
             Ok(())
+        }
+        fn remember_phone(&self, _: &str, _: &phone_keys::Device) -> Option<String> {
+            None
+        }
+        fn knows_phone(&self, _: &str, _: &phone_channel::PhoneKey) -> Result<bool, Message> {
+            Ok(true)
         }
         fn mobile_allowed(&self) -> bool {
             true

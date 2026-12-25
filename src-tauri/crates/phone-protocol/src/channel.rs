@@ -35,7 +35,7 @@ use crate::proto::SignedPeerCertificate;
 
 const MAGIC: &[u8; 4] = b"DMOB";
 /// The bridge protocol's version: a phone of another version is told to update (FR-7, AC-59).
-pub const BRIDGE_VERSION: u8 = 3;
+pub const BRIDGE_VERSION: u8 = 4;
 const HELLO_LEN: usize = MAGIC.len() + 1 + 32;
 const READY: u8 = 0;
 /// Nobody is logged in and unlocked here: the phone shows "found, but no account open".
@@ -63,9 +63,12 @@ pub trait ComputerIdentity {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FromPhone {
     /// Method (a): the phone matched `username` with this computer's signed username (RC-1).
-    Login { username: String, password: Password },
-    /// Method (b): show a QR code on this computer for this link.
-    QrRequest,
+    /// `device`: the phone's model, for display. `key`: the phone key it holds already for this computer and colleague,
+    /// which the new one replaces.
+    Login { username: String, password: Password, device: String, key: Option<PhoneKey> },
+    /// Method (b): show a QR code on this computer for this link. Only for a phone that logged in here with the
+    /// password before: `key` is what it got then (`phone_key` of `Connected`).
+    QrRequest { key: PhoneKey },
     /// The scanned code's secret (hex), on the link that asked for it.
     QrSubmit { code: String },
     /// A silent return to the phone's session with its single-use secret (RC-5, FR-19). `last_seq`: the
@@ -166,6 +169,8 @@ pub enum Incoming<T> {
 
 /// The secret of a phone session's next link, in hex.
 pub type ResumeSecret = Password;
+/// The key of a phone that logged in with the password, in hex.
+pub type PhoneKey = Password;
 
 /// A password or another secret the phone sent: never printed (`Debug` hides it) and wiped when dropped.
 #[derive(Clone, PartialEq, Deserialize)]
@@ -201,7 +206,7 @@ impl From<&str> for Password {
 impl FromPhone {
     /// Whether the frame may come before the phone is connected.
     pub fn is_pre_login(&self) -> bool {
-        matches!(self, Self::Login { .. } | Self::QrRequest | Self::QrSubmit { .. } | Self::Resume { .. })
+        matches!(self, Self::Login { .. } | Self::QrRequest { .. } | Self::QrSubmit { .. } | Self::Resume { .. })
     }
 }
 
@@ -441,11 +446,12 @@ mod tests {
         (connect(TcpStream::connect(address).unwrap(), &public, 1000, version, Instant::now() + HANDSHAKE_TIMEOUT), Side(Some(side)))
     }
 
-    /// SEC D-4: a password never reaches a log through `{:?}`.
+    /// SEC D-4: a password or phone key never reaches a log through `{:?}`.
     #[test]
     fn a_password_is_never_printed() {
-        let login = FromPhone::Login { username: "user10".into(), password: "secret".into() };
+        let login = FromPhone::Login { username: "user10".into(), password: "secret".into(), device: "Pixel".into(), key: Some("secret".into()) };
         assert!(!format!("{login:?}").contains("secret"));
+        assert!(!format!("{:?}", FromPhone::QrRequest { key: "secret".into() }).contains("secret"));
     }
 
     /// RC-6: a device sending one byte at a time is cut off at the deadline, not kept per byte.
@@ -479,11 +485,11 @@ mod tests {
             let (mut sender, mut receiver) = accepted.unwrap();
             sender.send(&welcome()).unwrap();
             while !receiver.wait(Duration::from_millis(20)).unwrap() {}
-            assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::QrRequest);
+            assert_eq!(receiver.receive::<FromPhone>(HANDSHAKE_TIMEOUT).unwrap(), FromPhone::Ping);
         });
         let Answer::Open { mut sender, .. } = answer.unwrap() else { panic!("not open") };
         thread::sleep(Duration::from_millis(60));
-        let sealed = sender.cipher.seal(&serde_json::to_vec(&FromPhone::QrRequest).unwrap());
+        let sealed = sender.cipher.seal(&serde_json::to_vec(&FromPhone::Ping).unwrap());
         let frame = [u32::try_from(sealed.len()).unwrap().to_be_bytes().as_slice(), &sealed].concat();
         let (first, rest) = frame.split_at(6);
         std::io::Write::write_all(&mut sender.stream, first).unwrap();

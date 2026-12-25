@@ -207,6 +207,10 @@ impl Clinic {
         }
     }
 
+    fn forget_phones(&self) {
+        self.session.lock().unwrap().as_ref().unwrap().db.execute("DELETE FROM phone_keys", []).unwrap();
+    }
+
     fn appointments(&self) -> i64 {
         let guard = self.session.lock().unwrap();
         let db = &guard.as_ref().unwrap().db;
@@ -217,6 +221,12 @@ impl Clinic {
 impl phone_bridge::Host for TestHost {
     fn verify_password(&self, _: &phone_bridge::Wanted, password: &str) -> Result<(), Message> {
         if password == PASSWORD { Ok(()) } else { Err(Message::new(auth::WRONG_PASSWORD)) }
+    }
+    fn remember_phone(&self, user_id: &str, device: &phone_keys::Device) -> Option<String> {
+        self.clinic.with_live(|session, _| phone_keys::remember(&session.db, user_id, device, clock::now_millis())).ok()
+    }
+    fn knows_phone(&self, user_id: &str, key: &phone_channel::PhoneKey) -> Result<bool, Message> {
+        self.clinic.with_live(|session, _| phone_keys::is_known(&session.db, user_id, key, clock::now_millis()))
     }
     fn mobile_allowed(&self) -> bool {
         self.mobile_allowed.load(Ordering::SeqCst)
@@ -366,8 +376,9 @@ fn serve(installation: u8) -> Served {
 
 /// What the colleague does at a computer, for the phone's QR tests: `new` starts another computer and answers
 /// its port; `code`, `cancel`, `lock`, `unlock`, `role` (takes `mobile.use` away), `slow` (each request waits
-/// this many milliseconds first) and `appointments` (how many there are) are for the computer of that port, as are
-/// those about files: `file` answers how the newest `fromPhone` or `toPhone` file stands, as JSON (`null`: none yet);
+/// this many milliseconds first), `forget` (every phone that logged in with the password) and `appointments`
+/// (how many there are) are for the computer of that port, as are those about files: `file` answers how the
+/// newest `fromPhone` or `toPhone` file stands, as JSON (`null`: none yet);
 /// `offer` sends the phone the file at the path that follows; `save` saves the asked file as that path; `end` declines
 /// or stops the newest `fromPhone` or `toPhone` file; `nofiles` takes `mobile.files` away. `offer` and `save` answer the
 /// key of what went wrong, or nothing.
@@ -411,6 +422,7 @@ fn command(computers: &Mutex<Vec<Served>>, line: &str) -> String {
         }
         "role" => computer.host.mobile_allowed.store(false, Ordering::SeqCst),
         "slow" => computer.host.slow_ms.store(words.next().and_then(|ms| ms.parse().ok()).expect("milliseconds"), Ordering::SeqCst),
+        "forget" => computer.host.clinic.forget_phones(),
         "appointments" => return computer.host.clinic.appointments().to_string(),
         _ => panic!("unknown command"),
     }

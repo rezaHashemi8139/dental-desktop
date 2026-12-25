@@ -648,6 +648,14 @@ const MIGRATIONS: &[Migration] = &[
     // 42: the payment an assistant action recorded or removed, and its amount (assistant_history.rs). Financial: local only.
     // Checks the columns first, as 41 does, so that running it again adds nothing.
     Migration::Code(assistant_payment_columns),
+    // 43: the phones that logged in here with the password (phone_keys.rs). Local only.
+    Migration::Sql("CREATE TABLE IF NOT EXISTS phone_keys (
+        key_hash     BLOB PRIMARY KEY,   -- SHA-256 of the phone's random key, 32 bytes; the key itself is not kept
+        user_id      BLOB NOT NULL,      -- the colleague it logged in as (users.id)
+        device_name  TEXT NOT NULL,      -- as the phone calls itself, for display only
+        created_at   INTEGER NOT NULL,   -- unix milliseconds
+        last_used_at INTEGER NOT NULL    -- unix milliseconds
+    );"),
 ];
 
 fn assistant_payment_columns(db: &Connection) -> rusqlite::Result<()> {
@@ -803,6 +811,7 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "ai_conversations",
     "ai_messages",
     "ai_actions",
+    "phone_keys",
 ];
 
 /// The schema version this app writes: how many migrations it has.
@@ -818,7 +827,7 @@ pub fn schema_version(conn: &Connection, schema: &str) -> rusqlite::Result<i64> 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let mut applied = schema_version(conn, "main")?;
     // A test database of a development build whose own changes were numbered 38 and 39 before they were
-    // merged (D-072): without the real 38 it runs again from there. The steps 38 to 42 only add what is missing.
+    // merged (D-072): without the real 38 it runs again from there. The steps 38 to 43 only add what is missing.
     // Only those two numbers: a later version never goes back.
     if (BEFORE_APPOINTMENT_STATUS + 1..=BEFORE_APPOINTMENT_STATUS + 2).contains(&applied) && !has_appointment_status(conn)? {
         applied = BEFORE_APPOINTMENT_STATUS;
