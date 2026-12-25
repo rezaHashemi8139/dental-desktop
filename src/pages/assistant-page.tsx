@@ -55,7 +55,7 @@ import {
   type ClashView,
   type SlotView,
 } from "@/lib/assistant-chat";
-import { photoData, sortFiles } from "@/lib/assistant-photo";
+import { photoData, sortFiles, type Photo } from "@/lib/assistant-photo";
 import { MAX_MESSAGE_CHARS, STOPPED, withTranscript, type VoiceClip } from "@/lib/assistant-voice";
 import { attachedConversation, onPhoneConversation, onPhoneDeleted } from "@/lib/mobile";
 import type { Patient as SavedPatient } from "@/lib/patients";
@@ -65,7 +65,7 @@ import { usePhotos } from "@/lib/use-photos";
 import { useVoiceClip } from "@/lib/use-voice-clip";
 import { cn } from "@/lib/utils";
 import { ACCESS_LINE_ID, AccessBar, AccessLineText, DisclosureDialog, OffBand } from "@/components/assistant-access";
-import { AttachButton, PhotoStrip } from "@/components/assistant-attachments";
+import { AttachButton, PhotoStrip, SentPhotos } from "@/components/assistant-attachments";
 import { CardFrame, OnPhone, Patient, PatientFile, TIME, Undo, type CardActions } from "@/components/assistant-card-parts";
 import { ConversationList, FoldedConversations, useFoldedList, type ConversationListProps } from "@/components/assistant-conversations";
 import { MemberFormCard } from "@/components/assistant-member-card";
@@ -294,6 +294,8 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   const tooManyPhotos = () =>
     setError({ key: "assistant.photo.errors.limit", params: { max: new Intl.NumberFormat(language.code).format(maxPhotos) } });
   const photos = usePhotos(maxPhotos, tooManyPhotos, setError);
+  // The photos of the message being sent, for its line in the chat.
+  const sentPhotos = useRef<Photo[]>([]);
   const [dragging, setDragging] = useState(false);
   const { clear: clearPhotos } = photos;
   const noPhotos = nothingToSend || maxPhotos === 0;
@@ -413,7 +415,8 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
         // Its first message puts a new conversation into the list.
         reload();
       }
-      setChat((state) => applyEvent(state, event));
+      const shown = event.kind === "sent" ? { ...event, photos: sentPhotos.current } : event;
+      setChat((state) => applyEvent(state, shown));
     }).then((stop) => {
       if (gone) stop();
       else unlisten = stop;
@@ -480,7 +483,10 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   async function send() {
     if (!sendable) return;
     const id = await conversation();
-    if (id) await run(() => sendMessage(id, message, photos.photos.map(photoData), calendar, language.code));
+    if (!id) return;
+    sentPhotos.current = photos.photos;
+    await run(() => sendMessage(id, message, photos.photos.map(photoData), calendar, language.code));
+    sentPhotos.current = [];
   }
 
   const attachable = (maxPhotos > 0 || voiceUsable) && !nothingToSend && !chat.ended && !running && !locked && voice.state.kind === "none";
@@ -756,7 +762,7 @@ function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | nu
     case "user":
       return (
         <div className="ms-auto flex max-w-[85%] flex-col gap-1 rounded-lg bg-muted px-3 py-2 text-sm">
-          {item.images > 0 && <PhotoCount count={item.images} />}
+          {item.photos.length > 0 ? <SentPhotos photos={item.photos} /> : item.images > 0 && <PhotoCount count={item.images} />}
           {item.text && <p className="whitespace-pre-wrap">{item.text}</p>}
         </div>
       );
@@ -796,7 +802,7 @@ function ChatLine({ item, actions }: { item: ChatItem; actions: CardActions | nu
   }
 }
 
-/** The number of photos: all that is kept of the photos of a message (FR-13). */
+/** The number of photos: all that the history keeps of the photos of a message (FR-13). */
 function PhotoCount({ count }: { count: number }) {
   const { t } = useTranslation();
   const { language } = useLanguage();

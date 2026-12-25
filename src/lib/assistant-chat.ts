@@ -1,3 +1,4 @@
+import type { Photo } from "@/lib/assistant-photo";
 import type { MedicalAlert } from "@/lib/medical-alerts";
 import type { PaymentKind, PaymentMethod } from "@/lib/payments";
 
@@ -133,8 +134,8 @@ export type AssistantCard =
   | { type: "timeChoice"; options: string[] };
 
 export type AssistantEvent =
-  /** `images`: how many photos went with it; not there for none. */
-  | { kind: "sent"; text: string; images?: number }
+  /** `images`: how many photos went with it; not there for none. `photos`: added by the page that sent them, never by Rust. */
+  | { kind: "sent"; text: string; images?: number; photos?: Photo[] }
   | { kind: "working"; tool: string }
   | { kind: "card"; callId: string; card: AssistantCard }
   | { kind: "text"; text: string }
@@ -143,8 +144,8 @@ export type AssistantEvent =
 
 /** One line of the conversation as the page shows it. */
 export type ChatItem =
-  /** Of the photos only the number is kept (FR-13). */
-  | { id: number; kind: "user"; text: string; images: number }
+  /** Of the photos only the number is kept (FR-13); `photos` is empty once the conversation is read from the history. */
+  | { id: number; kind: "user"; text: string; images: number; photos: Photo[] }
   | { id: number; kind: "assistant"; text: string }
   | { id: number; kind: "card"; callId: string; card: AssistantCard }
   | { id: number; kind: "notice"; key: string; retry: boolean }
@@ -169,7 +170,7 @@ export function applyEvent(state: ChatState, event: AssistantEvent): ChatState {
   const next = { ...state, nextId: id + 1 };
   switch (event.kind) {
     case "sent":
-      return { ...next, items: [...state.items, { id, kind: "user", text: event.text, images: event.images ?? 0 }] };
+      return { ...next, items: [...state.items, { id, kind: "user", text: event.text, images: event.images ?? 0, photos: event.photos ?? [] }] };
     case "text":
       return { ...next, working: null, items: [...state.items, { id, kind: "assistant", text: event.text }] };
     case "working":
@@ -211,7 +212,7 @@ export function fromStored(messages: { kind: string; text: string; images: numbe
   const items: ChatItem[] = messages.map((message, index) => {
     const id = index + 1;
     if (message.kind === "card") return { id, kind: "past", tool: message.tool, outcome: message.outcome };
-    if (message.kind === "user") return { id, kind: "user", text: message.text, images: message.images };
+    if (message.kind === "user") return { id, kind: "user", text: message.text, images: message.images, photos: [] };
     return { id, kind: "assistant", text: message.text };
   });
   return { ...EMPTY_CHAT, items, nextId: items.length + 1 };

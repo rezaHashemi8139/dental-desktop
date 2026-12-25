@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { LoaderCircleIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useLanguage } from "@/i18n/use-language";
-import { PHOTO_TYPES } from "@/lib/assistant-photo";
+import { PHOTO_TYPES, type Photo } from "@/lib/assistant-photo";
 import { AUDIO_FILES } from "@/lib/assistant-voice";
 import type { PhotosControl } from "@/lib/use-photos";
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,26 @@ export function AttachButton({ photos, audio, disabled, onFiles }: AttachButtonP
         }}
       />
     </>
+  );
+}
+
+/** The photos of a sent message, small, inside it. */
+export function SentPhotos({ photos }: { photos: Photo[] }) {
+  const { t } = useTranslation();
+  const { language } = useLanguage();
+  return (
+    <ul className="flex flex-wrap gap-1.5">
+      {photos.map((photo, index) => (
+        <li key={photo.id} className="size-24 overflow-hidden rounded-lg border">
+          <img
+            src={photo.url}
+            alt={t("assistant.photo.item", { number: new Intl.NumberFormat(language.code).format(index + 1) })}
+            className="size-full object-cover"
+            draggable={false}
+          />
+        </li>
+      ))}
+    </ul>
   );
 }
 

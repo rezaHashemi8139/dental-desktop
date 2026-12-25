@@ -54,6 +54,11 @@ describe("applyEvent", () => {
     assert.deepEqual(state.items[0], { id: 3, kind: "card", callId: "c2", card: done });
   });
 
+  test("a message shows the photos the page sent with it", () => {
+    const photos = [{ id: 1, url: "data:image/jpeg;base64,/9j/AA==" }];
+    assert.deepEqual(run([{ kind: "sent", text: "", images: 1, photos }]).items, [{ id: 1, kind: "user", text: "", images: 1, photos }]);
+  });
+
   test("undo cards never replace each other", () => {
     const state = run([
       { kind: "card", callId: "undo", card: { type: "cancelled", action: "undo" } },
@@ -150,11 +155,11 @@ describe("fromStored", () => {
       { kind: "assistant", text: "انجام شد", images: 0, tool: "", outcome: "" },
     ]);
     assert.deepEqual(state.items, [
-      { id: 1, kind: "user", text: "سلام", images: 2 },
+      { id: 1, kind: "user", text: "سلام", images: 2, photos: [] },
       { id: 2, kind: "past", tool: "create_appointment", outcome: "succeeded" },
       { id: 3, kind: "assistant", text: "انجام شد" },
     ]);
     const next = applyEvent(state, { kind: "sent", text: "x" }).items;
-    assert.deepEqual(next[next.length - 1], { id: 4, kind: "user", text: "x", images: 0 });
+    assert.deepEqual(next[next.length - 1], { id: 4, kind: "user", text: "x", images: 0, photos: [] });
   });
 });
