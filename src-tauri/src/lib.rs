@@ -38,7 +38,9 @@ mod medical_alerts;
 mod member_queue;
 mod members;
 mod message;
+mod name_match;
 mod network_time;
+mod paging;
 mod patients;
 mod payments;
 mod peer_identity;
@@ -267,18 +269,22 @@ fn sync_now(app: AppHandle) {
 }
 
 /// A page of the patients (see patients::list_patients), those with an appointment in
-/// [day_start, day_end) (unix milliseconds) first if the role may see appointments.
+/// [day_start, day_end) (unix milliseconds) first if the role may see appointments, and
+/// those who owe something marked if it may see finances.
 #[tauri::command]
 fn list_patients(
     state: State<'_, AuthState>,
     query: String,
     page: u32,
+    page_size: u32,
     day_start: i64,
     day_end: i64,
 ) -> Result<patients::PatientPage, Message> {
     with_permission(&state, roles::PATIENTS_VIEW, |session| {
         let day = roles::can(&session.info, roles::APPOINTMENTS_VIEW).then_some(day_start..day_end);
-        patients::list_patients(&session.db, &query, page, day)
+        let mut listed = patients::list_patients(&session.db, &query, page, page_size, day)?;
+        payments::mark_debtors(&session.db, &session.info, &mut listed.patients)?;
+        Ok(listed)
     })
 }
 
@@ -699,8 +705,13 @@ fn list_suppliers(state: State<'_, AuthState>, query: String) -> Result<Vec<supp
 
 /// Page `page` (from 1) of the clinic's suppliers matching `query`.
 #[tauri::command]
-fn supplier_page(state: State<'_, AuthState>, query: String, page: u32) -> Result<suppliers::SupplierPage, Message> {
-    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::page(&session.db, &query, page))
+fn supplier_page(
+    state: State<'_, AuthState>,
+    query: String,
+    page: u32,
+    page_size: u32,
+) -> Result<suppliers::SupplierPage, Message> {
+    with_permission(&state, roles::SUPPLIERS_VIEW, |session| suppliers::page(&session.db, &query, page, page_size))
 }
 
 /// Adds a supplier typed here (no `id`), or changes one; the next sync sends it.
@@ -4012,16 +4023,11 @@ mod tests {
         }
     }
 
-    /// The outcomes of the phone events in the log, oldest first.
+    /// The outcomes of the recorded phone events, also those the log view leaves out, in alphabetical order.
     fn phone_events(session: &Session) -> Vec<String> {
-        let mut events: Vec<_> = assistant_history::list_actions(&session.db, 0, false, false)
-            .unwrap()
-            .into_iter()
-            .filter(|row| row.tool == assistant_history::PHONE_EVENT)
-            .map(|row| row.outcome)
-            .collect();
-        events.sort();
-        events
+        let mut statement = session.db.prepare("SELECT outcome FROM ai_actions WHERE tool = ?1 ORDER BY outcome").unwrap();
+        let events = statement.query_map([assistant_history::PHONE_EVENT], |row| row.get(0)).unwrap();
+        events.collect::<rusqlite::Result<_>>().unwrap()
     }
 
     /// SEC B-2, DBA-021 finding 1 (AC-69, AC-70): however a login ends, the phone ends first, with the
@@ -4117,7 +4123,7 @@ mod tests {
         assert_eq!(origin(Caller::Desktop), assistant_history::ORIGIN_PHONE);
     }
 
-    /// Every phone event has its text in the log view.
+    /// Every phone event has its text.
     #[test]
     fn every_phone_event_has_a_text() {
         use phone_bridge::{Event, Method};

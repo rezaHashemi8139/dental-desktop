@@ -364,7 +364,8 @@ pub struct LoggedAction {
 }
 
 /// The log, newest first. Patient names only `with_names` (the viewer has `patients.view`), and
-/// amounts only `with_amounts` (`finance.view`).
+/// amounts only `with_amounts` (`finance.view`). Phone connections and QR codes are recorded but not
+/// listed; of the phone events only a blocked login and the files are.
 pub fn list_actions(db: &Connection, page: u32, with_names: bool, with_amounts: bool) -> Result<Vec<LoggedAction>, Message> {
     let offset = (i64::from(page.max(1)) - 1) * PAGE_SIZE;
     let mut statement = db
@@ -376,11 +377,12 @@ pub fn list_actions(db: &Connection, page: u32, with_names: bool, with_amounts: 
              FROM ai_actions a
              LEFT JOIN users u ON u.id = a.user_id
              LEFT JOIN patients p ON p.id = a.patient_id
+             WHERE a.tool <> ?5 OR a.outcome IN ('password_locked', 'file_received', 'file_sent')
              ORDER BY a.recorded_at DESC, a.id LIMIT ?1 OFFSET ?2",
         )
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![PAGE_SIZE, offset, with_names, with_amounts], |row| {
+        .query_map(params![PAGE_SIZE, offset, with_names, with_amounts, PHONE_EVENT], |row| {
             Ok(LoggedAction {
                 recorded_at: row.get(0)?,
                 colleague: row.get(1)?,
@@ -608,8 +610,11 @@ mod tests {
         assert_eq!(listed.iter().map(|c| c.origin.as_str()).collect::<Vec<_>>(), ["desktop", "phone", "desktop"]);
         assert!(listed.iter().all(|c| ORIGINS.contains(&c.origin.as_str())));
 
-        record_action(&db, &ActionRow { turn: None, user_id: A, tool: PHONE_EVENT, outcome: "connected_password", confirmed: false, patient_id: None, appointment_id: None, scheduled_at: None, payment: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_PHONE }, 5).unwrap();
+        for outcome in ["connected_password", "qr_issued", "disconnected_phone", "file_sent"] {
+            record_action(&db, &ActionRow { turn: None, user_id: A, tool: PHONE_EVENT, outcome, confirmed: false, patient_id: None, appointment_id: None, scheduled_at: None, payment: None, clash_warning: false, check_not_run: false, missing_permission: "", origin: ORIGIN_PHONE }, 5).unwrap();
+        }
         let logged = list_actions(&db, 1, true, false).unwrap();
+        assert_eq!(logged.iter().map(|row| row.outcome.as_str()).collect::<Vec<_>>(), ["file_sent"], "connections and QR codes are not listed");
         assert_eq!((logged[0].tool.as_str(), logged[0].origin.as_str(), logged[0].patient_name.as_deref()), (PHONE_EVENT, ORIGIN_PHONE, None));
     }
 }

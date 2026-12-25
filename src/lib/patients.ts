@@ -156,6 +156,8 @@ export interface PatientHistory {
 export interface ListedPatient extends Patient {
   /** Their earliest appointment today (unix milliseconds); null for none, or if the role may not see appointments. */
   appointmentAt: number | null;
+  /** Whether they owe the clinic something; always false if the role may not see finances. */
+  owes: boolean;
 }
 
 /** One page of the patient list. */
@@ -163,18 +165,22 @@ export interface PatientPage {
   patients: ListedPatient[];
   /** Matching patients on every page. */
   total: number;
+  pageSize: number;
+  /** Nobody matches the query: these have a name similar to it. */
+  similar: boolean;
 }
 
 /**
  * Page `page` (from 1) of the patients whose name, identification code, phone or
- * landline contains `query` (all if empty); PATIENT_PAGE_SIZE per page. Those with an
+ * landline contains `query` (all if empty), `pageSize` per page. Those with an
  * appointment today come first, by its time, if the role may see appointments; the others by name.
  */
-export function listPatients(query = "", page = 1): Promise<PatientPage> {
+export function listPatients(query = "", page = 1, pageSize = 20): Promise<PatientPage> {
   const today = localIsoDate(Date.now());
   return invoke<PatientPage>("list_patients", {
     query,
     page,
+    pageSize,
     dayStart: atLocalTime(today, "00:00"),
     dayEnd: atLocalTime(nextIsoDay(today), "00:00"),
   });
@@ -245,8 +251,6 @@ export function useLocalUsers(userId: string | undefined): LocalUser[] {
   return users;
 }
 
-/** Patients per page of the list (LIST_PAGE_SIZE in src-tauri/src/patients.rs). */
-export const PATIENT_PAGE_SIZE = 20;
 
 /**
  * A patient's treatments in every clinic. Needs an online session; the server

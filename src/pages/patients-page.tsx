@@ -6,9 +6,7 @@ import {
   HandCoinsIcon,
   LoaderCircleIcon,
   SearchIcon,
-  StethoscopeIcon,
   UserPlusIcon,
-  WalletIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -20,12 +18,12 @@ import {
   BLOOD_TYPE_SYMBOLS,
   formatFileNumber,
   listPatients,
-  PATIENT_PAGE_SIZE,
   useLocalUsers,
   type Patient,
   type PatientPage,
 } from "@/lib/patients";
 import { useAppointmentsRevision } from "@/lib/appointments";
+import { usePageSize } from "@/lib/page-size";
 import { useSyncStatus } from "@/lib/sync";
 import { AppointmentDialog } from "@/components/appointment-dialog";
 import { ListPagination } from "@/components/list-pagination";
@@ -62,7 +60,7 @@ type Shortcut = { kind: "appointment" | "payment"; patient: Patient };
  * /patients: the clinic's patients on this computer, those with an appointment today
  * first, by its time, then the others by name; a page at a time,
  * as a table of file number, name, identification code and mobile number; searched
- * by any of them. A row opens the patient; its shortcuts open their records, or book an
+ * by any of them. A row opens the patient; its shortcuts book an
  * appointment or record a payment right here. Works offline; new ones are
  * synced by Rust.
  */
@@ -73,6 +71,7 @@ export function PatientsPage() {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePageSize("patients");
   // The page shown, with its number: `page` moves first, while the next one loads.
   const [list, setList] = useState<(PatientPage & { page: number }) | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
@@ -85,6 +84,8 @@ export function PatientsPage() {
   const { lastSyncedAt } = useSyncStatus();
   // And after booking an appointment from a row: today's come first.
   const appointmentsRevision = useAppointmentsRevision();
+  // And after recording a payment from a row: it may settle a debt.
+  const [paymentsRevision, setPaymentsRevision] = useState(0);
   // The query last searched: only typing waits before searching, turning a page does not.
   const searched = useRef(query);
 
@@ -93,11 +94,11 @@ export function PatientsPage() {
     const timer = setTimeout(
       () => {
         searched.current = query;
-        listPatients(query, page).then(
+        listPatients(query, page, pageSize).then(
           (result) => {
             if (!current) return;
             // The list shrank (e.g. after a sync) and this page is past its end: show the last one.
-            const lastPage = Math.max(1, Math.ceil(result.total / PATIENT_PAGE_SIZE));
+            const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
             if (page > lastPage) {
               setPage(lastPage);
               return;
@@ -114,7 +115,7 @@ export function PatientsPage() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, page, lastSyncedAt, appointmentsRevision]);
+  }, [query, page, pageSize, lastSyncedAt, appointmentsRevision, paymentsRevision]);
 
   return (
     <Card className="w-full max-w-5xl">
@@ -162,6 +163,7 @@ export function PatientsPage() {
           <p className="py-2 text-sm text-muted-foreground">{query.trim() ? t("patients.noResults") : t("patients.empty")}</p>
         ) : (
           <>
+            {list.similar && <p className="text-sm text-amber-700 dark:text-amber-400">{t("patients.similar")}</p>}
             <div className="@container overflow-x-auto rounded-lg border">
               {/* Never narrower than the names: a narrower window scrolls the table instead. */}
               <table className={`grid w-full min-w-min text-sm ${COLUMNS}`}>
@@ -188,13 +190,16 @@ export function PatientsPage() {
                       <td className="px-3 py-2.5">
                         {/* In a narrow table the appointment goes under the name, leaving the other columns their room. */}
                         <span className="flex flex-col items-start gap-x-2 gap-y-0.5 @3xl:flex-row @3xl:items-center">
-                          <Link
-                            to="/patients/$patientId"
-                            params={{ patientId: patient.id }}
-                            className="block rounded-sm text-base font-medium whitespace-nowrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                          >
-                            {patient.firstName} {patient.lastName}
-                          </Link>
+                          <span className="flex items-center gap-2">
+                            <Link
+                              to="/patients/$patientId"
+                              params={{ patientId: patient.id }}
+                              className="block rounded-sm text-base font-medium whitespace-nowrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                            >
+                              {patient.firstName} {patient.lastName}
+                            </Link>
+                            {patient.owes && <Badge variant="destructive">{t("patients.owes")}</Badge>}
+                          </span>
                           {patient.appointmentAt !== null && (
                             <Badge variant="secondary">
                               {t("appointments.todayAt", { time: formatDate(patient.appointmentAt, { timeStyle: "short" }) })}
@@ -217,20 +222,6 @@ export function PatientsPage() {
                       </td>
                       <td className={`py-2.5 ${COMPACT_PADDING}`}>
                         <span className="flex items-center justify-end gap-1.5">
-                          {can(session, "treatments.view") && (
-                            <RowShortcut
-                              icon={StethoscopeIcon}
-                              label={t("patients.records.treatments.title")}
-                              onClick={() => navigate({ to: "/patients/$patientId/treatments", params: { patientId: patient.id } })}
-                            />
-                          )}
-                          {can(session, "finance.view") && (
-                            <RowShortcut
-                              icon={WalletIcon}
-                              label={t("patients.records.finance.title")}
-                              onClick={() => navigate({ to: "/patients/$patientId/finance", params: { patientId: patient.id } })}
-                            />
-                          )}
                           {can(session, "finance.record") && (
                             <RowShortcut
                               icon={HandCoinsIcon}
@@ -256,10 +247,11 @@ export function PatientsPage() {
             </div>
             <ListPagination
               page={list.page}
-              pageSize={PATIENT_PAGE_SIZE}
+              pageSize={list.pageSize}
               total={list.total}
               shown={list.patients.length}
               onPageChange={setPage}
+              onPageSizeChange={setPageSize}
             />
           </>
         )}
@@ -280,7 +272,10 @@ export function PatientsPage() {
           patientId={shortcut.patient.id}
           patientName={`${shortcut.patient.firstName} ${shortcut.patient.lastName}`}
           kind="payment"
-          onSaved={() => setShortcut(null)}
+          onSaved={() => {
+            setShortcut(null);
+            setPaymentsRevision((revision) => revision + 1);
+          }}
         />
       )}
       {session && shortcut?.kind === "appointment" && (

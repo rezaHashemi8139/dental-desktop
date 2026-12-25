@@ -20,6 +20,7 @@ use serde_json::json;
 
 use crate::auth::SessionInfo;
 use crate::message::Message;
+use crate::paging;
 use crate::patients::contains_pattern;
 use crate::payments::{check_reference, is_valid_amount, MAX_AMOUNT, METHODS};
 use crate::roles::{self, EXPENSES_MANAGE_ALL};
@@ -51,7 +52,6 @@ const MONEY_DECIMALS: i32 = 2;
 /// Differences smaller than this are rounding, not money.
 const MONEY_EPSILON: f64 = 0.005;
 /// Invoices per page of the list.
-const PAGE_SIZE: i64 = 50;
 
 fn err(key: &str) -> Message {
     Message::new(key)
@@ -442,6 +442,9 @@ pub struct InvoiceFilter {
     /// From 1; 0 means 1.
     #[serde(default)]
     pub page: u32,
+    /// Rows per page (paging.rs).
+    #[serde(default)]
+    pub page_size: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -472,7 +475,7 @@ pub fn list(db: &Connection, filter: &InvoiceFilter) -> Result<InvoicePage, Mess
             |row| row.get(0),
         )
         .map_err(internal)?;
-    let offset = (i64::from(filter.page.max(1)) - 1) * PAGE_SIZE;
+    let (limit, offset) = paging::limits(filter.page, filter.page_size);
     let mut statement = db
         .prepare(&format!(
             "SELECT {} FROM {FROM} {where_clause} ORDER BY i.issued_at DESC, i.number DESC LIMIT ?5 OFFSET ?6",
@@ -480,10 +483,10 @@ pub fn list(db: &Connection, filter: &InvoiceFilter) -> Result<InvoicePage, Mess
         ))
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![supplier, filter.open_only, pattern, query, PAGE_SIZE, offset], summary_from_row)
+        .query_map(params![supplier, filter.open_only, pattern, query, limit, offset], summary_from_row)
         .map_err(internal)?;
     let invoices = rows.collect::<rusqlite::Result<_>>().map_err(internal)?;
-    Ok(InvoicePage { invoices, total, page_size: PAGE_SIZE })
+    Ok(InvoicePage { invoices, total, page_size: limit })
 }
 
 // ---------------------------------------------------------------------------

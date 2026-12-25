@@ -112,6 +112,7 @@ export interface InvoiceFilter {
   query?: string;
   /** From 1. */
   page?: number;
+  pageSize?: number;
 }
 
 export interface InvoicePage {

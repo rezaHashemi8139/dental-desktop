@@ -44,9 +44,13 @@ export type ClashView =
     }
   | { kind: "patient"; slot: SlotView };
 
+/** What a chooser asks: which of several with the name, or whether one with a similar name was meant. */
+export type ChooserQuestion = "whichPatient" | "meantPatient" | "meantDoctor";
+
 /** A chooser row (FR-21); with a booking request it books in one click (T6). */
 export interface ChooserRow {
   token: string;
+  /** For meantDoctor the doctor, with a name alone. */
   patient: PatientView;
   booking: SlotView | null;
   /** Keys under assistant.reasons: this row's local warnings. */
@@ -96,7 +100,7 @@ export type AssistantCard =
   | { type: "appointments"; rows: AppointmentView[]; tooMany: boolean }
   | { type: "notFound"; firstName: string; lastName: string }
   | { type: "tooMany" }
-  | { type: "chooser"; rows: ChooserRow[]; noneToken: string }
+  | { type: "chooser"; asks: ChooserQuestion; rows: ChooserRow[]; /** null once answered. */ noneToken: string | null }
   | {
       type: "confirm";
       token: string;
@@ -164,8 +168,16 @@ export interface ChatState {
 
 export const EMPTY_CHAT: ChatState = { items: [], working: null, ended: false, nextId: 1 };
 
+/** A pick that books nothing gets no card in return: its chooser is answered once the turn goes on. */
+function closeChoosers(state: ChatState): ChatState {
+  const items = state.items.map((i) => (i.kind === "card" && i.card.type === "chooser" ? { ...i, card: { ...i.card, noneToken: null } } : i));
+  return { ...state, items };
+}
+
 /** Applies one event: a card replaces the earlier card of the same call (a confirmation becoming done). */
-export function applyEvent(state: ChatState, event: AssistantEvent): ChatState {
+export function applyEvent(before: ChatState, event: AssistantEvent): ChatState {
+  // An undo belongs to an earlier turn: a chooser may still wait.
+  const state = event.kind === "card" && event.callId === "undo" ? before : closeChoosers(before);
   const id = state.nextId;
   const next = { ...state, nextId: id + 1 };
   switch (event.kind) {

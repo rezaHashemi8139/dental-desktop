@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { Session } from "@/auth/session";
 import { can } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import type { LocalUser, Patient, Treatment } from "@/lib/patients";
+import type { LocalUser, Treatment } from "@/lib/patients";
 import type { PaymentList } from "@/lib/payments";
 import { useSyncStatus } from "@/lib/sync";
 import type { TreatmentFeeList } from "@/lib/treatment-fees";
@@ -13,16 +13,8 @@ import { cn } from "@/lib/utils";
 import { OWED_CLASS, PAID_CLASS, type MoneyTotal } from "@/components/expense-parts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-/**
- * Pieces shared by the patient pages: src/pages/patient-page.tsx (details,
- * alerts, recording treatments and payments), src/pages/patient-treatments-page.tsx
- * (the treatment record) and src/pages/patient-finance-page.tsx (the financial record).
- */
-
-/** Width and spacing of every patient page. */
-export const PATIENT_PAGE_CLASS = "flex w-full max-w-3xl flex-col gap-4";
+/** Pieces shared by the pages about a patient: src/pages/patient-page.tsx and src/pages/close-visit-page.tsx. */
 
 /**
  * What a patient page shows, read with `load` (keep it stable with useCallback)
@@ -99,7 +91,7 @@ export function TreatmentName({ treatment }: { treatment: NamedTreatment }) {
   );
 }
 
-/** Back to the patient list, or, from one of a patient's records, back to the patient. */
+/** Back to the patient list, or, from closing a visit (`patientId`), back to the patient. */
 export function PatientBackLink({ patientId }: { patientId?: string }) {
   const { t } = useTranslation();
   const icon = <ArrowRightIcon data-icon="inline-start" className="ltr:rotate-180" />;
@@ -120,51 +112,20 @@ export function PatientBackLink({ patientId }: { patientId?: string }) {
   );
 }
 
-/** The top of one of a patient's records: which record, whose, and what can be added to it. */
-export function PatientRecordHeader({
-  icon,
-  title,
-  description,
-  patient,
-  actions,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  patient: Patient;
-  actions: ReactNode;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <CardTitle className="flex items-center gap-2">
-              {icon}
-              {title}
-            </CardTitle>
-            <CardDescription className="font-medium text-foreground">
-              {patient.firstName} {patient.lastName} · {t("patients.fields.identityCode")}:{" "}
-              <span dir="ltr">{patient.identity}</span>
-            </CardDescription>
-            <CardDescription>{description}</CardDescription>
-          </div>
-          <div className="flex flex-wrap gap-2">{actions}</div>
-        </div>
-      </CardHeader>
-    </Card>
-  );
-}
-
-/** What the patient owes, as the finance page's debts card shows it: the parts, then what is left or the patient's credit. */
+/** What the patient owes: the parts (received and refunded apart only if there is a refund), then what is left or the patient's credit. */
 export function useDebtTotals() {
   const { t } = useTranslation();
   return (fees: TreatmentFeeList, payments: PaymentList): { parts: MoneyTotal[]; result: MoneyTotal } => {
-    const { balance, discounted, debt } = payments;
+    const { received, refunded, balance, discounted, debt } = payments;
     return {
       parts: [
         { label: t("debts.totals.fees"), value: fees.total },
+        ...(refunded > 0
+          ? [
+              { label: t("payments.totals.received"), value: received, className: PAID_CLASS },
+              { label: t("payments.totals.refunded"), value: refunded, className: OWED_CLASS },
+            ]
+          : []),
         { label: t("payments.totals.balance"), value: balance, className: PAID_CLASS },
         ...(discounted > 0 ? [{ label: t("payments.totals.discounted"), value: discounted }] : []),
       ],
@@ -227,7 +188,7 @@ export function PatientPageStatus({
   error,
   loading,
 }: {
-  /** The patient, on one of their records; nothing on the patient's own page. */
+  /** The patient, when closing a visit; nothing on the patient's own page. */
   backTo?: string;
   error: RustMessage | null;
   loading: boolean;
@@ -235,7 +196,7 @@ export function PatientPageStatus({
   const { t } = useTranslation();
   if (!error && loading) return <LoadingLine />;
   return (
-    <div className={PATIENT_PAGE_CLASS}>
+    <div className="flex w-full max-w-3xl flex-col gap-4">
       <PatientBackLink patientId={backTo} />
       <Alert variant={error ? "destructive" : "default"}>
         <AlertDescription>{error ? translateMessage(error) : t("patients.errors.notFound")}</AlertDescription>

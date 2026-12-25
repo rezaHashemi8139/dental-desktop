@@ -19,6 +19,7 @@ use crate::auth::SessionInfo;
 use crate::calendar_events;
 use crate::medical_alerts::{self, AlertRecord};
 use crate::message::Message;
+use crate::name_match;
 use crate::person::{compact, search_key};
 use crate::roles;
 
@@ -133,11 +134,23 @@ pub enum ClashView {
 /// and every warning (locale keys under `assistant.reasons`).
 pub type Reason = &'static str;
 
+/// What the chooser asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Asks {
+    /// Several patients have the name.
+    WhichPatient,
+    /// Nobody has the name as written: did the colleague mean one of these?
+    MeantPatient,
+    MeantDoctor,
+}
+
 /// One row of the chooser (FR-21).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChooserRow {
     pub token: String,
+    /// For `Asks::MeantDoctor` the doctor, with a name alone.
     pub patient: PatientView,
     /// With a booking request: the row's booking preview, booked in one click (T6).
     pub booking: Option<SlotView>,
@@ -165,7 +178,7 @@ pub enum Card {
     Appointments { rows: Vec<AppointmentView>, too_many: bool },
     NotFound { first_name: String, last_name: String },
     TooMany,
-    Chooser { rows: Vec<ChooserRow>, none_token: String },
+    Chooser { asks: Asks, rows: Vec<ChooserRow>, none_token: String },
     Confirm {
         token: String,
         action: Action,
@@ -202,7 +215,7 @@ pub enum Card {
 
 /// A card waiting for a click, and what the click does. Bound to everything it was built
 /// from (FR-38): React sends back only the token.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PendingAction {
     /// `chooser`: the booking of a chooser row, whose result names the chosen patient too.
     Create { patient: [u8; 16], doctor: Option<[u8; 16]>, at: i64, checks: Checks, chooser: bool },
@@ -215,6 +228,8 @@ pub enum PendingAction {
     ChooseBook { patient: [u8; 16], doctor: Option<[u8; 16]>, at: i64, checks: Checks },
     /// «هیچ‌کدام».
     ChooseNone,
+    /// An answer to "did you mean": the search's result, and what to show with it.
+    Found { result: serde_json::Value, card: Option<Card> },
     Payment(payment::Pending),
 }
 
@@ -287,6 +302,20 @@ pub fn patient_view(env: &Env, id: &[u8; 16]) -> Result<Option<PatientView>, Mes
     .map_err(internal)
 }
 
+/// A doctor as a chooser row shows them.
+fn doctor_view(id: &[u8; 16], name: String) -> PatientView {
+    PatientView {
+        id: hex::encode(id),
+        first_name: name,
+        last_name: String::new(),
+        father_name: String::new(),
+        file_number: None,
+        birth_date: String::new(),
+        masked_phone: String::new(),
+        next_appointment: None,
+    }
+}
+
 fn doctor_name(db: &Connection, id: Option<&[u8; 16]>) -> Result<String, Message> {
     let Some(id) = id else {
         return Ok(String::new());
@@ -345,6 +374,8 @@ pub struct TurnFacts<'a> {
     pub plain_input: bool,
     /// Patients found as the one strong match of a search in this turn (FR-26.3).
     pub strong: &'a mut HashSet<[u8; 16]>,
+    /// Doctors of the conversation found only by a similar name (name_match.rs).
+    pub guessed_doctors: &'a mut HashSet<[u8; 16]>,
     /// A write already ran in this turn.
     pub wrote: bool,
     pub auto_bookings: u32,
@@ -491,7 +522,7 @@ pub fn run(
             }
             None => Ok(stopped(call_id, ResultStatus::Failed, "not_found", Vec::new())),
         },
-        Call::ListDoctors { name } => list_doctors(env, handles, call_id, name.as_deref()),
+        Call::ListDoctors { name } => list_doctors(env, handles, turn, call_id, name.as_deref()),
         Call::ListPatientAppointments { patient, from, days } => {
             list_patient_appointments(env, handles, call_id, patient, from.as_ref(), *days)
         }
@@ -515,20 +546,35 @@ pub fn needs_sync(call: &Call) -> bool {
     matches!(call, Call::CreateAppointment { .. } | Call::UpdateAppointment { .. })
 }
 
-/// Patients in the order they match: exact first (FR-20).
+/// `name` as a `search_key` without the titles before it; a title alone stays.
+fn untitled_key(name: &str) -> String {
+    let key = search_key(name);
+    let mut words: Vec<&str> = key.split(' ').collect();
+    while words.len() > 1 && TITLES.contains(&words[0]) {
+        words.remove(0);
+    }
+    words.join(" ")
+}
+
+/// What a search for a patient found.
+struct Matches {
+    /// In the order they match, exact ones (true) first (FR-20).
+    patients: Vec<([u8; 16], bool)>,
+    /// Nobody has the name as written, only as a part of a word or a similar one.
+    guessed: bool,
+}
+
+/// The patients with `name`. Similar names only if there are no others.
 fn matching_patients(
     db: &Connection,
     name: &str,
     honorific: Option<Honorific>,
     father: Option<&str>,
-) -> Result<Vec<([u8; 16], bool)>, Message> {
-    let mut words: Vec<String> = search_key(name).split(' ').map(str::to_owned).collect();
-    while words.len() > 1 && TITLES.contains(&words[0].as_str()) {
-        words.remove(0);
-    }
-    let query = compact(&words.join(" "));
+) -> Result<Matches, Message> {
+    let key = untitled_key(name);
+    let query = compact(&key);
     if query.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Matches { patients: Vec::new(), guessed: false });
     }
     let father = father.map(|f| compact(&search_key(f)));
     let mut statement = db.prepare("SELECT id, first_name, last_name, father_name, gender FROM patients ORDER BY last_name, first_name, id").map_err(internal)?;
@@ -537,6 +583,8 @@ fn matching_patients(
         .map_err(internal)?;
     let mut exact = Vec::new();
     let mut partial = Vec::new();
+    let mut similar = Vec::new();
+    let mut guessed = true;
     for row in rows {
         let (id, first, last, father_name, gender) = row.map_err(internal)?;
         let wrong_gender = match honorific {
@@ -547,15 +595,20 @@ fn matching_patients(
         if wrong_gender || father.as_ref().is_some_and(|f| compact(&search_key(&father_name)) != *f) {
             continue;
         }
+        let full_key = search_key(&format!("{first} {last}"));
         let (first, last) = (compact(&search_key(&first)), compact(&search_key(&last)));
         if format!("{first}{last}") == query || format!("{last}{first}") == query {
             exact.push((id, true));
+            guessed = false;
         } else if format!("{first}{last}").contains(&query) || format!("{last}{first}").contains(&query) {
             partial.push((id, false));
+            guessed &= !name_match::has_words(&full_key, &query);
+        } else if name_match::similar(&key, &full_key) {
+            similar.push((id, false));
         }
     }
     exact.extend(partial);
-    Ok(exact)
+    Ok(Matches { patients: if exact.is_empty() { similar } else { exact }, guessed })
 }
 
 /// `name` without the titles before it.
@@ -588,24 +641,26 @@ fn search_patients(
     honorific: Option<Honorific>,
     father: Option<&str>,
 ) -> Result<Outcome, Message> {
-    let found: Vec<([u8; 16], bool)> = match (name, file_number) {
-        (_, Some(number)) => env
-            .db
-            .query_row("SELECT id FROM patients WHERE file_number = ?1", [number], |row| id16(row.get(0)?))
-            .optional()
-            .map_err(internal)?
-            .map(|id| vec![(id, true)])
-            .unwrap_or_default(),
+    let Matches { patients: found, guessed } = match (name, file_number) {
+        (_, Some(number)) => {
+            let id = env
+                .db
+                .query_row("SELECT id FROM patients WHERE file_number = ?1", [number], |row| id16(row.get(0)?))
+                .optional()
+                .map_err(internal)?;
+            Matches { patients: id.map(|id| (id, true)).into_iter().collect(), guessed: false }
+        }
         (Some(name), None) => matching_patients(env.db, name, honorific, father)?,
-        (None, None) => Vec::new(),
+        (None, None) => Matches { patients: Vec::new(), guessed: false },
+    };
+    let user_text = turn.user_text;
+    let not_found = || {
+        let (first_name, last_name) = name.map(|n| own_names(user_text, n)).unwrap_or_default();
+        (json!({ "matches": 0, "candidates": [], "tooMany": false }), Card::NotFound { first_name, last_name })
     };
     if found.is_empty() {
-        let (first_name, last_name) = name.map(|n| own_names(turn.user_text, n)).unwrap_or_default();
-        return Ok(succeeded(
-            call_id,
-            json!({ "matches": 0, "candidates": [], "tooMany": false }),
-            vec![Card::NotFound { first_name, last_name }],
-        ));
+        let (result, card) = not_found();
+        return Ok(succeeded(call_id, result, vec![card]));
     }
     if found.len() > MAX_CANDIDATES {
         return Ok(succeeded(call_id, json!({ "matches": found.len().min(MAX_COUNT), "candidates": [], "tooMany": true }), vec![Card::TooMany]));
@@ -613,6 +668,16 @@ fn search_patients(
     let targets: Vec<Target> = found.iter().map(|(id, _)| Target::Patient(*id)).collect();
     if !handles.has_room_for(&targets) {
         return Ok(Outcome::HandleLimit);
+    }
+    if guessed {
+        let mut people = Vec::new();
+        for (id, _) in &found {
+            let handle = handles.handle(Target::Patient(*id)).map_err(|_| internal("handle limit checked above"))?;
+            let view = patient_view(env, id)?.ok_or_else(|| internal("the patient was just found"))?;
+            people.push((view, json!({ "matches": 1, "candidates": [{ "handle": handle, "match": "exact" }], "tooMany": false })));
+        }
+        let (result, card) = not_found();
+        return Ok(did_you_mean(Asks::MeantPatient, people, PendingAction::Found { result, card: Some(card) }));
     }
     let mut candidates = Vec::new();
     for (id, exact) in &found {
@@ -623,6 +688,20 @@ fn search_patients(
         turn.strong.insert(*only);
     }
     Ok(succeeded(call_id, json!({ "matches": found.len(), "candidates": candidates, "tooMany": false }), Vec::new()))
+}
+
+/// Asks whom the colleague meant: each person with the search's result for them, and what "none of
+/// them" does. A pick is never a strong match, so a booking with it still waits on its own card.
+fn did_you_mean(asks: Asks, people: Vec<(PatientView, serde_json::Value)>, none: PendingAction) -> Outcome {
+    let none_token = token();
+    let mut actions = vec![(none_token.clone(), none)];
+    let mut rows = Vec::new();
+    for (person, result) in people {
+        let token = token();
+        actions.push((token.clone(), PendingAction::Found { result, card: None }));
+        rows.push(ChooserRow { token, patient: person, booking: None, warnings: Vec::new() });
+    }
+    Outcome::Hold { card: Card::Chooser { asks, rows, none_token }, actions }
 }
 
 /// The chooser (FR-21). With a booking (T6) each row also carries its preview, its local
@@ -663,23 +742,51 @@ fn choose_patient(env: &Env, call_id: &str, candidates: &[[u8; 16]], booking: Op
     }
     let none_token = token();
     actions.push((none_token.clone(), PendingAction::ChooseNone));
-    Ok(Outcome::Hold { card: Card::Chooser { rows, none_token }, actions })
+    Ok(Outcome::Hold { card: Card::Chooser { asks: Asks::WhichPatient, rows, none_token }, actions })
 }
 
-fn list_doctors(env: &Env, handles: &mut Handles, call_id: &str, name: Option<&str>) -> Result<Outcome, Message> {
-    let query = name.map(|n| compact(&search_key(n)));
-    let mut matches = Vec::new();
+/// The doctors of the clinic, or those with `name`. If nobody has it as written, the colleague is asked
+/// whether they meant one with a similar name; those are remembered as guesses, so that a booking with
+/// one asks first.
+fn list_doctors(env: &Env, handles: &mut Handles, turn: &mut TurnFacts, call_id: &str, name: Option<&str>) -> Result<Outcome, Message> {
+    let query = name.map(untitled_key);
+    let mut found = Vec::new();
+    let mut similar = Vec::new();
+    let mut guessed = query.is_some();
     for (id, doctor) in booking::doctors(env.db)? {
-        let key = compact(&search_key(&doctor));
-        let strength = match &query {
-            None => "exact",
-            Some(q) if key == *q => "exact",
-            Some(q) if key.contains(q.as_str()) => "partial",
-            Some(_) => continue,
-        };
-        matches.push(json!({ "handle": handles.handle(Target::Doctor(id)).map_err(|_| internal("doctor handles are unlimited"))?, "match": strength }));
+        let key = untitled_key(&doctor);
+        match &query {
+            None => found.push((id, doctor, "exact")),
+            Some(q) if compact(&key).contains(&compact(q)) => {
+                if name_match::has_words(&key, &compact(q)) {
+                    guessed = false;
+                    turn.guessed_doctors.remove(&id);
+                }
+                found.push((id, doctor, if compact(&key) == compact(q) { "exact" } else { "partial" }));
+            }
+            Some(q) if name_match::similar(q, &key) => similar.push((id, doctor, "partial")),
+            Some(_) => {}
+        }
     }
-    matches.truncate(MAX_DOCTORS);
+    if found.is_empty() {
+        found = similar;
+    }
+    found.truncate(MAX_DOCTORS);
+    let mut matches = Vec::new();
+    let mut people = Vec::new();
+    for (id, name, strength) in found {
+        let handle = handles.handle(Target::Doctor(id)).map_err(|_| internal("doctor handles are unlimited"))?;
+        if guessed {
+            turn.guessed_doctors.insert(id);
+            people.push((doctor_view(&id, name), json!({ "matches": 1, "doctors": [{ "handle": handle, "match": "exact" }] })));
+        } else {
+            matches.push(json!({ "handle": handle, "match": strength }));
+        }
+    }
+    if !people.is_empty() {
+        let none = PendingAction::Found { result: json!({ "matches": 0, "doctors": [] }), card: None };
+        return Ok(did_you_mean(Asks::MeantDoctor, people, none));
+    }
     Ok(succeeded(call_id, json!({ "matches": matches.len(), "doctors": matches }), Vec::new()))
 }
 
@@ -788,7 +895,14 @@ fn check_time(env: &Env, call_id: &str, when: &When, doctor: Option<&[u8; 16]>, 
 }
 
 /// The reasons a booking cannot skip its card, in FR-26 order; empty when it may.
-fn auto_reasons(permissions: &[String], turn: &TurnFacts, patient: &[u8; 16], checks: &Checks, freshness: Freshness) -> Vec<Reason> {
+fn auto_reasons(
+    permissions: &[String],
+    turn: &TurnFacts,
+    patient: &[u8; 16],
+    doctor: Option<&[u8; 16]>,
+    checks: &Checks,
+    freshness: Freshness,
+) -> Vec<Reason> {
     let mut reasons = Vec::new();
     if !permissions.iter().any(|p| p == roles::AI_APPOINTMENTS_AUTO_CREATE) {
         reasons.push("noAutoPermission");
@@ -798,6 +912,9 @@ fn auto_reasons(permissions: &[String], turn: &TurnFacts, patient: &[u8; 16], ch
     }
     if !turn.strong.contains(patient) {
         reasons.push("patientNotCertain");
+    }
+    if doctor.is_some_and(|doctor| turn.guessed_doctors.contains(doctor)) {
+        reasons.push("doctorNotCertain");
     }
     reasons.extend(check_reasons(checks, freshness));
     if turn.wrote || turn.auto_bookings >= MAX_AUTO_BOOKINGS {
@@ -853,7 +970,7 @@ fn create(
                 return Ok(Err(None));
             }
             let checks = checks_at(env, tx, patient, doctor.as_ref(), at, None)?;
-            let reasons = auto_reasons(&fresh, turn, patient, &checks, freshness);
+            let reasons = auto_reasons(&fresh, turn, patient, doctor.as_ref(), &checks, freshness);
             Ok(if reasons.is_empty() { Ok(()) } else { Err(Some(reasons)) })
         },
     )?;
@@ -981,7 +1098,7 @@ pub fn confirmation(
         PendingAction::Cancel { appointment } => {
             (Action::Cancel, appointment.patient, Some(appointment), appointment.doctor, appointment.scheduled_at)
         }
-        PendingAction::Choose { .. } | PendingAction::ChooseNone | PendingAction::Payment(_) => return Err(internal("not a booking")),
+        PendingAction::Choose { .. } | PendingAction::ChooseNone | PendingAction::Found { .. } | PendingAction::Payment(_) => return Err(internal("not a booking")),
     };
     let checks = match kind {
         Action::Cancel => Checks::default(),
@@ -1068,7 +1185,7 @@ pub fn confirm(
         PendingAction::ChooseBook { patient, doctor, at, checks } => (Write::Create { patient, doctor, at }, Action::Create, checks, true),
         PendingAction::Move { appointment, doctor, at, checks } => (Write::Move { appointment, doctor, at }, Action::Move, checks, false),
         PendingAction::Cancel { appointment } => (Write::Cancel { appointment }, Action::Cancel, Checks::default(), false),
-        PendingAction::Choose { .. } | PendingAction::ChooseNone | PendingAction::Payment(_) => return Err(internal("not a booking")),
+        PendingAction::Choose { .. } | PendingAction::ChooseNone | PendingAction::Found { .. } | PendingAction::Payment(_) => return Err(internal("not a booking")),
     };
     let freshness = match (kind, freshness) {
         (Action::Cancel, _) => Freshness::Fresh,
@@ -1078,7 +1195,7 @@ pub fn confirm(
     let row = matches!(action, PendingAction::ChooseBook { .. });
     if row && freshness != Freshness::Fresh {
         // T6.4: a check that could not run turns a row's click into the card.
-        let (card, action, token) = confirmation(env, *action, freshness, None, false)?;
+        let (card, action, token) = confirmation(env, action.clone(), freshness, None, false)?;
         return Ok(Decided::Changed { card, action, token });
     }
     let check_not_run = matches!(freshness, Freshness::NotChecked { .. });
@@ -1159,7 +1276,7 @@ pub fn confirm(
         }),
         Err(Refused::Changed(now)) => {
             // Nothing written; a new card shows the state as it is now.
-            let action = match (*action, now) {
+            let action = match (action.clone(), now) {
                 (PendingAction::Move { doctor, at, checks, .. }, Some(appointment)) => PendingAction::Move { appointment, doctor, at, checks },
                 (PendingAction::Cancel { .. }, Some(appointment)) => PendingAction::Cancel { appointment },
                 (other, _) => other,
@@ -1207,7 +1324,7 @@ pub fn record_cancelled(env: &Env, turn_id: [u8; 16], call_id: &str, spec: &'sta
         PendingAction::Move { appointment, at, checks, .. } => (Some(appointment.patient), Some(appointment.id), Some(*at), checks.clash()),
         PendingAction::Cancel { appointment } => (Some(appointment.patient), Some(appointment.id), Some(appointment.scheduled_at), false),
         PendingAction::Payment(payment::Pending::Record { asked, .. }) => (Some(asked.patient), None, None, false),
-        PendingAction::Choose { .. } | PendingAction::ChooseBook { .. } | PendingAction::ChooseNone | PendingAction::Payment(_) => return Ok(()),
+        PendingAction::Choose { .. } | PendingAction::ChooseBook { .. } | PendingAction::ChooseNone | PendingAction::Found { .. } | PendingAction::Payment(_) => return Ok(()),
     };
     history::record_action(
         env.db,

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::localdb::{SYNC_CHANGED, SYNC_NEW, SYNC_REJECTED, SYNC_SYNCED};
 use crate::message::Message;
+use crate::paging;
 use crate::patients::contains_pattern;
 use crate::person::latin_digits;
 use crate::setup::{City, Province};
@@ -32,9 +33,6 @@ pub const KIND_COMPANY: &str = "company";
 pub const KIND_WORKSHOP: &str = "workshop";
 /// What a supplier is (SUPPLIER_KINDS in src/lib/suppliers.ts).
 pub const KINDS: &[&str] = &[KIND_INDIVIDUAL, KIND_COMPANY, KIND_WORKSHOP];
-
-/// Suppliers per page of the list.
-const PAGE_SIZE: i64 = 20;
 
 /// The server's limits (Supplier in supplier.proto).
 const MAX_NAME_CHARS: usize = 200;
@@ -312,14 +310,14 @@ pub struct SupplierPage {
     pub page_size: i64,
 }
 
-/// Page `page` (from 1) of the suppliers matching `query`, by name.
-pub fn page(db: &Connection, query: &str, page: u32) -> Result<SupplierPage, Message> {
+/// Page `page` (paging.rs) of the suppliers matching `query`, by name.
+pub fn page(db: &Connection, query: &str, page: u32, page_size: u32) -> Result<SupplierPage, Message> {
     let (text, digits) = patterns(query);
     let total = db
         .query_row(&format!("SELECT count(*) FROM {FROM} WHERE {MATCHING}"), params![text, digits], |row| row.get(0))
         .map_err(internal)?;
-    let offset = (i64::from(page.max(1)) - 1) * PAGE_SIZE;
-    Ok(SupplierPage { suppliers: select(db, query, PAGE_SIZE, offset)?, total, page_size: PAGE_SIZE })
+    let (limit, offset) = paging::limits(page, page_size);
+    Ok(SupplierPage { suppliers: select(db, query, limit, offset)?, total, page_size: limit })
 }
 
 /// Checks and normalizes typed details: trimmed, one line for the name, phones in the server's forms.
@@ -767,9 +765,9 @@ mod tests {
         for name in ["Lab A", "Lab B"] {
             save(&db, None, &input(name, "", "", 11), 3).unwrap();
         }
-        let first = page(&db, "lab", 1).unwrap();
+        let first = page(&db, "lab", 1, 0).unwrap();
         assert_eq!((first.total, first.suppliers[0].name.as_str()), (3, "Lab A"));
-        assert!(page(&db, "lab", 2).unwrap().suppliers.is_empty());
+        assert!(page(&db, "lab", 2, 0).unwrap().suppliers.is_empty());
 
         // Deleted only without invoices, and then hidden from the list.
         db.execute(
@@ -781,7 +779,7 @@ mod tests {
         assert_eq!(delete(&db, &saved.id, 3).unwrap_err().key, "suppliers.errors.hasInvoices");
         db.execute("DELETE FROM invoices", []).unwrap();
         delete(&db, &saved.id, 3).unwrap();
-        assert_eq!(page(&db, "", 1).unwrap().total, 2);
+        assert_eq!(page(&db, "", 1, 0).unwrap().total, 2);
         assert_eq!(delete(&db, &saved.id, 4).unwrap_err().key, "suppliers.errors.notFound");
         assert_eq!(save(&db, None, &input("X", "", "", 99), 4).unwrap_err().key, "suppliers.errors.unknownCity");
         assert_eq!(save(&db, None, &input("ـــ", "", "", 0), 4).unwrap_err().key, "suppliers.errors.invalidName");

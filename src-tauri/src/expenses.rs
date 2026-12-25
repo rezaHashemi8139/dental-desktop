@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::SessionInfo;
 use crate::message::Message;
+use crate::paging;
 use crate::patients::contains_pattern;
 use crate::payments::{check_reference, is_valid_amount, METHODS};
 use crate::roles::{self, EXPENSES_MANAGE_ALL};
@@ -21,7 +22,6 @@ use crate::secure;
 const MAX_NAME_CHARS: usize = 200;
 const MAX_NOTES_CHARS: usize = 1000;
 /// Expenses per page of the list.
-const PAGE_SIZE: i64 = 50;
 
 fn err(key: &str) -> Message {
     Message::new(key)
@@ -298,6 +298,9 @@ pub struct ExpenseFilter {
     /// From 1; 0 means 1.
     #[serde(default)]
     pub page: u32,
+    /// Rows per page (paging.rs).
+    #[serde(default)]
+    pub page_size: u32,
 }
 
 /// One page of the expense list, with the count and sum of every matching expense.
@@ -330,7 +333,7 @@ pub fn list(db: &Connection, filter: &ExpenseFilter) -> Result<ExpensePage, Mess
             Ok((row.get(0)?, row.get(1)?))
         })
         .map_err(internal)?;
-    let offset = (i64::from(filter.page.max(1)) - 1) * PAGE_SIZE;
+    let (limit, offset) = paging::limits(filter.page, filter.page_size);
     let mut statement = db
         .prepare(&format!(
             "SELECT {COLUMNS} FROM {FROM} {where_clause}
@@ -338,10 +341,10 @@ pub fn list(db: &Connection, filter: &ExpenseFilter) -> Result<ExpensePage, Mess
         ))
         .map_err(internal)?;
     let rows = statement
-        .query_map(params![category, filter.from, filter.to, pattern, PAGE_SIZE, offset], from_row)
+        .query_map(params![category, filter.from, filter.to, pattern, limit, offset], from_row)
         .map_err(internal)?;
     let expenses = rows.collect::<rusqlite::Result<_>>().map_err(internal)?;
-    Ok(ExpensePage { expenses, total, sum, page_size: PAGE_SIZE })
+    Ok(ExpensePage { expenses, total, sum, page_size: limit })
 }
 
 #[cfg(test)]

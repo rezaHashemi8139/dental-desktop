@@ -253,6 +253,8 @@ pub struct Conversation {
     started_at: i64,
     last_turn_at: i64,
     auto_bookings: u32,
+    /// Doctors found only by a similar name: a booking with one always asks (assistant_run.rs).
+    guessed_doctors: HashSet<[u8; 16]>,
     ended: bool,
     turn: Option<Turn>,
     /// Never together with a turn.
@@ -353,6 +355,7 @@ impl Conversation {
             started_at: now,
             last_turn_at: now,
             auto_bookings: 0,
+            guessed_doctors: HashSet::new(),
             ended: false,
             turn: None,
             transcribing: None,
@@ -851,6 +854,7 @@ impl Conversation {
                 turn_id: turn.id,
                 plain_input: turn.plain_input,
                 strong: &mut turn.strong,
+                guessed_doctors: &mut self.guessed_doctors,
                 wrote: turn.wrote,
                 auto_bookings: self.auto_bookings,
                 user_text: &turn.text,
@@ -936,7 +940,7 @@ impl Conversation {
         let expired = || Message::new("assistant.errors.cardExpired");
         let holding = self.turn.as_ref().and_then(|turn| turn.holding.as_ref()).ok_or_else(expired)?;
         let (_, action) = holding.actions.iter().find(|(t, _)| t == token).ok_or_else(expired)?;
-        Ok((holding.call_id.clone(), holding.tool, *action, holding.issued_at))
+        Ok((holding.call_id.clone(), holding.tool, action.clone(), holding.issued_at))
     }
 
     /// Ends a waiting card that may no longer run: older than 5 minutes, or its turn may have expired.
@@ -967,8 +971,14 @@ impl Conversation {
                 let handle = self.handles.handle(tools::Target::Patient(*patient)).map_err(|_| internal("chosen patients have handles"))?;
                 chosen(&call_id, &handle)
             }
+            (PendingAction::Found { result, card }, true) => {
+                if let Some(card) = card {
+                    self.show(env, &call_id, spec.name, card.clone())?;
+                }
+                run::result(&call_id, ResultStatus::Succeeded, Some(result.clone()), "")
+            }
             // «هیچ‌کدام», or a row token sent without confirming: never a pick (N-3).
-            (PendingAction::Choose { .. } | PendingAction::ChooseNone, _) => cancelled(&call_id, ""),
+            (PendingAction::Choose { .. } | PendingAction::ChooseNone | PendingAction::Found { .. }, _) => cancelled(&call_id, ""),
             (_, false) => {
                 run::record_cancelled(env, turn.id, &call_id, spec, &action)?;
                 let kind = match action {
@@ -1367,6 +1377,7 @@ mod tests {
     use rusqlite::{params, Connection};
 
     use crate::assistant_dates::{FixedZone, LocalDateTime, LocalZone};
+    use crate::assistant_run::Asks;
     use crate::assistant_server::loopback::{Answer, Loopback};
     use crate::assistant_server::{AssistantServer, ScriptedReply, ScriptedServer, ScriptedTurn};
     use crate::localdb;
@@ -1586,6 +1597,109 @@ mod tests {
         }
         assert!(sent.contains("booked"));
         assert!(conversation.retry(env.now).is_none(), "the turn is over");
+    }
+
+    /// The rows of the "did you mean" card, with their names, and its "none of them" token.
+    fn meant(conversation: &mut Conversation, expected: Asks) -> (Vec<(String, String)>, String) {
+        let card = conversation.drain_events().into_iter().find_map(|e| match e {
+            Event::Card { card: Card::Chooser { asks, rows, none_token }, .. } => Some((asks, rows, none_token)),
+            _ => None,
+        });
+        let (asks, rows, none_token) = card.expect("a question");
+        assert_eq!(asks, expected);
+        let name = |patient: &run::PatientView| format!("{} {}", patient.first_name, patient.last_name).trim().to_owned();
+        (rows.into_iter().map(|row| (row.token, name(&row.patient))).collect(), none_token)
+    }
+
+    /// A doctor whose name is only similar is asked about, and a booking with them then waits on its card.
+    #[test]
+    fn a_similar_doctor_name_asks_whom_then_before_booking() {
+        for (typed, asks) in [("بهادینی", true), ("بهاالدین", true), ("دکتر بهاالدینی", false)] {
+            let db = database("similar-doctor");
+            patient(&db, "0012345679", "سارا", "نمونه");
+            localdb::add_user(&db, &[0xe; 16], "dr2", "محمد بهاالدینی", true, 1).unwrap();
+            let user = hex::encode(BOSS);
+            let env = env(&db, &user, now());
+            let mut conversation = Conversation::new(&env).unwrap();
+            let booking = json!({ "patient": "{{h0}}", "doctor": "{{h1}}", "date": { "relativeDays": 1 }, "time": "10:00" });
+            let server = ScriptedServer::new(vec![ScriptedTurn {
+                replies: vec![
+                    calls(1, vec![call("c1", "search_patients", json!({ "name": "سارا نمونه" })), call("c2", "list_doctors", json!({ "name": typed }))]),
+                    calls(2, vec![call("c3", "create_appointment", booking)]),
+                    says("انجام شد"),
+                ],
+            }]);
+            let step = conversation.send(&env, "فردا ساعت ۱۰ صبح برای سارا نمونه نوبت بزن", true, "manager", "fa", "").unwrap();
+            let step = drive(&mut conversation, &env, &server, step);
+            if !asks {
+                assert_eq!((step, appointments(&db)), (Step::Finished, 1), "{typed}");
+                continue;
+            }
+            assert_eq!(step, Step::Hold, "{typed}");
+            let (rows, _) = meant(&mut conversation, Asks::MeantDoctor);
+            assert_eq!(rows.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["محمد بهاالدینی"]);
+            let step = conversation.decide(&env, &rows[0].0, true, None).unwrap();
+            assert_eq!(drive(&mut conversation, &env, &server, step), Step::Hold, "{typed}");
+            assert_eq!(card_reasons(&mut conversation).map(|(reasons, _)| reasons), Some(vec!["doctorNotCertain"]), "{typed}");
+            assert_eq!(appointments(&db), 0);
+        }
+    }
+
+    /// So is a patient, but never before one whose name is as written.
+    #[test]
+    fn a_similar_patient_name_asks_whom_then_before_booking() {
+        let db = database("similar-patient");
+        patient(&db, "0012345679", "صارا", "نمونهه");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let book = |conversation: &mut Conversation, server: &ScriptedServer| {
+            let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+            drive(conversation, &env, server, step)
+        };
+        let mut guessed = Conversation::new(&env).unwrap();
+        let server = ScriptedServer::new(search_then_book());
+        assert_eq!(book(&mut guessed, &server), Step::Hold);
+        let (rows, _) = meant(&mut guessed, Asks::MeantPatient);
+        assert_eq!(rows.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["صارا نمونهه"]);
+        let step = guessed.decide(&env, &rows[0].0, true, None).unwrap();
+        assert_eq!(drive(&mut guessed, &env, &server, step), Step::Hold);
+        assert_eq!(card_reasons(&mut guessed).map(|(reasons, _)| reasons), Some(vec!["patientNotCertain"]));
+        assert_eq!(appointments(&db), 0);
+
+        patient(&db, "0012345687", "سارا", "نمونه");
+        assert_eq!(book(&mut Conversation::new(&env).unwrap(), &ScriptedServer::new(search_then_book())), Step::Finished, "the exact name alone");
+        assert_eq!(appointments(&db), 1);
+    }
+
+    /// "None of them" is a name that was not found; a row without confirming is no pick (N-3).
+    #[test]
+    fn none_of_the_similar_names_is_not_found() {
+        let db = database("similar-none");
+        patient(&db, "0012345679", "صارا", "نمونهه");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        for none in [true, false] {
+            let server = ScriptedServer::new(vec![ScriptedTurn {
+                replies: vec![calls(1, vec![call("c1", "search_patients", json!({ "name": "سارا نمونه" }))]), says("باشد")],
+            }]);
+            let mut conversation = Conversation::new(&env).unwrap();
+            let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
+            assert_eq!(drive(&mut conversation, &env, &server, step), Step::Hold);
+            let (rows, none_token) = meant(&mut conversation, Asks::MeantPatient);
+            let step = conversation.decide(&env, if none { &none_token } else { &rows[0].0 }, none, None).unwrap();
+            assert_eq!(drive(&mut conversation, &env, &server, step), Step::Finished);
+            let answer = submitted(&server).remove(0);
+            let form = conversation.drain_events().into_iter().any(|e| {
+                matches!(e, Event::Card { card: Card::NotFound { first_name, last_name }, .. } if first_name == "سارا" && last_name == "نمونه")
+            });
+            assert_eq!(form, none);
+            if none {
+                let body: serde_json::Value = serde_json::from_str(&answer.result_json).unwrap();
+                assert_eq!((answer.status(), &body["matches"]), (ResultStatus::Succeeded, &json!(0)));
+            } else {
+                assert_eq!(answer.status(), ResultStatus::Cancelled);
+            }
+        }
     }
 
     /// FR-28: the colleague's own booking can be undone once, within 5 minutes.

@@ -9,7 +9,7 @@ import type { TreatmentFee } from "@/lib/treatment-fees";
  * Kept free of runtime imports so `pnpm test` can run them with Node alone.
  */
 
-/** Rows per page of the inline treatments and financial entries (D-015). */
+/** Rows per page of the patient page's lists until the user picks another number (D-015); shorter lists show no pager. */
 export const PATIENT_PAGE_SIZE = 5;
 
 /** From this page width (in rem) the work sections stand in two columns (D-022). */
@@ -166,7 +166,7 @@ function localDay(at: number): number {
  * Fees and payments as one list, newest date first, by the date each row shows: a charge by its treatment date,
  * a payment or refund by when it was paid, both as local calendar days. On the same date every payment and refund
  * comes before every charge, whatever time of day the treatment has stored (it is not shown); within each kind the
- * lists keep the finance page's order (AC-62, PRODUCT-011).
+ * lists keep their own order (AC-62, PRODUCT-011).
  */
 export function financeEntries(fees: TreatmentFee[], payments: Payment[]): FinanceEntry[] {
   const moves: FinanceEntry[] = payments.map((payment) => ({ kind: payment.kind, at: payment.paidAt, payment }));

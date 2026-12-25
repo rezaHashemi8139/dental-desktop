@@ -6,6 +6,7 @@ import { localIsoDate, useCalendar, useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
+import { usePageSize } from "@/lib/page-size";
 import { useLocalUsers, type LocalUser } from "@/lib/patients";
 import { useTreatmentTypes } from "@/lib/treatment-types";
 import { treatmentsReport, type TreatmentsReport } from "@/lib/treatments-report";
@@ -50,6 +51,7 @@ export function TreatmentsReportPage() {
     doctorId: ALL,
     page: 1,
   }));
+  const [pageSize, setPageSize] = usePageSize("treatmentsReport");
   const [report, setReport] = useState<TreatmentsReport | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
   const { from, to, typeId, doctorId, page } = filters;
@@ -64,6 +66,7 @@ export function TreatmentsReportPage() {
       treatmentTypeId: typeId === ALL ? undefined : typeId,
       performedBy: doctorId === ALL ? undefined : doctorId,
       page,
+      pageSize,
     }).then(
       (result) => {
         if (!current) return;
@@ -75,7 +78,7 @@ export function TreatmentsReportPage() {
     return () => {
       current = false;
     };
-  }, [from, to, typeId, doctorId, page]);
+  }, [from, to, typeId, doctorId, page, pageSize]);
 
   const filterBy = (change: Partial<Filters>) => setFilters((current) => ({ ...current, page: 1, ...change }));
   const number = (value: number) => value.toLocaleString(language.code);
@@ -155,6 +158,7 @@ export function TreatmentsReportPage() {
               total={report.treatments}
               shown={report.rows.length}
               onPageChange={(next) => filterBy({ page: next })}
+              onPageSizeChange={setPageSize}
             />
           </>
         ))}
@@ -188,7 +192,7 @@ function ReportTable({ report, users }: { report: TreatmentsReport; users: Local
               <tr key={row.treatmentId}>
                 <td className="px-3 py-2.5">
                   <Link
-                    to="/patients/$patientId/finance"
+                    to="/patients/$patientId"
                     params={{ patientId: row.patientId }}
                     className="rounded-sm font-medium outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
                   >

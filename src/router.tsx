@@ -29,9 +29,7 @@ import { HomePage } from "@/pages/home-page";
 import { InvoicePage } from "@/pages/invoice-page";
 import { InvoicesPage } from "@/pages/invoices-page";
 import { MessagesPage } from "@/pages/messages-page";
-import { PatientFinancePage } from "@/pages/patient-finance-page";
 import { PatientPage } from "@/pages/patient-page";
-import { PatientTreatmentsPage } from "@/pages/patient-treatments-page";
 import { PatientsPage } from "@/pages/patients-page";
 import { ReportsPage } from "@/pages/reports-page";
 import { RolesPage } from "@/pages/roles-page";
@@ -51,9 +49,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /home        ┐ "app" layout (sidebar): only when logged in; pages read the session with useSession().
  *              │ Every page below /home needs a permission of the user's role (src/lib/roles.ts)
  * /patients    │ the clinic's patients, searched by name or code
- * /patients/$patientId │ one patient: details, alerts, recording treatments and payments
- * /patients/$patientId/treatments │ their treatment record: this clinic's and other clinics'
- * /patients/$patientId/finance │ their financial record (this computer only): debts, payments, refunds
+ * /patients/$patientId │ one patient: details, alerts, appointments, treatment record and financial record (this computer only)
  * /patients/$patientId/close-visit │ closing a visit in one save: treatments, payment, next appointment, done mark
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
@@ -175,20 +171,6 @@ const patientRoute = createRoute({
   path: "patients/$patientId",
   beforeLoad: requireAny("patients.view"),
   component: PatientPage,
-});
-
-const patientTreatmentsRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: "patients/$patientId/treatments",
-  beforeLoad: requireAny("treatments.view"),
-  component: PatientTreatmentsPage,
-});
-
-const patientFinanceRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: "patients/$patientId/finance",
-  beforeLoad: requireAny("finance.view"),
-  component: PatientFinancePage,
 });
 
 // Closing a visit: for roles that record any of its parts, and see patients.
@@ -339,8 +321,6 @@ const routeTree = rootRoute.addChildren([
     homeRoute,
     patientsRoute,
     patientRoute,
-    patientTreatmentsRoute,
-    patientFinanceRoute,
     closeVisitRoute,
     workHoursSectionRoute.addChildren([workHoursRoute, workHoursReportRoute]),
     messagesRoute,

@@ -60,7 +60,7 @@ fn without_buttons(mut event: Event) -> Event {
     if let Event::Card { card, .. } = &mut event {
         match card {
             Card::Confirm { token, .. } => token.clear(),
-            Card::Chooser { rows, none_token } => {
+            Card::Chooser { rows, none_token, .. } => {
                 rows.iter_mut().for_each(|row| row.token.clear());
                 none_token.clear();
             }

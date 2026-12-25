@@ -5,6 +5,7 @@ import { can, useSession } from "@/auth/store";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { supplierBalances, type SupplierBalance } from "@/lib/invoices";
+import { usePageSize } from "@/lib/page-size";
 import { deleteSupplier, supplierPage, type Supplier, type SupplierPage } from "@/lib/suppliers";
 import { useSyncStatus } from "@/lib/sync";
 import { cn } from "@/lib/utils";
@@ -38,6 +39,7 @@ export function SuppliersPage() {
   const session = useSession();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePageSize("suppliers");
   // The page shown, with its number: `page` moves first, while the next one loads.
   const [list, setList] = useState<(SupplierPage & { page: number }) | null>(null);
   const [balances, setBalances] = useState<Map<string, SupplierBalance>>(new Map());
@@ -56,7 +58,7 @@ export function SuppliersPage() {
     const timer = setTimeout(
       () => {
         searched.current = query;
-        Promise.all([supplierPage(query, page), seeBalances ? supplierBalances() : []]).then(
+        Promise.all([supplierPage(query, page, pageSize), seeBalances ? supplierBalances() : []]).then(
           ([result, owed]) => {
             if (!current) return;
             // The list shrank (e.g. after deleting) and this page is past its end: show the last one.
@@ -78,7 +80,7 @@ export function SuppliersPage() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, page, seeBalances, lastSyncedAt, version]);
+  }, [query, page, pageSize, seeBalances, lastSyncedAt, version]);
 
   if (!session) return null;
   const manage = can(session, "suppliers.manage");
@@ -160,6 +162,7 @@ export function SuppliersPage() {
               total={list.total}
               shown={list.suppliers.length}
               onPageChange={setPage}
+              onPageSizeChange={setPageSize}
             />
           </>
         )}

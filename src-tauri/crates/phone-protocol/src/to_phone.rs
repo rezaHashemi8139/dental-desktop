@@ -234,9 +234,19 @@ pub enum Clash {
     Patient { slot: Slot },
 }
 
+/// What a chooser asks (`assistant_run::Asks`).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Asks {
+    WhichPatient,
+    MeantPatient,
+    MeantDoctor,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ChooserRow {
     pub token: String,
+    /// For `Asks::MeantDoctor` the doctor, with a name alone.
     pub patient: Patient,
     pub booking: Option<Slot>,
     pub warnings: Vec<String>,
@@ -337,7 +347,7 @@ pub enum Card {
     Appointments { rows: Vec<Appointment>, too_many: bool },
     NotFound { first_name: String, last_name: String },
     TooMany,
-    Chooser { rows: Vec<ChooserRow>, none_token: String },
+    Chooser { asks: Asks, rows: Vec<ChooserRow>, none_token: String },
     Confirm {
         token: String,
         action: Action,

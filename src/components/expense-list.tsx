@@ -5,6 +5,7 @@ import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { listExpenses, type Expense, type ExpensePage } from "@/lib/expenses";
+import { usePageSize } from "@/lib/page-size";
 import { ListPagination } from "@/components/list-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +38,7 @@ export function ExpenseList({
   const formatMoney = useFormatMoney();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePageSize("expenses");
   const [list, setList] = useState<(ExpensePage & { page: number }) | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
   // The query last searched: only typing waits before searching.
@@ -47,7 +49,7 @@ export function ExpenseList({
     const timer = setTimeout(
       () => {
         searched.current = query;
-        listExpenses({ query, page }).then(
+        listExpenses({ query, page, pageSize }).then(
           (result) => {
             if (!current) return;
             const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
@@ -67,7 +69,7 @@ export function ExpenseList({
       current = false;
       clearTimeout(timer);
     };
-  }, [query, page, version]);
+  }, [query, page, pageSize, version]);
 
   return (
     <Card>
@@ -130,6 +132,7 @@ export function ExpenseList({
               total={list.total}
               shown={list.expenses.length}
               onPageChange={setPage}
+              onPageSizeChange={setPageSize}
             />
           </>
         )}

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::assistant::Event;
 use crate::assistant_history::StoredMessage;
 use crate::assistant_payment::{AmountOption, Currency, FormReason, PaymentCard, Repeated};
-use crate::assistant_run::{Action, AppointmentView, Card, ChooserRow, ClashView, PatientView, SlotView};
+use crate::assistant_run::{Action, AppointmentView, Asks, Card, ChooserRow, ClashView, PatientView, SlotView};
 use crate::assistant_suggestions::Suggestion;
 use crate::medical_alerts::AlertRecord;
 use crate::message::Message;
@@ -89,7 +89,9 @@ fn cards() -> Vec<Card> {
         Card::Appointments { rows: vec![AppointmentView { id: "0d".into(), patient: patient(false), slot: slot(true) }], too_many: true },
         Card::NotFound { first_name: "سارا".into(), last_name: String::new() },
         Card::TooMany,
-        Card::Chooser { rows: vec![chooser_row(true), chooser_row(false)], none_token: "n".into() },
+        Card::Chooser { asks: Asks::WhichPatient, rows: vec![chooser_row(true), chooser_row(false)], none_token: "n".into() },
+        Card::Chooser { asks: Asks::MeantPatient, rows: vec![chooser_row(false)], none_token: "n".into() },
+        Card::Chooser { asks: Asks::MeantDoctor, rows: vec![chooser_row(false)], none_token: "n".into() },
         confirm(Action::Create, true, Some(doctor_clash(true))),
         confirm(Action::Move, true, Some(doctor_clash(false))),
         confirm(Action::Create, false, Some(ClashView::Patient { slot: slot(false) })),

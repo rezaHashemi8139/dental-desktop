@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::auth::SessionInfo;
 use crate::invoices::round_money;
 use crate::message::Message;
+use crate::patients::ListedPatient;
 use crate::person::latin_digits;
-use crate::roles::{self, FINANCE_MANAGE_ALL};
+use crate::roles::{self, FINANCE_MANAGE_ALL, FINANCE_VIEW};
 use crate::secure;
 
 const MAX_NOTES_CHARS: usize = 1000;
@@ -171,6 +172,18 @@ pub(crate) fn debt(db: &Connection, patient: &[u8], except: Option<&[u8]>) -> Re
     )
     .map(round_money)
     .map_err(internal)
+}
+
+/// Marks the listed patients who owe something, for a session that may see finances.
+pub fn mark_debtors(db: &Connection, session: &SessionInfo, patients: &mut [ListedPatient]) -> Result<(), Message> {
+    if !roles::can(session, FINANCE_VIEW) {
+        return Ok(());
+    }
+    for listed in patients {
+        let id = hex::decode(&listed.patient.id).map_err(internal)?;
+        listed.owes = debt(db, &id, None)? > 0.0;
+    }
+    Ok(())
 }
 
 /// Records a payment or refund (no `id`), or changes one.
@@ -421,6 +434,37 @@ mod tests {
         good.reference = "AB-12/34.5".into();
         assert_eq!(save(&db, &staff, None, &good, 1).unwrap().reference, "AB-12/34.5");
         assert_eq!(key(&input(&hex::encode([9u8; 16]))), "patients.errors.notFound");
+    }
+
+    #[test]
+    fn marks_debtors_only_for_who_may_see_finances() {
+        let db = database("debtors");
+        let staff = session(1, ROLE_STAFF);
+        let patient_id = patient(&db, "0012345679");
+        patient(&db, "0012345680");
+        db.execute(
+            "INSERT INTO treatments (id, patient_id, performed_at, procedure, created_at, updated_at) VALUES (?1, ?2, 1, 'Filling', 1, 1)",
+            params![[1u8; 16], hex::decode(&patient_id).unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO treatment_fees (treatment_id, amount, recorded_by, created_at, updated_at) VALUES (?1, 1000.0, ?1, 1, 1)",
+            [[1u8; 16]],
+        )
+        .unwrap();
+        let debtors = |session: &SessionInfo| {
+            let mut listed = patients::list_patients(&db, "", 1, 0, None).unwrap().patients;
+            mark_debtors(&db, session, &mut listed).unwrap();
+            listed.into_iter().filter(|p| p.owes).map(|p| p.patient.id).collect::<Vec<_>>()
+        };
+
+        assert_eq!(debtors(&staff), [patient_id.clone()]);
+        let mut without_finance = session(1, ROLE_STAFF);
+        without_finance.permissions.retain(|key| key != FINANCE_VIEW);
+        assert!(debtors(&without_finance).is_empty(), "the role may not see finances");
+
+        save(&db, &staff, None, &PaymentInput { amount: 1000.0, ..input(&patient_id) }, 1).unwrap();
+        assert!(debtors(&staff).is_empty(), "all paid");
     }
 
     #[test]

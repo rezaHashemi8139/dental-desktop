@@ -56,6 +56,7 @@ export interface ExpenseFilter {
   query?: string;
   /** From 1. */
   page?: number;
+  pageSize?: number;
 }
 
 export interface ExpensePage {

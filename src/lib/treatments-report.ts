@@ -21,6 +21,7 @@ export interface TreatmentsReportFilter {
   performedBy?: string;
   /** From 1. */
   page: number;
+  pageSize: number;
 }
 
 /** Stored amounts (src/i18n/currency.ts); all 0 for a treatment without a fee. */

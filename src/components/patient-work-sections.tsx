@@ -1,25 +1,28 @@
 import { useCallback, useState, type ReactNode } from "react";
-import { Link } from "@tanstack/react-router";
 import {
   ArrowDownLeftIcon,
   ArrowUpRightIcon,
+  Building2Icon,
   CalendarClockIcon,
-  FileTextIcon,
   HistoryIcon,
+  PencilIcon,
   PlusIcon,
   ReceiptIcon,
+  Trash2Icon,
   Undo2Icon,
   WalletIcon,
+  type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { translateMessage, type RustMessage } from "@/i18n/message";
 import { useAppointments } from "@/lib/appointments";
-import { financeEntries, clampPage, pageRows, PATIENT_PAGE_SIZE, type FinanceEntry } from "@/lib/patient-page";
+import { usePageSize } from "@/lib/page-size";
+import { financeEntries, clampPage, pageRows, PATIENT_PAGE_SIZE } from "@/lib/patient-page";
 import { listTreatments, type LocalUser, type Treatment } from "@/lib/patients";
-import { listPayments, type PaymentList } from "@/lib/payments";
-import { listTreatmentFees, type TreatmentFeeList } from "@/lib/treatment-fees";
+import { listPayments, type Payment, type PaymentList } from "@/lib/payments";
+import { listTreatmentFees, type TreatmentFee, type TreatmentFeeList } from "@/lib/treatment-fees";
 import { typeRefusal } from "@/lib/treatment-types";
 import { cn } from "@/lib/utils";
 import { AppointmentList } from "@/components/appointment-list";
@@ -35,14 +38,17 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 
 /**
- * The work sections of the patient page (D-012, D-017): appointments, this clinic's latest treatments and the
- * patient's finance, each with its own actions in its header. Treatments and finance are read here, each only
+ * The work sections of the patient page (D-012, D-017): appointments, the treatment record of this clinic and the
+ * patient's financial record, each with its own actions in its header. Treatments and finance are read here, each only
  * when the section is shown (that is, with its permission) and apart from the patient, so a refusal or an error
  * stays in its section (SEC-F-018). Their data lives in component state only.
  */
 
 const ROW_LINE_CLASS = "flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]/5.5 [overflow-wrap:anywhere]";
 const ROW_META_CLASS = "text-xs/5 text-muted-foreground";
+const ROW_NOTES_CLASS = cn(ROW_META_CLASS, "whitespace-pre-wrap [overflow-wrap:anywhere]");
+/** A row's amount and actions, at its end. */
+const ROW_END_CLASS = "ms-auto flex items-center gap-1";
 const LIST_CLASS = "flex flex-col divide-y rounded-lg border";
 
 /** A section's header: icon and title (and a badge) at the start, its actions at the end, an optional note under them. */
@@ -79,6 +85,37 @@ function SectionHeader({
 /** A record's data as read for one patient: it is not shown for another (after an identity code correction). */
 function loadedFor<T extends { patientId: string }>(data: T | undefined, patientId: string) {
   return data?.patientId === patientId ? data : undefined;
+}
+
+/** What a record's row is changed with: an icon, disabled with the `reason` on hover if the user may not. */
+function RowAction({
+  icon: Icon,
+  label,
+  reason,
+  className,
+  onClick,
+}: {
+  icon: LucideIcon;
+  label: string;
+  reason?: string;
+  className?: string;
+  onClick: () => void;
+}) {
+  return (
+    // A disabled button shows no tooltip, so the text sits on a wrapper.
+    <span title={reason ?? label}>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={label}
+        disabled={reason !== undefined}
+        className={className}
+        onClick={onClick}
+      >
+        <Icon />
+      </Button>
+    </span>
+  );
 }
 
 function SectionError({ error }: { error: RustMessage }) {
@@ -123,8 +160,9 @@ export function AppointmentsSection({ patientId, users, onAdd }: { patientId: st
 }
 
 /**
- * This clinic's treatments of the patient, newest first, 5 a page, from this computer only (no server history
- * request, AC-48), with the way to the full record and to record one (`onAdd`). Read again when `revision` changes.
+ * The patient's treatment record in this clinic, newest first, a page at a time, from this computer only (no server history
+ * request, AC-48), with the ways the role allows to change it and to see other clinics' treatments. Read again when
+ * `revision` changes.
  */
 export function TreatmentsSection({
   patientId,
@@ -132,7 +170,11 @@ export function TreatmentsSection({
   revision,
   page,
   onPageChange,
+  withFees,
   onAdd,
+  onEdit,
+  onDelete,
+  onOtherClinics,
   isPrimary,
 }: {
   patientId: string;
@@ -140,15 +182,27 @@ export function TreatmentsSection({
   revision: number;
   page: number;
   onPageChange: (page: number) => void;
-  /** Absent when the role may not record treatments. */
+  /** Whether the role may see fees. */
+  withFees: boolean;
+  /** Each absent when the role may not do it. */
   onAdd?: () => void;
+  onEdit?: (treatment: Treatment, fee?: TreatmentFee) => void;
+  onDelete?: (treatment: Treatment) => void;
+  onOtherClinics?: () => void;
   /** Whether "new treatment" is the page's main action. */
   isPrimary: boolean;
 }) {
   const { t } = useTranslation();
+  const [pageSize, setPageSize] = usePageSize("patientTreatments");
   const { data, error } = usePatientData(
     // `revision`: read again after a treatment or payment is saved on this page.
-    useCallback(async () => ({ patientId, revision, treatments: await listTreatments(patientId) }), [patientId, revision]),
+    useCallback(async () => {
+      const [treatments, fees] = await Promise.all([
+        listTreatments(patientId),
+        withFees ? listTreatmentFees(patientId) : null,
+      ]);
+      return { patientId, revision, treatments, fees: fees?.fees ?? [] };
+    }, [patientId, revision, withFees]),
   );
   const loaded = loadedFor(data, patientId);
   const userName = userNameIn(users);
@@ -158,24 +212,36 @@ export function TreatmentsSection({
   else if (!loaded) body = <LoadingLine />;
   else if (loaded.treatments.length === 0) body = <p className="text-sm text-muted-foreground">{t("patients.history.empty")}</p>;
   else {
-    // Already newest first, as on the full record (list_treatments).
+    // Already newest first (list_treatments).
     const rows = loaded.treatments;
-    const shownPage = clampPage(page, rows.length);
-    const shown = pageRows(rows, shownPage);
+    const shownPage = clampPage(page, rows.length, pageSize);
+    const shown = pageRows(rows, shownPage, pageSize);
     body = (
       <>
         <ul className={LIST_CLASS}>
-          {shown.map((treatment) => (
-            <TreatmentRow key={treatment.id} treatment={treatment} doctor={userName(treatment.performedBy)} />
-          ))}
+          {shown.map((treatment) => {
+            const fee = loaded.fees.find((candidate) => candidate.treatmentId === treatment.id);
+            return (
+              <TreatmentRow
+                key={treatment.id}
+                treatment={treatment}
+                fee={fee}
+                doctor={userName(treatment.performedBy)}
+                recorder={userName(treatment.recordedBy)}
+                onEdit={onEdit && (() => onEdit(treatment, fee))}
+                onDelete={onDelete && (() => onDelete(treatment))}
+              />
+            );
+          })}
         </ul>
         {rows.length > PATIENT_PAGE_SIZE && (
           <ListPagination
             page={shownPage}
-            pageSize={PATIENT_PAGE_SIZE}
+            pageSize={pageSize}
             total={rows.length}
             shown={shown.length}
             onPageChange={onPageChange}
+            onPageSizeChange={setPageSize}
           />
         )}
       </>
@@ -186,16 +252,16 @@ export function TreatmentsSection({
     <Card size="sm">
       <SectionHeader
         icon={<HistoryIcon className="size-5 text-muted-foreground" />}
-        title={t("treatments.title")}
+        title={t("patients.records.treatments.title")}
         badge={<Badge variant="outline">{t("patients.records.treatments.thisClinic")}</Badge>}
         actions={
           <>
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/patients/$patientId/treatments" params={{ patientId }}>
-                <FileTextIcon data-icon="inline-start" />
-                {t("patients.records.treatments.open")}
-              </Link>
-            </Button>
+            {onOtherClinics && (
+              <Button variant="ghost" size="sm" onClick={onOtherClinics}>
+                <Building2Icon data-icon="inline-start" />
+                {t("patients.history.otherClinics")}
+              </Button>
+            )}
             {onAdd && (
               <Button variant={isPrimary ? "default" : "outline"} size="sm" onClick={onAdd}>
                 <PlusIcon data-icon="inline-start" />
@@ -210,8 +276,22 @@ export function TreatmentsSection({
   );
 }
 
-/** One treatment, as on the full record without its fee, recorder, computer, notes and controls (AC-52). */
-function TreatmentRow({ treatment, doctor }: { treatment: Treatment; doctor: string | null }) {
+function TreatmentRow({
+  treatment,
+  fee,
+  doctor,
+  recorder,
+  onEdit,
+  onDelete,
+}: {
+  treatment: Treatment;
+  fee?: TreatmentFee;
+  /** The treating doctor and who recorded it, if they logged in on this computer. */
+  doctor: string | null;
+  recorder: string | null;
+  onEdit?: () => void;
+  onDelete?: () => void;
+}) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const refusal = treatment.syncState === "rejected" ? typeRefusal(treatment.rejectedReason) : undefined;
@@ -219,39 +299,69 @@ function TreatmentRow({ treatment, doctor }: { treatment: Treatment; doctor: str
     ? (doctor ?? t("treatments.performedByUnknown"))
     : t("treatments.performedByNone");
   return (
-    <li className="flex flex-col gap-0.5 px-3 py-2">
-      <div className={ROW_LINE_CLASS}>
-        <TreatmentName treatment={treatment} />
-        {treatment.tooth && <ToothBadge code={treatment.tooth} />}
-        {/* Recorded before types existed and not on the server yet: it needs one to get there. */}
-        {!treatment.treatmentTypeId && treatment.syncState !== "synced" && (
-          <Badge variant="destructive">{t("treatments.needsType")}</Badge>
-        )}
-        <SyncBadge state={treatment.syncState} />
+    <li className="flex flex-wrap items-start gap-x-3 gap-y-0.5 px-3 py-2">
+      <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
+        <div className={ROW_LINE_CLASS}>
+          <TreatmentName treatment={treatment} />
+          {treatment.tooth && <ToothBadge code={treatment.tooth} />}
+          {/* Recorded before types existed and not on the server yet: it needs one to get there. */}
+          {!treatment.treatmentTypeId && treatment.syncState !== "synced" && (
+            <Badge variant="destructive">{t("treatments.needsType")}</Badge>
+          )}
+          <SyncBadge state={treatment.syncState} />
+        </div>
+        {refusal && <p className="text-xs/5 text-destructive">{t(refusal)}</p>}
+        <div className={ROW_META_CLASS}>
+          {formatDate(treatment.performedAt)} · {t("treatments.performedBy", { name: doctorText })}
+        </div>
+        <div className={ROW_META_CLASS}>
+          {t("treatments.recordedBy", { name: recorder ?? t("treatments.unknown") })} ·{" "}
+          {t("treatments.computer", { name: treatment.recordedInstallationName || t("treatments.unknown") })}
+        </div>
+        {treatment.notes && <p className={ROW_NOTES_CLASS}>{treatment.notes}</p>}
       </div>
-      {refusal && <p className="text-xs/5 text-destructive">{t(refusal)}</p>}
-      <div className={ROW_META_CLASS}>
-        {formatDate(treatment.performedAt)} · {t("treatments.performedBy", { name: doctorText })}
+      <div className={ROW_END_CLASS}>
+        {fee && (
+          <span title={t("treatments.fields.fee")}>
+            <DiscountedAmount before={fee.amount} discount={fee.discount} total={fee.total} className="text-sm/5.5 font-semibold" />
+          </span>
+        )}
+        {onEdit && <RowAction icon={PencilIcon} label={t("treatments.edit")} onClick={onEdit} />}
+        {onDelete && (
+          <RowAction icon={Trash2Icon} label={t("treatments.delete")} className="text-destructive" onClick={onDelete} />
+        )}
       </div>
     </li>
   );
 }
 
+/** How the entries of the financial record are changed. */
+interface FinanceChanges {
+  /** Absent when the role may not edit treatments, which their fees are part of. */
+  onEditFee?: (treatment: Treatment, fee: TreatmentFee) => void;
+  canChangePayment: (payment: Payment) => boolean;
+  onEditPayment: (payment: Payment) => void;
+  onDeletePayment: (payment: Payment) => void;
+}
+
 /**
  * The patient's account on this computer (D-017; financial data never leaves it, D-008): what they owe, and
- * their charges, payments and refunds as one list, 5 a page, with the way to the full record and, if the role
- * may record (`onPayment`, `onRefund`), to record a payment or a refund. Read again when `revision` changes.
+ * their charges, payments and refunds as one list, a page at a time, with the ways the role allows to record and change
+ * them. Read again when `revision` changes.
  */
 export function FinanceSection({
   patientId,
+  users,
   revision,
   page,
   onPageChange,
   onPayment,
   onRefund,
   isPrimary,
+  ...changes
 }: {
   patientId: string;
+  users: LocalUser[];
   revision: number;
   page: number;
   onPageChange: (page: number) => void;
@@ -260,36 +370,47 @@ export function FinanceSection({
   onRefund?: () => void;
   /** Whether "record payment" is the page's main action. */
   isPrimary: boolean;
-}) {
+} & FinanceChanges) {
   const { t } = useTranslation();
+  const canEditFees = changes.onEditFee !== undefined;
   const { data, error } = usePatientData(
     // `revision`: read again after a treatment (with its fee) or a payment is saved on this page.
     useCallback(async () => {
-      const [fees, payments] = await Promise.all([listTreatmentFees(patientId), listPayments(patientId)]);
-      return { patientId, revision, fees, payments };
-    }, [patientId, revision]),
+      const [fees, payments, treatments] = await Promise.all([
+        listTreatmentFees(patientId),
+        listPayments(patientId),
+        // A fee is changed with its treatment.
+        canEditFees ? listTreatments(patientId) : [],
+      ]);
+      return { patientId, revision, fees, payments, treatments };
+    }, [patientId, revision, canEditFees]),
   );
   const loaded = loadedFor(data, patientId);
 
   let body: ReactNode;
   if (error) body = <SectionError error={error} />;
   else if (!loaded) body = <LoadingLine />;
-  else body = <FinanceBody fees={loaded.fees} payments={loaded.payments} page={page} onPageChange={onPageChange} />;
+  else
+    body = (
+      <FinanceBody
+        fees={loaded.fees}
+        payments={loaded.payments}
+        treatments={loaded.treatments}
+        userName={userNameIn(users)}
+        page={page}
+        onPageChange={onPageChange}
+        {...changes}
+      />
+    );
 
   return (
     <Card size="sm">
       <SectionHeader
         icon={<WalletIcon className="size-5 text-muted-foreground" />}
-        title={t("patients.records.finance.sectionTitle")}
+        title={t("patients.records.finance.title")}
         note={t("payments.localOnly")}
         actions={
           <>
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/patients/$patientId/finance" params={{ patientId }}>
-                <FileTextIcon data-icon="inline-start" />
-                {t("patients.records.finance.open")}
-              </Link>
-            </Button>
             {onRefund && (
               <Button variant="outline" size="sm" onClick={onRefund}>
                 <Undo2Icon data-icon="inline-start" />
@@ -313,15 +434,24 @@ export function FinanceSection({
 function FinanceBody({
   fees,
   payments,
+  treatments,
+  userName,
   page,
   onPageChange,
+  onEditFee,
+  canChangePayment,
+  onEditPayment,
+  onDeletePayment,
 }: {
   fees: TreatmentFeeList;
   payments: PaymentList;
+  treatments: Treatment[];
+  userName: (id: string | null) => string | null;
   page: number;
   onPageChange: (page: number) => void;
-}) {
+} & FinanceChanges) {
   const { t } = useTranslation();
+  const [pageSize, setPageSize] = usePageSize("patientFinance");
   const entries = financeEntries(fees.fees, payments.payments);
   if (entries.length === 0) {
     return (
@@ -331,30 +461,53 @@ function FinanceBody({
       </div>
     );
   }
-  const shownPage = clampPage(page, entries.length);
-  const shown = pageRows(entries, shownPage);
+  const shownPage = clampPage(page, entries.length, pageSize);
+  const shown = pageRows(entries, shownPage, pageSize);
   return (
     <>
       <DebtBill fees={fees} payments={payments} />
       <ul className={LIST_CLASS}>
-        {shown.map((entry) => (
-          <FinanceRow key={entry.kind === "charge" ? `fee-${entry.fee.treatmentId}` : entry.payment.id} entry={entry} />
-        ))}
+        {shown.map((entry) => {
+          if (entry.kind === "charge") {
+            const { fee } = entry;
+            const treatment = treatments.find((candidate) => candidate.id === fee.treatmentId);
+            return (
+              <ChargeRow
+                key={`fee-${fee.treatmentId}`}
+                fee={fee}
+                recorder={userName(fee.recordedBy)}
+                onEdit={onEditFee && treatment && (() => onEditFee(treatment, fee))}
+              />
+            );
+          }
+          const { payment } = entry;
+          return (
+            <PaymentRow
+              key={payment.id}
+              payment={payment}
+              recorder={userName(payment.recordedBy)}
+              canChange={canChangePayment(payment)}
+              onEdit={() => onEditPayment(payment)}
+              onDelete={() => onDeletePayment(payment)}
+            />
+          );
+        })}
       </ul>
       {entries.length > PATIENT_PAGE_SIZE && (
         <ListPagination
           page={shownPage}
-          pageSize={PATIENT_PAGE_SIZE}
+          pageSize={pageSize}
           total={entries.length}
           shown={shown.length}
           onPageChange={onPageChange}
+          onPageSizeChange={setPageSize}
         />
       )}
     </>
   );
 }
 
-/** The finance page's debt figures (AC-60) as a short bill: the parts, then what is left or the credit. Never cut (AC-72). */
+/** The debt figures (AC-60) as a short bill: the parts, then what is left or the credit. Never cut (AC-72). */
 function DebtBill({ fees, payments }: { fees: TreatmentFeeList; payments: PaymentList }) {
   const formatMoney = useFormatMoney();
   const { parts, result } = useDebtTotals()(fees, payments);
@@ -387,56 +540,113 @@ const ENTRY_KINDS = {
   refund: { icon: ArrowUpRightIcon, className: "bg-destructive/10 text-destructive" },
 } as const;
 
-/** One entry, said in text (AC-63): no recorder, tracking code, notes or controls (AC-114). */
-function FinanceRow({ entry }: { entry: FinanceEntry }) {
+/** One entry, said in text (AC-63): what it is, when and by whom, its amount and its actions. */
+function FinanceRow({
+  kind,
+  label,
+  children,
+  end,
+}: {
+  kind: keyof typeof ENTRY_KINDS;
+  label: string;
+  children: ReactNode;
+  end: ReactNode;
+}) {
+  const { icon: Icon, className } = ENTRY_KINDS[kind];
+  return (
+    <li className="flex flex-wrap items-start gap-x-3 gap-y-0.5 px-3 py-2">
+      <span className={cn("mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full", className)} title={label}>
+        <Icon className="size-4" />
+      </span>
+      <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">{children}</div>
+      <div className={ROW_END_CLASS}>{end}</div>
+    </li>
+  );
+}
+
+function ChargeRow({ fee, recorder, onEdit }: { fee: TreatmentFee; recorder: string | null; onEdit?: () => void }) {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  return (
+    <FinanceRow
+      kind="charge"
+      label={t("treatments.fields.fee")}
+      end={
+        <>
+          <DiscountedAmount before={fee.amount} discount={fee.discount} total={fee.total} className="text-sm/5.5 font-semibold" />
+          {onEdit && <RowAction icon={PencilIcon} label={t("debts.edit")} onClick={onEdit} />}
+        </>
+      }
+    >
+      <div className={ROW_LINE_CLASS}>
+        <TreatmentName treatment={fee} />
+        {fee.tooth && <ToothBadge code={fee.tooth} />}
+      </div>
+      <div className={ROW_META_CLASS}>
+        {formatDate(fee.performedAt)} · {t("payments.recordedBy", { name: recorder ?? t("treatments.unknown") })}
+      </div>
+    </FinanceRow>
+  );
+}
+
+function PaymentRow({
+  payment,
+  recorder,
+  canChange,
+  onEdit,
+  onDelete,
+}: {
+  payment: Payment;
+  recorder: string | null;
+  canChange: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const formatMoney = useFormatMoney();
-  const kind = ENTRY_KINDS[entry.kind];
-  const kindLabel = entry.kind === "charge" ? t("treatments.fields.fee") : t(`payments.kinds.${entry.kind}`);
+  const label = t(`payments.kinds.${payment.kind}`);
+  const reason = canChange ? undefined : t("payments.errors.notAllowed");
   return (
-    <li className="flex flex-wrap items-start gap-x-3 gap-y-0.5 px-3 py-2">
-      <span
-        className={cn("mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full", kind.className)}
-        title={kindLabel}
-      >
-        <kind.icon className="size-4" />
-      </span>
-      {entry.kind === "charge" ? (
+    <FinanceRow
+      kind={payment.kind}
+      label={label}
+      end={
         <>
-          <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
-            <div className={ROW_LINE_CLASS}>
-              <TreatmentName treatment={entry.fee} />
-              {entry.fee.tooth && <ToothBadge code={entry.fee.tooth} />}
-            </div>
-            <div className={ROW_META_CLASS}>{formatDate(entry.fee.performedAt)}</div>
-          </div>
-          <DiscountedAmount
-            before={entry.fee.amount}
-            discount={entry.fee.discount}
-            total={entry.fee.total}
-            className="ms-auto text-sm/5.5 font-semibold"
+          <span className={cn("text-sm/5.5 font-semibold tabular-nums", payment.kind === "refund" && OWED_CLASS)}>
+            {formatMoney(payment.amount)}
+          </span>
+          <RowAction icon={PencilIcon} label={t("payments.edit")} reason={reason} onClick={onEdit} />
+          <RowAction
+            icon={Trash2Icon}
+            label={t("payments.delete")}
+            reason={reason}
+            className="text-destructive"
+            onClick={onDelete}
           />
         </>
-      ) : (
-        <>
-          <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
-            <div className={ROW_LINE_CLASS}>
-              <span className="font-medium">{kindLabel}</span>
-              <Badge variant="secondary">{t(`payments.methods.${entry.payment.method}`)}</Badge>
-              {entry.payment.discount > 0 && (
-                <Badge variant="outline">{t("currency.discountOf", { amount: formatMoney(entry.payment.discount) })}</Badge>
-              )}
-            </div>
-            <div className={ROW_META_CLASS}>{formatDate(entry.payment.paidAt, { dateStyle: "medium", timeStyle: "short" })}</div>
-          </div>
-          <span
-            className={cn("ms-auto text-sm/5.5 font-semibold tabular-nums", entry.kind === "refund" && OWED_CLASS)}
-          >
-            {formatMoney(entry.payment.amount)}
+      }
+    >
+      <div className={ROW_LINE_CLASS}>
+        <span className="font-medium">{label}</span>
+        <Badge variant="secondary">{t(`payments.methods.${payment.method}`)}</Badge>
+        {payment.discount > 0 && (
+          <Badge variant="outline">{t("currency.discountOf", { amount: formatMoney(payment.discount) })}</Badge>
+        )}
+      </div>
+      <div className={ROW_META_CLASS}>
+        {formatDate(payment.paidAt, { dateStyle: "medium", timeStyle: "short" })} ·{" "}
+        {t("payments.recordedBy", { name: recorder ?? t("treatments.unknown") })}
+      </div>
+      {payment.reference && (
+        <div className={ROW_META_CLASS}>
+          {t("payments.fields.reference")}:{" "}
+          <span dir="ltr" className="font-mono">
+            {payment.reference}
           </span>
-        </>
+        </div>
       )}
-    </li>
+      {payment.notes && <p className={ROW_NOTES_CLASS}>{payment.notes}</p>}
+    </FinanceRow>
   );
 }

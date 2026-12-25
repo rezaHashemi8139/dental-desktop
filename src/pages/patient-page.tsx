@@ -15,18 +15,31 @@ import {
 import { useTranslation } from "react-i18next";
 import { can, canAny, useSession } from "@/auth/store";
 import { useFormatDate } from "@/i18n/calendar";
+import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
-import { BLOOD_TYPE_SYMBOLS, formatFileNumber, getPatient, listLocalUsers, type Patient } from "@/lib/patients";
+import {
+  BLOOD_TYPE_SYMBOLS,
+  deleteTreatment,
+  formatFileNumber,
+  getPatient,
+  listLocalUsers,
+  type Patient,
+  type Treatment,
+} from "@/lib/patients";
 import { listMedicalAlerts, removeMedicalAlert, type MedicalAlert } from "@/lib/medical-alerts";
 import { isWideLayout, workColumns, type WorkSection } from "@/lib/patient-page";
-import type { PaymentKind } from "@/lib/payments";
+import { deletePayment, type Payment, type PaymentKind } from "@/lib/payments";
+import type { TreatmentFee } from "@/lib/treatment-fees";
 import { cn } from "@/lib/utils";
 import { AppointmentDialog } from "@/components/appointment-dialog";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { MedicalAlertDialog } from "@/components/medical-alert-dialog";
+import { OtherClinicsDialog } from "@/components/other-clinics-dialog";
 import { PatientDialog } from "@/components/patient-dialog";
 import { PatientMedicalCard } from "@/components/patient-medical-card";
 import {
+  canChangeFinancial,
   CollapsibleBody,
   defaultDoctor,
   defaultPerformer,
@@ -34,6 +47,7 @@ import {
   PatientBackLink,
   PatientPageStatus,
   usePatientData,
+  useTreatmentName,
 } from "@/components/patient-parts";
 import {
   AppointmentsSection,
@@ -54,9 +68,11 @@ const patientRoute = getRouteApi("/app/patients/$patientId");
 /** What is open over the page. */
 type Open =
   | { kind: "edit" }
-  | { kind: "treatment" }
+  | { kind: "treatment"; treatment?: Treatment; fee?: TreatmentFee }
+  | { kind: "otherClinics" }
   | { kind: "appointment" }
-  | { kind: "payment"; paymentKind: PaymentKind }
+  | { kind: "payment"; paymentKind: PaymentKind; payment?: Payment }
+  | { kind: "delete"; request: ConfirmRequest }
   | { kind: "alert"; alert?: MedicalAlert }
   | { kind: "removeAlert"; alert: MedicalAlert };
 
@@ -109,15 +125,19 @@ function useWideLayout() {
 
 /**
  * /patients/$patientId: one patient: who they are, their medical alerts (shared with every clinic, the most
- * serious first), and the work on them in this clinic: appointments, latest treatments and their account on
- * this computer, each with what can be recorded there, laid out in the role's order (D-022, AC-73).
+ * serious first), and the work on them in this clinic: appointments, their treatment record and their financial
+ * record on this computer, each with what can be recorded there, laid out in the role's order (D-022, AC-73).
  */
 export function PatientPage() {
+  const { t } = useTranslation();
+  const formatDate = useFormatDate();
+  const formatMoney = useFormatMoney();
+  const treatmentName = useTreatmentName();
   const session = useSession();
   const navigate = useNavigate();
   const { patientId } = patientRoute.useParams();
   const [open, setOpen] = useState<Open | null>(null);
-  // Bumped after a treatment or payment is saved here, so the treatments and finance sections read again.
+  // Bumped after a treatment or payment is saved or deleted here, so the treatments and finance sections read again.
   const [recordsRevision, setRecordsRevision] = useState(0);
   const [pageRef, wide] = useWideLayout();
   const { data, error, reload } = usePatientData(
@@ -142,11 +162,38 @@ export function PatientPage() {
     close();
     void reload();
   };
-  const recordSaved = () => {
+  const recordChanged = () => {
     close();
     setRecordsRevision((revision) => revision + 1);
+  };
+  const recordAdded = () => {
+    recordChanged();
     update({ treatmentsPage: 1, financePage: 1 });
   };
+  const editTreatment = (treatment: Treatment, fee?: TreatmentFee) => setOpen({ kind: "treatment", treatment, fee });
+  const askDeleteTreatment = (treatment: Treatment) =>
+    setOpen({
+      kind: "delete",
+      request: {
+        title: t("treatments.deleteDialog.title"),
+        description: t("treatments.deleteDialog.description", { procedure: treatmentName(treatment).title }),
+        confirm: t("treatments.deleteDialog.confirm"),
+        action: () => deleteTreatment(treatment.id),
+      },
+    });
+  const askDeletePayment = (payment: Payment) =>
+    setOpen({
+      kind: "delete",
+      request: {
+        title: t(payment.kind === "refund" ? "payments.deleteDialog.refundTitle" : "payments.deleteDialog.title"),
+        description: t("payments.deleteDialog.description", {
+          amount: formatMoney(payment.amount),
+          date: formatDate(payment.paidAt, { dateStyle: "medium", timeStyle: "short" }),
+        }),
+        confirm: t("payments.deleteDialog.confirm"),
+        action: () => deletePayment(payment.id),
+      },
+    });
   const access = {
     appointments: can(session, "appointments.view"),
     treatments: can(session, "treatments.view"),
@@ -154,6 +201,9 @@ export function PatientPage() {
     financeRecord: can(session, "finance.record"),
     treatmentsCreate: can(session, "treatments.create"),
   };
+  const canEditTreatments = can(session, "treatments.edit");
+  const openTreatment = open?.kind === "treatment" ? open : undefined;
+  const openPayment = open?.kind === "payment" ? open : undefined;
   // One main action per page: "new treatment" when the role has it, otherwise "record payment".
   const treatmentIsPrimary = access.treatments && access.treatmentsCreate;
   const sections: Record<WorkSection, ReactNode> = {
@@ -171,19 +221,28 @@ export function PatientPage() {
         revision={recordsRevision}
         page={view.treatmentsPage}
         onPageChange={(page) => update({ treatmentsPage: page })}
+        withFees={access.finance}
         onAdd={access.treatmentsCreate ? () => setOpen({ kind: "treatment" }) : undefined}
+        onEdit={canEditTreatments ? editTreatment : undefined}
+        onDelete={can(session, "treatments.delete") ? askDeleteTreatment : undefined}
+        onOtherClinics={can(session, "patients.history") ? () => setOpen({ kind: "otherClinics" }) : undefined}
         isPrimary={treatmentIsPrimary}
       />
     ),
     finance: (
       <FinanceSection
         patientId={patient.id}
+        users={users}
         revision={recordsRevision}
         page={view.financePage}
         onPageChange={(page) => update({ financePage: page })}
         onPayment={access.financeRecord ? () => setOpen({ kind: "payment", paymentKind: "payment" }) : undefined}
         onRefund={access.financeRecord ? () => setOpen({ kind: "payment", paymentKind: "refund" }) : undefined}
         isPrimary={!treatmentIsPrimary}
+        onEditFee={canEditTreatments ? editTreatment : undefined}
+        canChangePayment={(payment) => canChangeFinancial(session, payment.recordedBy)}
+        onEditPayment={(payment) => setOpen({ kind: "payment", paymentKind: payment.kind, payment })}
+        onDeletePayment={askDeletePayment}
       />
     ),
   };
@@ -253,14 +312,21 @@ export function PatientPage() {
         }}
       />
       <TreatmentDialog
-        open={open?.kind === "treatment"}
+        open={openTreatment !== undefined}
         onOpenChange={(next) => !next && close()}
         patientId={patient.id}
         patientName={name}
-        canChangeFee
+        treatment={openTreatment?.treatment}
+        fee={openTreatment?.fee}
+        canChangeFee={!openTreatment?.fee || canChangeFinancial(session, openTreatment.fee.recordedBy)}
         users={users}
         defaultPerformer={defaultPerformer(session, users)}
-        onSaved={recordSaved}
+        onSaved={openTreatment?.treatment ? recordChanged : recordAdded}
+      />
+      <OtherClinicsDialog
+        open={open?.kind === "otherClinics"}
+        onOpenChange={(next) => !next && close()}
+        identity={patient.identity}
       />
       <AppointmentDialog
         open={open?.kind === "appointment"}
@@ -272,13 +338,15 @@ export function PatientPage() {
         onSaved={close}
       />
       <PaymentDialog
-        open={open?.kind === "payment"}
+        open={openPayment !== undefined}
         onOpenChange={(next) => !next && close()}
         patientId={patient.id}
         patientName={name}
-        kind={open?.kind === "payment" ? open.paymentKind : "payment"}
-        onSaved={recordSaved}
+        payment={openPayment?.payment}
+        kind={openPayment?.paymentKind ?? "payment"}
+        onSaved={openPayment?.payment ? recordChanged : recordAdded}
       />
+      <ConfirmDialog request={open?.kind === "delete" ? open.request : null} onClose={close} onDone={recordChanged} />
       <MedicalAlertDialog
         open={open?.kind === "alert"}
         onOpenChange={(next) => !next && close()}

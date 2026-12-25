@@ -8,6 +8,7 @@ import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
 import { listInvoices, type InvoicePage } from "@/lib/invoices";
+import { usePageSize } from "@/lib/page-size";
 import { cn } from "@/lib/utils";
 import {
   EXPENSE_PAGE_CLASS,
@@ -40,6 +41,7 @@ export function InvoicesPage() {
   const [query, setQuery] = useState("");
   const [openOnly, setOpenOnly] = useState(false);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePageSize("invoices");
   const [list, setList] = useState<(InvoicePage & { page: number }) | null>(null);
   const [error, setError] = useState<RustMessage | null>(null);
   const [adding, setAdding] = useState(false);
@@ -52,7 +54,7 @@ export function InvoicesPage() {
     const timer = setTimeout(
       () => {
         searched.current = query;
-        listInvoices({ query, openOnly, page }).then(
+        listInvoices({ query, openOnly, page, pageSize }).then(
           (result) => {
             if (!current) return;
             const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
@@ -72,7 +74,7 @@ export function InvoicesPage() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, openOnly, page]);
+  }, [query, openOnly, page, pageSize]);
 
   return (
     <div className={EXPENSE_PAGE_CLASS}>
@@ -146,6 +148,7 @@ export function InvoicesPage() {
                 total={list.total}
                 shown={list.invoices.length}
                 onPageChange={setPage}
+                onPageSizeChange={setPageSize}
               />
             </>
           )}

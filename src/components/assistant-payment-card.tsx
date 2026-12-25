@@ -403,7 +403,7 @@ function Recorded({ card, actions }: Props<"recorded">) {
         )}
         {can(session, "finance.view") && (
           <Button asChild size="sm" variant="outline">
-            <Link to="/patients/$patientId/finance" params={{ patientId: card.patient.id }}>
+            <Link to="/patients/$patientId" params={{ patientId: card.patient.id }}>
               <FileTextIcon />
               {t("patients.records.finance.title")}
             </Link>

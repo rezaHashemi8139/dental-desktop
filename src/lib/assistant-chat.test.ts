@@ -54,6 +54,19 @@ describe("applyEvent", () => {
     assert.deepEqual(state.items[0], { id: 3, kind: "card", callId: "c2", card: done });
   });
 
+  test("a chooser is answered once the turn goes on, but not by an undo", () => {
+    const chooser: AssistantCard = { type: "chooser", asks: "meantPatient", rows: [{ token: "t", patient: PATIENT, booking: null, warnings: [] }], noneToken: "n" };
+    const asked: AssistantEvent[] = [
+      { kind: "working", tool: "search_patients" },
+      { kind: "card", callId: "c1", card: chooser },
+      { kind: "card", callId: "undo", card: { type: "cancelled", action: "undo" } },
+    ];
+    const noneToken = (events: AssistantEvent[]) => run(events).items.flatMap((i) => (i.kind === "card" && i.card.type === "chooser" ? [i.card.noneToken] : []));
+    assert.deepEqual(noneToken(asked), ["n"]);
+    assert.deepEqual(noneToken([...asked, { kind: "working", tool: "create_appointment" }]), [null]);
+    assert.deepEqual(noneToken([...asked, { kind: "text", text: "باشد" }]), [null]);
+  });
+
   test("a message shows the photos the page sent with it", () => {
     const photos = [{ id: 1, url: "data:image/jpeg;base64,/9j/AA==" }];
     assert.deepEqual(run([{ kind: "sent", text: "", images: 1, photos }]).items, [{ id: 1, kind: "user", text: "", images: 1, photos }]);

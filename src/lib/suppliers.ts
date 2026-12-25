@@ -79,9 +79,9 @@ export function listSuppliers(query: string): Promise<Supplier[]> {
   return invoke<Supplier[]>("list_suppliers", { query });
 }
 
-/** Page `page` (from 1) of the clinic's suppliers whose name or phone contains `query`. */
-export function supplierPage(query: string, page: number): Promise<SupplierPage> {
-  return invoke<SupplierPage>("supplier_page", { query, page });
+/** Page `page` (from 1), `pageSize` a page, of the clinic's suppliers whose name or phone contains `query`. */
+export function supplierPage(query: string, page: number, pageSize: number): Promise<SupplierPage> {
+  return invoke<SupplierPage>("supplier_page", { query, page, pageSize });
 }
 
 /** Adds a supplier typed here, or changes one (`id`); the next sync sends it. */

@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::invoices::round_money;
 use crate::message::Message;
+use crate::paging;
 use crate::payments::KIND_REFUND;
-
-const PAGE_SIZE: usize = 20;
 
 fn internal(details: impl std::fmt::Display) -> Message {
     Message::error("errors.unknown", details)
@@ -36,6 +35,8 @@ pub struct Filter {
     pub performed_by: Option<String>,
     /// From 1; 0 means 1.
     pub page: u32,
+    /// Rows per page (paging.rs).
+    pub page_size: u32,
 }
 
 /// The money of one treatment, or of several together. All 0 for a treatment without a fee.
@@ -89,7 +90,7 @@ pub struct ReportRow {
 pub struct TreatmentsReport {
     /// One page, newest first.
     pub rows: Vec<ReportRow>,
-    pub page_size: usize,
+    pub page_size: i64,
     /// Over every page, like `patients` and `totals`.
     pub treatments: usize,
     pub patients: usize,
@@ -160,9 +161,9 @@ pub fn report(db: &Connection, filter: &Filter) -> Result<TreatmentsReport, Mess
     let totals = Amounts::new(sum(|a| a.fee), sum(|a| a.discount), sum(|a| a.received));
     let treatments = rows.len();
     let patients = rows.iter().map(|row| &row.patient_id).collect::<HashSet<_>>().len();
-    let skipped = (filter.page.max(1) as usize - 1) * PAGE_SIZE;
-    let rows = rows.into_iter().skip(skipped).take(PAGE_SIZE).collect();
-    Ok(TreatmentsReport { rows, page_size: PAGE_SIZE, treatments, patients, totals })
+    let (limit, offset) = paging::limits(filter.page, filter.page_size);
+    let rows = rows.into_iter().skip(offset as usize).take(limit as usize).collect();
+    Ok(TreatmentsReport { rows, page_size: limit, treatments, patients, totals })
 }
 
 #[cfg(test)]
@@ -284,12 +285,11 @@ mod tests {
     #[test]
     fn totals_cover_every_page() {
         let db = database("pages");
-        let count = PAGE_SIZE as u8 + 1;
-        for id in 1..=count {
+        for id in 1..=6 {
             treatment(&db, id, 1, i64::from(id), FILLING, Some((10.0, 0.0)));
         }
-        let second = report(&db, &Filter { page: 2, ..period(0, 100) }).unwrap();
+        let second = report(&db, &Filter { page: 2, page_size: 5, ..period(0, 100) }).unwrap();
         assert_eq!(shown(&second), [("01".to_owned(), 0.0, 10.0)]);
-        assert_eq!((second.treatments, second.totals.fee), (PAGE_SIZE + 1, 10.0 * f64::from(count)));
+        assert_eq!((second.treatments, second.totals.fee), (6, 60.0));
     }
 }

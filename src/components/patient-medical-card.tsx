@@ -433,6 +433,7 @@ function MedicalAlertRow({
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   const style = SEVERITY_STYLES[alert.severity];
+  const recordedOn = formatDate(alert.recordedAt, { dateStyle: "medium" });
   return (
     <li className={cn("flex items-start gap-3 rounded-lg border border-s-4 px-3 py-2.5 text-sm", style.edge, style.row)}>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -445,44 +446,49 @@ function MedicalAlertRow({
             {alert.title}
           </span>
           <SyncBadge state={alert.syncState} />
-          {/* When only: who and where it was recorded is for the admin panel. */}
-          <span className="ms-auto text-xs whitespace-nowrap text-muted-foreground">
-            {t("patients.alerts.recordedOn", { date: formatDate(alert.recordedAt, { dateStyle: "medium" }) })}
-          </span>
         </div>
         {alert.details && (
           // Long details scroll inside five lines, so the alerts after them keep their place.
           <p
             dir="auto"
-            className="max-h-[calc(1.7em*5)] overflow-y-auto whitespace-pre-wrap text-foreground/80 [overflow-wrap:anywhere]"
+            className="max-h-[calc(1.7em*5)] overflow-y-auto leading-[1.7] whitespace-pre-wrap text-foreground/80 [overflow-wrap:anywhere]"
           >
             {alert.details}
           </p>
         )}
       </div>
-      {canChange && (
-        <>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("patients.alerts.editNamed", { title: alert.title })}
-            title={t("patients.alerts.edit")}
-            onClick={onEdit}
-          >
-            <PencilIcon />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-destructive"
-            aria-label={t("patients.alerts.removeNamed", { title: alert.title })}
-            title={t("patients.alerts.remove")}
-            onClick={onRemove}
-          >
-            <Trash2Icon />
-          </Button>
-        </>
-      )}
+      <div className="flex shrink-0 flex-col items-center gap-0.5">
+        {canChange && (
+          <div className="flex gap-3">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("patients.alerts.editNamed", { title: alert.title })}
+              title={t("patients.alerts.edit")}
+              onClick={onEdit}
+            >
+              <PencilIcon />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-destructive"
+              aria-label={t("patients.alerts.removeNamed", { title: alert.title })}
+              title={t("patients.alerts.remove")}
+              onClick={onRemove}
+            >
+              <Trash2Icon />
+            </Button>
+          </div>
+        )}
+        {/* When only: who and where it was recorded is for the admin panel. */}
+        <span
+          title={t("patients.alerts.recordedOn", { date: recordedOn })}
+          className="text-xs whitespace-nowrap text-muted-foreground"
+        >
+          {recordedOn}
+        </span>
+      </div>
     </li>
   );
 }

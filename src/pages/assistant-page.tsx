@@ -857,7 +857,7 @@ function ActionCard({ card, callId, actions }: { card: AssistantCard; callId: st
   const { t } = useTranslation();
   const dt = t as unknown as DynamicT;
   const formatDate = useFormatDate();
-  const waits = card.type === "confirm" || card.type === "chooser";
+  const waits = card.type === "confirm" || (card.type === "chooser" && card.noneToken !== null);
   const busy = !actions || actions.busy || actions.blocked;
 
   const frame = (tone: "pending" | "danger" | "done" | "plain", children: ReactNode) => (
@@ -902,11 +902,14 @@ function ActionCard({ card, callId, actions }: { card: AssistantCard; callId: st
       return frame("plain", <NotFound firstName={card.firstName} lastName={card.lastName} />);
     case "tooMany":
       return frame("plain", <p>{t("assistant.cards.tooMany")}</p>);
-    case "chooser":
+    case "chooser": {
+      const { noneToken } = card;
       return frame(
-        "pending",
+        noneToken === null ? "plain" : "pending",
         <>
-          <p className="font-medium">{t("assistant.cards.chooser.title")}</p>
+          <p className="font-medium">
+            {card.asks === "whichPatient" ? t("assistant.cards.chooser.title") : t(`assistant.cards.chooser.${card.asks}`)}
+          </p>
           {/* T6: a row with a booking shows everything a confirmation card would and books in one click;
               no button takes the focus, so Enter never books. */}
           {card.rows.map((row) => (
@@ -921,22 +924,28 @@ function ActionCard({ card, callId, actions }: { card: AssistantCard; callId: st
                   </p>
                 )}
               </div>
-              {actions && (
+              {actions && noneToken !== null && (
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => void actions.decide(row.token, true)}>
-                  {row.booking ? t("assistant.cards.chooser.book") : t("assistant.cards.chooser.choose")}
+                  {row.booking
+                    ? t("assistant.cards.chooser.book")
+                    : card.asks === "meantDoctor"
+                      ? t("assistant.cards.chooser.chooseDoctor")
+                      : t("assistant.cards.chooser.choose")}
                 </Button>
               )}
             </div>
           ))}
-          {actions ? (
-            <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={() => void actions.decide(card.noneToken, true)}>
-              {t("assistant.cards.chooser.none")}
-            </Button>
-          ) : (
-            <OnPhone />
-          )}
+          {noneToken !== null &&
+            (actions ? (
+              <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={() => void actions.decide(noneToken, true)}>
+                {t("assistant.cards.chooser.none")}
+              </Button>
+            ) : (
+              <OnPhone />
+            ))}
         </>,
       );
+    }
     case "confirm": {
       const danger = card.action === "cancel";
       const confirmLabel = danger
