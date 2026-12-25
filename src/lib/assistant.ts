@@ -78,6 +78,12 @@ function timeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
 }
 
+/** What an empty conversation suggests to write: sentences of the assistant, or none. Creates no conversation. */
+export async function suggestMessages(calendar: Calendar, language: string): Promise<string[]> {
+  const items = await invoke<{ text: string }[]>("assistant_suggest", { calendar, language, timeZone: timeZone() });
+  return items.map(({ text }) => text);
+}
+
 /** Sends a message with its photos (JPEG in base64); resolves when the turn waits for a click or ends. */
 export function sendMessage(conversation: string, text: string, photos: string[], calendar: Calendar, language: string): Promise<void> {
   return invoke("assistant_send", { conversation, text, photos, calendar, language, timeZone: timeZone() });

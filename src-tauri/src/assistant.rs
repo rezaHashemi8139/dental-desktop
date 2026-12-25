@@ -22,6 +22,7 @@ use crate::assistant_server::{
     ClientContext, ContextCalendar, ContextMessage, ContextRole, Request, ResultStatus, ServerError, ToolCall, ToolResult,
     TurnReply, TurnStatus, INVALID_REPLY, REQUEST_TIMEOUT, TRANSCRIPTION_TIMEOUT,
 };
+use crate::assistant_suggestions::Suggested;
 use crate::assistant_tools::{self as tools, Handles, Kind, Tool};
 use crate::assistant_photo::{self as photo, Photo};
 use crate::assistant_voice::{self as voice, AudioSource, Clip, Transcript};
@@ -1162,7 +1163,7 @@ fn record_expired_card(db: &rusqlite::Connection, conversation: &[u8; 16], user_
 
 /// Whether `reply` belongs to `request`: its turn, and for a new model reply the step after the one
 /// it answers (contract: 1 for a start, one more for each reply). An end without a reply has no new step.
-fn answers(reply: &TurnReply, request: &Request) -> bool {
+pub fn answers(reply: &TurnReply, request: &Request) -> bool {
     let ended = matches!(reply.status, TurnStatus::Failed | TurnStatus::Cancelled);
     reply.turn_id == request.turn_id() && (ended || reply.step == request.step() + 1)
 }
@@ -1192,6 +1193,23 @@ fn chosen(call_id: &str, handle: &str) -> ToolResult {
 fn zone_name(time_zone: &str) -> String {
     let valid = time_zone.len() <= MAX_ZONE_CHARS && time_zone.chars().all(|c| c.is_ascii_alphanumeric() || "_+/-".contains(c));
     if valid { time_zone.to_owned() } else { String::new() }
+}
+
+/// A turn with `text` outside every conversation, whose answer is only for this app (assistant_suggestions.rs).
+pub fn question(env: &Env, text: String, role_id: &str, language: &str, time_zone: &str) -> Result<Request, Message> {
+    let (offered, unavailable) = tools_here(env)?;
+    Ok(Request::StartTurn(proto::StartTurnRequest {
+        turn_id: random_id().to_vec(),
+        conversation_id: random_id().to_vec(),
+        text,
+        attachments: Vec::new(),
+        context: Vec::new(),
+        allowed_tools: names(&offered),
+        tool_catalog_version: tools::CATALOG_VERSION,
+        unavailable_tools: names(&unavailable),
+        role: Some(proto::AssistantRoleSnapshot { role_id: role_id.to_owned(), role_name: String::new() }),
+        client_context: Some(client_context(env, language, time_zone)),
+    }))
 }
 
 /// The tools the colleague may use now, and those that cannot work here whatever the role is: every
@@ -1247,6 +1265,8 @@ pub struct Live {
     /// What the page shows amounts in, if payments by the assistant know it: an amount without a unit is read in it.
     /// Not the owner's: the page tells it once, whoever logs in.
     pub currency: Option<Currency>,
+    /// What an empty conversation suggested last (assistant_suggestions.rs).
+    pub suggested: Option<Suggested>,
 }
 
 impl Live {
@@ -1255,6 +1275,7 @@ impl Live {
         if self.owner.as_ref().is_none_or(|(user, e)| user != user_id || *e != epoch) {
             self.conversations.clear();
             self.heard.clear();
+            self.suggested = None;
             self.owner = Some((user_id.to_owned(), epoch));
         }
         &mut self.conversations
@@ -1330,6 +1351,7 @@ impl Live {
     pub fn clear(&mut self) -> Vec<[u8; 16]> {
         self.owner = None;
         self.heard.clear();
+        self.suggested = None;
         self.conversations.drain().filter_map(|(_, conversation)| conversation.open_turn()).collect()
     }
 }
@@ -1338,6 +1360,8 @@ impl Live {
 mod tests {
     #[path = "../../assistant_payment_tests.rs"]
     mod payment_tests;
+    #[path = "../../assistant_suggestions_tests.rs"]
+    mod suggestions_tests;
 
     use super::*;
     use rusqlite::{params, Connection};

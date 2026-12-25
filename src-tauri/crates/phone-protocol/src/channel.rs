@@ -76,6 +76,8 @@ pub enum FromPhone {
     /// nothing any more and gets its conversation anew.
     Resume { secret: ResumeSecret, last_seq: Option<u64> },
     NewConversation,
+    /// What an empty conversation may suggest: only if `Connected` said `suggestions`.
+    Suggestions,
     /// The colleague's conversations, newest first; the page after `after` (FR-32).
     Conversations { after: Option<ListedAt> },
     /// Shows this conversation on the phone (FR-33).

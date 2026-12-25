@@ -5,7 +5,7 @@
 //!   cargo test --lib phone_test_host -- --ignored --nocapture
 //!
 //! Log in as `user10` with `phone_bridge::tests::PASSWORD`. Every message proposes a booking, an hour later each
-//! time. `DENTAL_PHONE_TEST_MINUTES`: how long it runs (10). `DENTAL_PHONE_TEST_PORT`: a fixed port that
+//! time. An empty conversation gets the suggestions of its database, then two sentences of the scripted assistant. `DENTAL_PHONE_TEST_MINUTES`: how long it runs (10). `DENTAL_PHONE_TEST_PORT`: a fixed port that
 //! is passed on to the bridge's own. `DENTAL_PHONE_TEST_CONTROL`: a port where the phone's QR tests ask for more
 //! computers and play the colleague in front of them (`command`).
 
@@ -119,11 +119,29 @@ impl Clinic {
         Ok(())
     }
 
+    /// `suggest` without the app's window: the scripted assistant always writes the same two sentences.
+    fn suggest(&self, phone: &phone_bridge::Phone, id: u64) -> Result<(), Message> {
+        let caller = Caller::Phone(phone);
+        let started = self.with_live(|session, live| {
+            caller.check(session)?;
+            start_suggesting(session, live, caller, assistant_dates::Calendar::Persian, PHONE_LANGUAGE, "")
+        })?;
+        phone.send(ToPhone::Suggestions { request: id, items: started.items });
+        let Some(question) = started.question else { return Ok(()) };
+        let answer = completed("نوبت‌های امروز را نشان بده\nبرای فردا چه نوبت‌هایی داریم؟");
+        let server = ScriptedServer::new(vec![ScriptedTurn { replies: vec![answer] }]);
+        let reply = tauri::async_runtime::block_on(server.send("", &question.request, Duration::from_secs(1)));
+        let items = self.with_live(|_, live| Ok(question.finish(&mut live.suggested, reply.as_ref().ok())))?;
+        phone.send(ToPhone::Suggestions { request: id, items });
+        Ok(())
+    }
+
     /// `phone_request` without the app's window.
     fn request(&self, phone: &phone_bridge::Phone, id: u64, frame: FromPhone) -> Result<(), Message> {
         let caller = Caller::Phone(phone);
         match &frame {
             FromPhone::NewConversation => return self.new_conversation(phone),
+            FromPhone::Suggestions => return self.suggest(phone, id),
             FromPhone::Conversations { after } => {
                 let (items, more) = self.with_live(|session, _| phone_history::page(&session.db, &session.info.user_id, after.as_ref()))?;
                 phone.send(ToPhone::Conversations { request: id, items, more });
@@ -294,6 +312,20 @@ impl phone_bridge::Host for TestHost {
             phone.let_go(let_go);
         }
     }
+}
+
+/// The assistant's last word in a turn of one step.
+fn completed(text: &str) -> ScriptedReply {
+    ScriptedReply::Reply(TurnReply {
+        turn_id: Vec::new(),
+        status: TurnStatus::Completed,
+        step: 1,
+        assistant_message: text.into(),
+        tool_calls: Vec::new(),
+        failure_reason: String::new(),
+        transcript: String::new(),
+        expires_at: i64::MAX,
+    })
 }
 
 /// Every message searches the patient and proposes a booking tomorrow, from 9:00 an hour later each time.

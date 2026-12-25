@@ -36,6 +36,7 @@ import {
   retryTurn,
   sendMessage,
   stopTurn,
+  suggestMessages,
   transcribe,
   undoAction,
   type ConversationItem,
@@ -427,6 +428,19 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
     };
   }, [clearPhotos, reload]);
 
+  // An empty new conversation suggests what to write. It goes without when the assistant gives nothing.
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const empty = current === null && chat.items.length === 0 && access.foot === "chat" && !locked;
+  useEffect(() => {
+    if (!empty) return;
+    // Rust answers a second call for the same facts with nothing while the first one runs.
+    suggestMessages(calendar, language.code).then(
+      (sentences) => sentences.length > 0 && setSuggestions(sentences),
+      () => {},
+    );
+    return () => setSuggestions([]);
+  }, [empty, calendar, language.code]);
+
   /** Runs a turn command; the box stays locked until it waits for a click or ends. */
   const run = useCallback(
     async (work: () => Promise<void>) => {
@@ -661,6 +675,15 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
           {chat.items.map((item) => (
             <ChatLine key={item.id} item={item} actions={actions} />
           ))}
+          {empty && !running && text === "" && voice.state.kind === "none" && suggestions.length > 0 && (
+            <Suggestions
+              sentences={suggestions}
+              onPick={(sentence) => {
+                setText(sentence);
+                boxRef.current?.focus();
+              }}
+            />
+          )}
           {running && !hearing && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
               <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
@@ -751,6 +774,22 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
         )}
         {access.foot === "chat" && <p className="text-xs text-muted-foreground">{t("assistant.notice")}</p>}
       </section>
+    </div>
+  );
+}
+
+/** Sentences for the message box; the colleague corrects and sends them. */
+function Suggestions({ sentences, onPick }: { sentences: string[]; onPick: (sentence: string) => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="mt-auto flex flex-col items-start gap-2">
+      <p className="text-sm text-muted-foreground">{t("assistant.suggestions")}</p>
+      {sentences.map((sentence) => (
+        <Button key={sentence} variant="outline" className="h-auto max-w-full py-2 text-start whitespace-normal" onClick={() => onPick(sentence)}>
+          <SparklesIcon className="text-primary" aria-hidden />
+          {sentence}
+        </Button>
+      ))}
     </div>
   );
 }

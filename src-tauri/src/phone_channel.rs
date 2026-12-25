@@ -13,6 +13,7 @@ pub use phone_protocol::channel::{FromPhone, Incoming, ListedAt, Password, Phone
 use phone_protocol::files::OfferedFile;
 
 use crate::assistant;
+use crate::assistant_suggestions::Suggestion;
 use crate::lan_channel::{self, Result};
 use crate::message::Message;
 use crate::peer_identity::PeerIdentity;
@@ -55,6 +56,8 @@ pub enum ToPhone {
         file_offer: Option<OfferedFile>,
         /// Only after a login with the password: the phone's key for QR codes (phone_keys.rs).
         phone_key: Option<String>,
+        /// This computer answers `FromPhone::Suggestions`: earlier versions do not.
+        suggestions: bool,
     },
     /// The conversation the phone shows from now on, in place of what it shows.
     Conversation(Conversation),
@@ -66,6 +69,8 @@ pub enum ToPhone {
         #[serde(flatten)]
         part: Part,
     },
+    /// What an empty conversation suggests, for request `request`: the assistant's sentences replace the first ones.
+    Suggestions { request: u64, items: Vec<Suggestion> },
     /// A thing the assistant screen shows as a turn goes on (assistant.rs).
     Assistant { conversation: String, event: PhoneEvent },
     /// What was said in the recording of request `request`, which its `Done` ends (FR-27).
@@ -327,6 +332,7 @@ mod tests {
             conversation: None,
             file_offer: None,
             phone_key: None,
+            suggestions: true,
         };
         assert_eq!(
             serde_json::to_value(&connected).unwrap(),
@@ -334,7 +340,7 @@ mod tests {
                 "type": "connected", "fullName": "User 10", "computer": "DESKTOP-TEST", "resumeSecret": "00", "resumed": false,
                 "lastSeq": 0, "lastRequest": 0, "running": [],
                 "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null, "fileOffer": null,
-                "phoneKey": null
+                "phoneKey": null, "suggestions": true
             })
         );
         let shown = ToPhone::Assistant { conversation: "0a".into(), event: PhoneEvent::Same(assistant::Event::Working { tool: "create_appointment" }) };

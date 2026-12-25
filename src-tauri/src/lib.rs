@@ -10,6 +10,7 @@ mod assistant_payment;
 mod assistant_photo;
 mod assistant_run;
 mod assistant_server;
+mod assistant_suggestions;
 mod assistant_tools;
 mod assistant_voice;
 mod auth;
@@ -1527,6 +1528,92 @@ fn new_conversation(state: &AuthState, caller: Caller) -> Result<[u8; 16], Messa
     })
 }
 
+/// What an empty conversation suggests to write: the assistant's own sentences, or none.
+#[tauri::command]
+async fn assistant_suggest(
+    app: AppHandle,
+    calendar: assistant_dates::Calendar,
+    language: String,
+    time_zone: String,
+) -> Result<Vec<assistant_suggestions::Suggestion>, Message> {
+    let latest = Mutex::new(Vec::new());
+    suggest(&app, Caller::Desktop, calendar, &language, &time_zone, |items| *latest.lock().unwrap() = items).await?;
+    let mut items = latest.into_inner().unwrap();
+    items.retain(|item| matches!(item, assistant_suggestions::Suggestion::Text { .. }));
+    Ok(items)
+}
+
+/// Shows `caller` what an empty conversation may suggest (assistant_suggestions.rs): at once what is known here, then what
+/// the assistant makes of it, if it answers. No conversation is created and nothing of it is stored.
+async fn suggest(
+    app: &AppHandle,
+    caller: Caller<'_>,
+    calendar: assistant_dates::Calendar,
+    language: &str,
+    time_zone: &str,
+    show: impl Fn(Vec<assistant_suggestions::Suggestion>),
+) -> Result<(), Message> {
+    let state = app.state::<AuthState>();
+    let started = with_session(&state, |session| {
+        caller.check(session)?;
+        start_suggesting(session, &mut state.assistant.lock().unwrap(), caller, calendar, language, time_zone)
+    })?;
+    show(started.items);
+    let Some(question) = started.question else { return Ok(()) };
+    let token = session_token(state.session.lock().unwrap().as_ref());
+    let time_left = || with_session(&state, |session| caller.check(session).map(|()| Some(SUGGESTIONS_TIMEOUT)));
+    let reply = match state.assistant_server.ask(token.as_ref(), &question.request, time_left).await {
+        Ok(Some(reply)) => reply,
+        Ok(None) | Err(_) => return Ok(()),
+    };
+    let turn = <[u8; 16]>::try_from(question.request.turn_id());
+    let ended = matches!(&reply, Ok(reply) if reply.status != assistant_server::TurnStatus::ToolCallsRequired);
+    if !ended && !matches!(reply, Err(assistant_server::ServerError::Refused(_))) {
+        // It may still run there, and nobody waits for it any more.
+        cancel_open_turns(&state, turn);
+    }
+    let sentences = with_session(&state, |session| {
+        caller.check(session)?;
+        let live = &mut state.assistant.lock().unwrap();
+        live.of(&session.info.user_id, session.data_epoch());
+        Ok(question.finish(&mut live.suggested, reply.as_ref().ok()))
+    })?;
+    if !sentences.is_empty() {
+        show(sentences);
+    }
+    // Last: it may end the session the question just used.
+    if let (Err(error), Some(token)) = (reply, token) {
+        assistant_refused(app, &state, &token, &error);
+    }
+    Ok(())
+}
+
+/// `assistant_suggestions::start` for the colleague of `session`, if their role has `ai.use` now.
+fn start_suggesting(
+    session: &Session,
+    live: &mut assistant::Live,
+    caller: Caller,
+    calendar: assistant_dates::Calendar,
+    language: &str,
+    time_zone: &str,
+) -> Result<assistant_suggestions::Start, Message> {
+    require_fresh(session, roles::AI_USE)?;
+    live.of(&session.info.user_id, session.data_epoch());
+    let zone = assistant_dates::SqliteZone(&session.db);
+    let env = assistant_run::Env {
+        db: &session.db,
+        user_id: &session.info.user_id,
+        session: &session.info,
+        zone: &zone,
+        calendar,
+        now: clock::now_millis(),
+        server_offset: 0,
+        origin: caller.origin(),
+        currency: live.currency,
+    };
+    assistant_suggestions::start(&env, &mut live.suggested, &session.info.role, language, time_zone)
+}
+
 /// Sends the colleague's text and photos as a new turn.
 #[tauri::command]
 async fn assistant_send(
@@ -2770,6 +2857,8 @@ fn set_lan_enabled(state: State<'_, AuthState>, enabled: bool) -> Result<(), Mes
 const MOBILE_QR_EVENT: &str = "mobile-qr";
 /// How a file between the phone and this computer stands (`phone_files::FileView`).
 const MOBILE_FILE_EVENT: &str = "mobile-file";
+/// How long an empty conversation waits for the assistant's sentences.
+const SUGGESTIONS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// The language of phone turns: the phone app is Persian only in v1.
 const PHONE_LANGUAGE: &str = "fa";
 
@@ -2884,7 +2973,10 @@ impl phone_bridge::Host for BridgeHost {
         let host = Self(self.0.clone());
         tauri::async_runtime::spawn(async move {
             let phone_channel::Request { id, frame } = request;
-            let only_reads = matches!(frame, phone_channel::FromPhone::Conversations { .. } | phone_channel::FromPhone::Messages { .. });
+            let only_reads = matches!(
+                frame,
+                phone_channel::FromPhone::Conversations { .. } | phone_channel::FromPhone::Messages { .. } | phone_channel::FromPhone::Suggestions
+            );
             match phone_request(&host, &phone, id, frame).await {
                 Ok(()) => phone.send(phone_channel::ToPhone::Done { request: id }),
                 Err(message) if message.key == phone_bridge::ROLE_NOT_ALLOWED => phone.end_for_role(),
@@ -3013,6 +3105,10 @@ async fn phone_request(host: &BridgeHost, phone: &phone_bridge::Phone, id: u64, 
     let caller = Caller::Phone(phone);
     match &request {
         FromPhone::NewConversation => return phone_new_conversation(host, phone),
+        FromPhone::Suggestions => {
+            let show = |items| phone.send(phone_channel::ToPhone::Suggestions { request: id, items });
+            return suggest(app, caller, assistant_dates::Calendar::Persian, PHONE_LANGUAGE, "", show).await;
+        }
         FromPhone::Conversations { after } => {
             let (items, more) = host.with_live(|session, _| {
                 caller.check(session)?;
@@ -3635,6 +3731,7 @@ pub fn run() {
             assistant_transcribe,
             assistant_discard_transcript,
             assistant_new_conversation,
+            assistant_suggest,
             assistant_send,
             assistant_decide,
             assistant_pay,

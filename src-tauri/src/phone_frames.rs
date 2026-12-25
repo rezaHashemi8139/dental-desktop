@@ -12,6 +12,7 @@ use crate::assistant::Event;
 use crate::assistant_history::StoredMessage;
 use crate::assistant_payment::{AmountOption, Currency, FormReason, PaymentCard, Repeated};
 use crate::assistant_run::{Action, AppointmentView, Card, ChooserRow, ClashView, PatientView, SlotView};
+use crate::assistant_suggestions::Suggestion;
 use crate::medical_alerts::AlertRecord;
 use crate::message::Message;
 use crate::phone_cards::for_phone;
@@ -158,6 +159,18 @@ fn sent(event: Event) -> PhoneEvent {
     for_phone(event, Some(Currency::Toman))
 }
 
+fn suggestions() -> Vec<Suggestion> {
+    vec![
+        Suggestion::Today,
+        Suggestion::Tomorrow,
+        Suggestion::DoctorToday { doctor: "دکتر نمونه".into() },
+        Suggestion::NextAppointment { patient: "سارا نمونه".into() },
+        Suggestion::Book { patient: "سارا نمونه".into(), doctor: Some("دکتر نمونه".into()) },
+        Suggestion::Book { patient: "سارا نمونه".into(), doctor: None },
+        Suggestion::Text { text: "نوبت‌های امروز را نشان بده".into() },
+    ]
+}
+
 fn part(filled: bool) -> Part {
     let message = StoredMessage {
         kind: "card".into(),
@@ -195,6 +208,7 @@ fn frames() -> Vec<ToPhone> {
         conversation: filled.then(|| conversation(ConversationState::Open, events())),
         file_offer: filled.then(offer),
         phone_key: filled.then(|| "0a".into()),
+        suggestions: filled,
     };
     let mut frames = vec![
         ToPhone::Welcome { computer: "DESKTOP-TEST".into(), mobile_allowed: true },
@@ -208,6 +222,7 @@ fn frames() -> Vec<ToPhone> {
         ToPhone::Conversation(conversation(ConversationState::Gone, Vec::new())),
         ToPhone::Conversations { request: 7, items: vec![Listed { id: "0e".into(), title: "سلام".into(), updated_at: 1_800_000_000_000 }], more: true },
         ToPhone::Messages { request: 7, part: part(true) },
+        ToPhone::Suggestions { request: 7, items: suggestions() },
         ToPhone::Done { request: 7 },
         ToPhone::Failed { request: 7, message: message() },
         ToPhone::Connectivity(Status { offline: true, can_create_patients: false, photos: 4, voice: true }),
@@ -245,6 +260,7 @@ fn frame_number(frame: &ToPhone) -> usize {
         ToPhone::FileAccepted { .. } => 15,
         ToPhone::FileOffer(_) => 16,
         ToPhone::FileWithdrawn { .. } => 17,
+        ToPhone::Suggestions { .. } => 18,
     }
 }
 
@@ -313,7 +329,7 @@ fn shown(frame: phone::ToPhone) -> Value {
                 "type": "connected", "computer": connected.computer, "resumeSecret": connected.resume_secret.expose(),
                 "resumed": connected.resumed, "lastSeq": connected.last_seq, "lastRequest": connected.last_request,
                 "running": connected.running, "conversation": connected.conversation, "fileOffer": connected.file_offer,
-                "phoneKey": connected.phone_key.as_ref().map(|key| key.expose()),
+                "phoneKey": connected.phone_key.as_ref().map(|key| key.expose()), "suggestions": connected.suggestions,
             });
             let Value::Object(status) = json!(connected.status) else { panic!("an object") };
             shown.as_object_mut().unwrap().extend(status);
@@ -321,6 +337,7 @@ fn shown(frame: phone::ToPhone) -> Value {
         }
         phone::ToPhone::Conversation(conversation) => with_type("conversation", json!(conversation)),
         phone::ToPhone::Conversations { request, items, more } => json!({ "type": "conversations", "request": request, "items": items, "more": more }),
+        phone::ToPhone::Suggestions { request, items } => json!({ "type": "suggestions", "request": request, "items": items }),
         phone::ToPhone::Messages { request, part } => with_type("messages", json!({ "request": request, "messages": part.messages, "from": part.from, "more": part.more })),
         phone::ToPhone::Assistant { conversation, event } => json!({ "type": "assistant", "conversation": conversation, "event": event }),
         phone::ToPhone::Done { request } => json!({ "type": "done", "request": request }),
@@ -343,7 +360,7 @@ fn with_type(name: &str, mut frame: Value) -> Value {
 
 #[test]
 fn the_phone_reads_every_frame() {
-    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (18, 6, 12));
+    assert_eq!((numbers(&frames(), frame_number), numbers(&events(), event_number), numbers(&cards(), card_number)), (19, 6, 12));
     for (seq, frame) in (1..).zip(frames()) {
         // Numbered or not, as the link sends it.
         let numbered = Numbered { seq, frame: &frame };

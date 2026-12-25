@@ -28,6 +28,8 @@ pub enum ToPhone {
     Conversation(Conversation),
     Conversations { request: u64, items: Vec<Listed>, more: bool },
     Messages { request: u64, #[serde(flatten)] part: Part },
+    /// What an empty conversation may suggest, for request `request`; a later one for it replaces this one.
+    Suggestions { request: u64, items: Vec<Suggestion> },
     /// What was said in the recording of request `request`, which its `Done` ends (FR-27).
     Transcript { request: u64, text: String },
     Assistant { conversation: String, event: Event },
@@ -74,6 +76,9 @@ pub struct Connected {
     pub file_offer: Option<OfferedFile>,
     /// After a login with the password: what this phone asks for a QR code with from now on.
     pub phone_key: Option<PhoneKey>,
+    /// The computer answers `FromPhone::Suggestions`.
+    #[serde(default)]
+    pub suggestions: bool,
 }
 
 /// What the phone's screen needs to know of the session besides the conversation.
@@ -127,6 +132,23 @@ pub struct Part {
     pub from: i64,
     /// Whether there are earlier ones.
     pub more: bool,
+}
+
+/// A suggestion of an empty conversation: a fact the phone puts into words, or a finished sentence.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Suggestion {
+    /// There are appointments today or tomorrow.
+    Today,
+    Tomorrow,
+    /// The doctor has appointments today.
+    DoctorToday { doctor: String },
+    /// The patient has an appointment ahead.
+    NextAppointment { patient: String },
+    /// The patient has none.
+    Book { patient: String, doctor: Option<String> },
+    /// Written by the assistant.
+    Text { text: String },
 }
 
 /// A row of the list of conversations.

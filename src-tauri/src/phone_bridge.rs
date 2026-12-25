@@ -411,7 +411,7 @@ impl Outbox {
         if self.ended.is_some() {
             return true;
         }
-        if matches!(frame, ToPhone::Conversations { .. } | ToPhone::Messages { .. }) {
+        if matches!(frame, ToPhone::Conversations { .. } | ToPhone::Messages { .. } | ToPhone::Suggestions { .. }) {
             return self.link.as_ref().is_none_or(|(_, link)| link.send(&frame));
         }
         if let ToPhone::Done { request } | ToPhone::Failed { request, .. } = &frame {
@@ -511,6 +511,7 @@ impl PhoneSession {
             conversation: hello.opened.conversation,
             file_offer: files.move_offer(number),
             phone_key: hello.phone_key,
+            suggestions: true,
         });
         for (seq, frame) in outbox.kept.iter().filter(|(seq, frame)| *seq > hello.opened.seen || (!hello.resumed && is_answer(frame))) {
             link.send(&Numbered { seq: *seq, frame });
