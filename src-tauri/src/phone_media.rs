@@ -52,7 +52,7 @@ pub enum Added {
 impl Attachments {
     /// Decides about an attachment before any of it is read, and returns why it is refused, if it is; `status`:
     /// what the assistant takes now.
-    pub fn announce(&mut self, request: u64, kind: Kind, size: usize, status: Status) -> Result<Option<Message>, Broken> {
+    pub fn announce(&mut self, request: u64, kind: Kind, size: usize, status: &Status) -> Result<Option<Message>, Broken> {
         if self.coming.is_some() {
             return Err(Broken);
         }
@@ -67,7 +67,7 @@ impl Attachments {
         Ok(None)
     }
 
-    fn refusal(&self, kind: Kind, size: usize, status: Status) -> Option<Message> {
+    fn refusal(&self, kind: Kind, size: usize, status: &Status) -> Option<Message> {
         if size == 0 || size > kind.max_bytes() {
             return Some(Message::new(UNEXPECTED));
         }
@@ -128,8 +128,9 @@ mod tests {
     use phone_protocol::media::{piece_frame, PIECE_BYTES};
 
     use super::*;
+    use crate::phone_channel::SpeechModel;
 
-    const ALL: Status = Status { offline: false, can_create_patients: false, photos: 3, voice: true };
+    const ALL: Status = Status { offline: false, can_create_patients: false, photos: 3, voice: true, speech_model: SpeechModel { installed: false, offer: None, downloading: None } };
 
     fn piece(request: u64, bytes: &[u8]) -> Piece {
         Piece::open(piece_frame(request, bytes)).ok().unwrap()
@@ -148,7 +149,7 @@ mod tests {
     }
 
     fn announce(attachments: &mut Attachments, request: u64, kind: Kind, size: usize) {
-        assert!(matches!(attachments.announce(request, kind, size, ALL), Ok(None)));
+        assert!(matches!(attachments.announce(request, kind, size, &ALL), Ok(None)));
     }
 
     fn attach(attachments: &mut Attachments, request: u64, kind: Kind, data: &[u8]) -> Added {
@@ -156,7 +157,7 @@ mod tests {
         data.chunks(PIECE_BYTES).map(|bytes| attachments.add(&piece(request, bytes)).unwrap()).last().unwrap()
     }
 
-    fn refusal(attachments: &mut Attachments, kind: Kind, size: usize, status: Status) -> String {
+    fn refusal(attachments: &mut Attachments, kind: Kind, size: usize, status: &Status) -> String {
         attachments.announce(99, kind, size, status).unwrap().unwrap().key
     }
 
@@ -181,20 +182,20 @@ mod tests {
     fn what_is_too_large_too_many_or_off_is_refused_unread() {
         let mut attachments = Attachments::default();
         for (kind, size) in [(Kind::Photo, 2 * 1024 * 1024 + 1), (Kind::AudioFile, 6 * 1024 * 1024 + 1), (Kind::Photo, 0)] {
-            assert_eq!(refusal(&mut attachments, kind, size, ALL), UNEXPECTED);
+            assert_eq!(refusal(&mut attachments, kind, size, &ALL), UNEXPECTED);
         }
         assert_eq!(attachments.add(&piece(99, b"\xff\xd8\xff")), Ok(Added::Ignored));
-        assert_eq!(refusal(&mut attachments, Kind::Recording, 50, Status { voice: false, ..ALL }), UNEXPECTED);
-        assert_eq!(refusal(&mut attachments, Kind::Photo, 50, Status { photos: 0, ..ALL }), TOO_MANY_PHOTOS);
+        assert_eq!(refusal(&mut attachments, Kind::Recording, 50, &Status { voice: false, ..ALL }), UNEXPECTED);
+        assert_eq!(refusal(&mut attachments, Kind::Photo, 50, &Status { photos: 0, ..ALL }), TOO_MANY_PHOTOS);
 
         attach(&mut attachments, 1, Kind::Recording, &wav(50));
-        assert_eq!(refusal(&mut attachments, Kind::AudioFile, 50, ALL), UNEXPECTED, "a second one");
+        assert_eq!(refusal(&mut attachments, Kind::AudioFile, 50, &ALL), UNEXPECTED, "a second one");
         for request in 2..=4 {
             attach(&mut attachments, request, Kind::Photo, &jpeg(50));
         }
-        let refused = attachments.announce(5, Kind::Photo, 50, ALL).unwrap().unwrap();
+        let refused = attachments.announce(5, Kind::Photo, 50, &ALL).unwrap().unwrap();
         assert_eq!((refused.key.as_str(), refused.params["number"].as_u64()), (TOO_MANY_PHOTOS, Some(3)));
-        assert!(attachments.announce(5, Kind::Photo, 50, Status { photos: 9, ..ALL }).unwrap().is_none(), "the fourth, if the server allows it");
+        assert!(attachments.announce(5, Kind::Photo, 50, &Status { photos: 9, ..ALL }).unwrap().is_none(), "the fourth, if the server allows it");
         attachments.clear();
         announce(&mut attachments, 6, Kind::AudioFile, 50);
     }
@@ -206,7 +207,7 @@ mod tests {
         assert_eq!(attachments.add(&piece(1, b"x")), Err(Broken), "not announced");
         announce(&mut attachments, 1, Kind::Photo, 4);
         assert_eq!(attachments.add(&piece(2, b"x")), Err(Broken), "of another one");
-        assert!(attachments.announce(2, Kind::Photo, 4, ALL).is_err(), "before the first one is complete");
+        assert!(attachments.announce(2, Kind::Photo, 4, &ALL).is_err(), "before the first one is complete");
         assert_eq!(attachments.add(&piece(1, b"\xff\xd8\xff\xe0\0")), Err(Broken), "more than announced");
     }
 

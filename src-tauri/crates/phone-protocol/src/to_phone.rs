@@ -82,7 +82,7 @@ pub struct Connected {
 }
 
 /// What the phone's screen needs to know of the session besides the conversation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub offline: bool,
@@ -91,6 +91,26 @@ pub struct Status {
     pub photos: usize,
     /// Whether the assistant takes recordings now.
     pub voice: bool,
+    /// None: the computer's version does not know `FromPhone::InstallSpeechModel`.
+    #[serde(default)]
+    pub speech_model: Option<SpeechModel>,
+}
+
+/// The part of the computer that turns recordings into text there, without the internet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechModel {
+    pub installed: bool,
+    /// Another version to download, or the first one.
+    pub offer: Option<SpeechOffer>,
+    /// How much of the offer is there while the computer downloads it, in whole percent.
+    pub downloading: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechOffer {
+    pub version: String,
+    /// In bytes.
+    pub size: u64,
 }
 
 /// A locale key with its values.

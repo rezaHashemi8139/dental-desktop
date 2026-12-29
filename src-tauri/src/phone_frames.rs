@@ -16,8 +16,9 @@ use crate::assistant_suggestions::Suggestion;
 use crate::medical_alerts::AlertRecord;
 use crate::message::Message;
 use crate::phone_cards::for_phone;
-use crate::phone_channel::{Conversation, ConversationState, Numbered, PhoneEvent, Status, ToPhone};
+use crate::phone_channel::{Conversation, ConversationState, Numbered, PhoneEvent, SpeechModel, Status, ToPhone};
 use crate::phone_history::{Listed, Part};
+use crate::speech_model::Offer;
 
 fn patient(filled: bool) -> PatientView {
     PatientView {
@@ -198,6 +199,11 @@ fn conversation(state: ConversationState, live: Vec<Event>) -> Conversation {
 fn frames() -> Vec<ToPhone> {
     let message = || Message::new("mobile.errors.tooManyAttempts").with("minutes", 15);
     let offer = || OfferedFile { file: 1, name: "نامه.pdf".into(), size: 5_000_000_000 };
+    let speech_model = |filled: bool| SpeechModel {
+        installed: filled,
+        offer: filled.then(|| Offer { version: "1.0.0".into(), size: 133_000_000 }),
+        downloading: filled.then_some(40),
+    };
     let connected = |filled: bool| ToPhone::Connected {
         full_name: "User 10".into(),
         computer: "DESKTOP-TEST".into(),
@@ -206,7 +212,7 @@ fn frames() -> Vec<ToPhone> {
         last_seq: 9,
         last_request: 3,
         running: if filled { vec![2, 3] } else { Vec::new() },
-        status: Status { offline: filled, can_create_patients: filled, photos: if filled { 3 } else { 0 }, voice: filled },
+        status: Status { offline: filled, can_create_patients: filled, photos: if filled { 3 } else { 0 }, voice: filled, speech_model: speech_model(filled) },
         conversation: filled.then(|| conversation(ConversationState::Open, events())),
         file_offer: filled.then(offer),
         phone_key: filled.then(|| "0a".into()),
@@ -227,7 +233,7 @@ fn frames() -> Vec<ToPhone> {
         ToPhone::Suggestions { request: 7, items: suggestions() },
         ToPhone::Done { request: 7 },
         ToPhone::Failed { request: 7, message: message() },
-        ToPhone::Connectivity(Status { offline: true, can_create_patients: false, photos: 4, voice: true }),
+        ToPhone::Connectivity(Status { offline: true, can_create_patients: false, photos: 4, voice: true, speech_model: speech_model(true) }),
         ToPhone::Received { request: 7, bytes: 262_144 },
         ToPhone::Transcript { request: 7, text: "سلام".into() },
         ToPhone::FileAccepted { request: 7 },
@@ -374,6 +380,13 @@ fn the_phone_reads_every_frame() {
             assert!(is_part_of(&read, &sent), "sent {sent}\nread {read}");
         }
     }
+}
+
+/// A computer from before the speech model says nothing of it: the phone must not ask such a one to download it.
+#[test]
+fn an_older_computer_has_no_speech_model() {
+    let status: phone::Status = serde_json::from_value(json!({ "offline": false, "canCreatePatients": true, "photos": 3, "voice": true })).unwrap();
+    assert_eq!(status.speech_model, None);
 }
 
 /// AC-105: what an older phone app does not know does not end the link; it knows that there is something.

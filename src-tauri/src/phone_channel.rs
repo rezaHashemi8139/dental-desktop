@@ -18,6 +18,7 @@ use crate::lan_channel::{self, Result};
 use crate::message::Message;
 use crate::peer_identity::PeerIdentity;
 use crate::phone_history::{Listed, Part};
+use crate::speech_model::{Offer, SpeechStatus};
 
 /// Runs the computer's side of the handshake (`phone_protocol::channel::accept`) as the logged-in,
 /// unlocked colleague `me`, None when there is none.
@@ -104,7 +105,7 @@ pub enum PhoneEvent {
 }
 
 /// What the phone's screen needs to know of the session besides the conversation.
-#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     /// The assistant cannot be reached from this computer (AC-20).
@@ -116,6 +117,21 @@ pub struct Status {
     pub photos: usize,
     /// Whether the assistant takes recordings now.
     pub voice: bool,
+    pub speech_model: SpeechModel,
+}
+
+/// `SpeechStatus` as the phone gets it.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SpeechModel {
+    pub installed: bool,
+    pub offer: Option<Offer>,
+    pub downloading: Option<u64>,
+}
+
+impl From<SpeechStatus> for SpeechModel {
+    fn from(status: SpeechStatus) -> Self {
+        Self { installed: status.installed_version.is_some(), offer: status.offer, downloading: status.downloading }
+    }
 }
 
 /// A frame a resuming phone may need again, with its number in the phone session, from 1.
@@ -307,6 +323,8 @@ mod tests {
         let ping: Request = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
         assert_eq!(ping, Request { id: 0, frame: FromPhone::Ping });
         assert!(serde_json::from_str::<Request>(r#"{"id":8,"type":"dropTables"}"#).is_err());
+        let install: Request = serde_json::from_str(r#"{"id":9,"type":"installSpeechModel"}"#).unwrap();
+        assert_eq!(install, Request { id: 9, frame: FromPhone::InstallSpeechModel });
 
         let login = r#"{"type":"login","username":"user10","password":"secret","device":"Pixel","key":null}"#;
         assert_eq!(
@@ -324,6 +342,8 @@ mod tests {
             serde_json::to_value(Numbered { seq: 3, frame: &failed }).unwrap(),
             serde_json::json!({ "seq": 3, "type": "failed", "request": 7, "message": { "key": "assistant.errors.busy" } })
         );
+        let offer = Offer { version: "1.1.0".into(), size: 133_000_000 };
+        let speech_model = SpeechStatus { installed_version: Some("1.0.0".into()), offer: Some(offer), downloading: Some(40) }.into();
         let connected = ToPhone::Connected {
             full_name: "User 10".into(),
             computer: "DESKTOP-TEST".into(),
@@ -332,7 +352,7 @@ mod tests {
             last_seq: 0,
             last_request: 0,
             running: Vec::new(),
-            status: Status { offline: true, can_create_patients: false, photos: 3, voice: true },
+            status: Status { offline: true, can_create_patients: false, photos: 3, voice: true, speech_model },
             conversation: None,
             file_offer: None,
             phone_key: None,
@@ -343,7 +363,9 @@ mod tests {
             serde_json::json!({
                 "type": "connected", "fullName": "User 10", "computer": "DESKTOP-TEST", "resumeSecret": "00", "resumed": false,
                 "lastSeq": 0, "lastRequest": 0, "running": [],
-                "offline": true, "canCreatePatients": false, "photos": 3, "voice": true, "conversation": null, "fileOffer": null,
+                "offline": true, "canCreatePatients": false, "photos": 3, "voice": true,
+                "speechModel": { "installed": true, "offer": { "version": "1.1.0", "size": 133_000_000 }, "downloading": 40 },
+                "conversation": null, "fileOffer": null,
                 "phoneKey": null, "suggestions": true
             })
         );

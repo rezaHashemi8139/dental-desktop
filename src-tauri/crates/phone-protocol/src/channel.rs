@@ -89,6 +89,9 @@ pub enum FromPhone {
     NewConversation,
     /// What an empty conversation may suggest: only if `Connected` said `suggestions`.
     Suggestions,
+    /// The computer downloads the speech model it offers: only if its `Status` has `speech_model`. Open until all of it
+    /// is there, however long that takes.
+    InstallSpeechModel,
     /// The colleague's conversations, newest first; the page after `after` (FR-32).
     Conversations { after: Option<ListedAt> },
     /// Shows this conversation on the phone (FR-33).

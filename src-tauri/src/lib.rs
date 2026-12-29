@@ -244,14 +244,43 @@ fn speech_model_status(state: State<'_, AuthState>) -> speech_model::SpeechStatu
 #[tauri::command]
 async fn install_speech_model(app: AppHandle, state: State<'_, AuthState>) -> Result<(), Message> {
     with_permission(&state, roles::AI_USE, |_| Ok(()))?;
+    download_speech_model(&app, &state).await
+}
+
+/// Downloads the speech model, whoever asked for it; this window and the phone show how far it is.
+async fn download_speech_model(app: &AppHandle, state: &AuthState) -> Result<(), Message> {
+    /// Often enough for the phone's progress bar.
+    const PHONE_STEP_PERCENT: u64 = 5;
     let tell = || {
-        let _ = app.emit(speech_model::EVENT, state.speech_model.status());
+        let status = state.speech_model.status();
+        match status.downloading {
+            None | Some(0) => tell_phone_status(app, state),
+            Some(percent) if percent % PHONE_STEP_PERCENT == 0 => {
+                if let Some(phone) = connected_phone(state) {
+                    phone.send_passing(&phone_status(app));
+                }
+            }
+            Some(_) => {}
+        }
+        let _ = app.emit(speech_model::EVENT, status);
     };
     // The files of an offer are gone once the server has a newer one.
-    state.speech_model.check(&state.ctx.api, &state.ctx.signing_public_key).await;
+    check_speech_model(app, state).await;
     state.speech_model.install(&state.ctx.api, tell).await?;
-    refresh_media(&app);
+    // Before the phone hears that its request is done: from then on it may record.
+    read_media(app, state).await;
     Ok(())
+}
+
+/// Asks the server which speech model it offers, and tells this window and the phone if that is news.
+async fn check_speech_model(app: &AppHandle, state: &AuthState) {
+    let before = state.speech_model.status();
+    state.speech_model.check(&state.ctx.api, &state.ctx.signing_public_key).await;
+    let status = state.speech_model.status();
+    if status != before {
+        let _ = app.emit(speech_model::EVENT, status);
+        tell_phone_status(app, state);
+    }
 }
 
 #[tauri::command]
@@ -1968,18 +1997,29 @@ fn note_media(app: &AppHandle, state: &AuthState, now: MediaAccess) {
 
 /// Reads what the assistant takes for the phone; the page may never have asked. What was known stays if the server
 /// cannot be asked, and the server refuses what it does not take in any case.
+async fn read_media(app: &AppHandle, state: &AuthState) {
+    if let Err(e) = read_access(app, state, PHONE_LANGUAGE).await {
+        eprintln!("What the assistant takes from the phone is not known: {}", e.key);
+    }
+}
+
+/// `read_media` in the background.
 fn refresh_media(app: &AppHandle) {
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = read_access(&app, &app.state::<AuthState>(), PHONE_LANGUAGE).await {
-            eprintln!("What the assistant takes from the phone is not known: {}", e.key);
-        }
-    });
+    tauri::async_runtime::spawn(async move { read_media(&app, &app.state::<AuthState>()).await });
+}
+
+fn connected_phone(state: &AuthState) -> Option<phone_bridge::Phone> {
+    state.phone.get().and_then(|bridge| bridge.phone())
+}
+
+fn phone_status(app: &AppHandle) -> phone_channel::ToPhone {
+    phone_channel::ToPhone::Connectivity(phone_bridge::Host::status(&BridgeHost(app.clone())))
 }
 
 fn tell_phone_status(app: &AppHandle, state: &AuthState) {
-    if let Some(phone) = state.phone.get().and_then(|bridge| bridge.phone()) {
-        phone.send(phone_channel::ToPhone::Connectivity(phone_bridge::Host::status(&BridgeHost(app.clone()))));
+    if let Some(phone) = connected_phone(state) {
+        phone.send(phone_status(app));
     }
 }
 
@@ -3033,6 +3073,7 @@ impl phone_bridge::Host for BridgeHost {
             can_create_patients: with_session(&state, |session| require_fresh(session, roles::PATIENTS_CREATE)).is_ok(),
             photos: media.as_ref().map_or(0, |media| media.photos),
             voice: media.is_some_and(|media| media.voice),
+            speech_model: state.speech_model.status().into(),
         }
     }
 
@@ -3163,6 +3204,11 @@ fn record_phone_event(session: Option<&Session>, user_id: &str, event: phone_bri
     }
 }
 
+fn may_download_speech_model(session: &Session, caller: Caller) -> Result<(), Message> {
+    caller.check(session)?;
+    require_fresh(session, roles::AI_USE)
+}
+
 /// One request of the connected phone, in the session of the colleague logged in here (FR-23): the
 /// same assistant commands as the desktop's, only on the conversation the phone has, each checked
 /// where it runs (`Caller::check`), and the colleague's own conversations (phone_conversations.rs).
@@ -3175,6 +3221,11 @@ async fn phone_request(host: &BridgeHost, phone: &phone_bridge::Phone, id: u64, 
         FromPhone::Suggestions => {
             let show = |items| phone.send(phone_channel::ToPhone::Suggestions { request: id, items });
             return suggest(app, caller, assistant_dates::Calendar::Persian, PHONE_LANGUAGE, "", show).await;
+        }
+        FromPhone::InstallSpeechModel => {
+            let state = app.state::<AuthState>();
+            with_session(&state, |session| may_download_speech_model(session, caller))?;
+            return download_speech_model(app, &state).await;
         }
         FromPhone::Conversations { after } => {
             let (items, more) = host.with_live(|session, _| {
@@ -3596,8 +3647,7 @@ fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AuthState>();
                 state.updates.check(&app, state.ctx.api.base_url()).await;
-                state.speech_model.check(&state.ctx.api, &state.ctx.signing_public_key).await;
-                let _ = app.emit(speech_model::EVENT, state.speech_model.status());
+                check_speech_model(&app, &state).await;
             });
         }
         if !state.updates.is_required() {
@@ -4236,6 +4286,20 @@ mod tests {
         connected.set_role(localdb::ROLE_STAFF);
         let denied = Some("roles.errors.denied".to_owned());
         assert_eq!((refused(roles::MOBILE_FILES), refused(roles::MOBILE_USE)), (denied.clone(), denied));
+    }
+
+    /// The phone starts the download of the speech model only while it is connected and its role, as it is now, allows it.
+    #[test]
+    fn the_speech_model_from_the_phone_needs_its_permission() {
+        let connected = Connected::new("speech");
+        let phone = connected.bridge.phone().unwrap();
+        let refused = || may_download_speech_model(connected.session.lock().unwrap().as_ref().unwrap(), Caller::Phone(&phone)).err().map(|e| e.key);
+        assert_eq!(refused(), None);
+        connected.set_role(localdb::ROLE_STAFF);
+        assert_eq!(refused().as_deref(), Some(phone_bridge::ROLE_NOT_ALLOWED));
+        connected.set_role(localdb::ROLE_MANAGER);
+        connected.bridge.apply(None);
+        assert_eq!(refused().as_deref(), Some(phone_bridge::NOT_OPEN));
     }
 
     /// SEC B-3: a phone's request is checked where it runs. Ended before that, or its role changed, it

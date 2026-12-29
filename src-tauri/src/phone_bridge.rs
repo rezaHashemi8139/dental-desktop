@@ -231,6 +231,11 @@ impl Phone {
         self.session.send(frame);
     }
 
+    /// Queues a frame that a newer one soon replaces: a phone whose link is down never gets it.
+    pub fn send_passing(&self, frame: &ToPhone) {
+        self.session.tell_now(&mut self.session.outbox.lock().unwrap(), frame);
+    }
+
     /// What the requests `attached` brought, in that order, and forgets every other attachment; refused when one of them
     /// is not here (any more).
     pub fn take_attachments(&self, attached: &[u64]) -> Result<Vec<Attachment>, Message> {
@@ -571,7 +576,7 @@ impl PhoneSession {
     }
 
     /// The phone announces an attachment on `link`; false when that breaks the link.
-    fn announce(&self, link: u64, id: u64, kind: Kind, size: usize, status: Status) -> bool {
+    fn announce(&self, link: u64, id: u64, kind: Kind, size: usize, status: &Status) -> bool {
         let mut outbox = self.outbox.lock().unwrap();
         if !outbox.take_request(link, id) {
             return false;
@@ -1208,7 +1213,7 @@ impl Shared {
                         phone.end_for_role();
                         return None;
                     }
-                    if !phone.session.announce(link, id, kind, size, self.host.status()) {
+                    if !phone.session.announce(link, id, kind, size, &self.host.status()) {
                         return Some(Instant::now());
                     }
                 }
@@ -1303,7 +1308,7 @@ pub mod tests {
     use super::*;
     use crate::lan_channel::tests::{identity, server_key, CLINIC};
     use crate::phone_channel::phone::{connect, Answer};
-    use crate::phone_channel::BRIDGE_VERSION;
+    use crate::phone_channel::{SpeechModel, BRIDGE_VERSION};
 
     pub const PASSWORD: &str = "Passw0rd-user10";
 
@@ -1363,7 +1368,7 @@ pub mod tests {
             Opened { conversation: Some(Conversation::empty("04".repeat(16))), seen: phone.last_seq() }
         }
         fn status(&self) -> Status {
-            *self.status.lock().unwrap()
+            self.status.lock().unwrap().clone()
         }
         fn request(&self, phone: Phone, request: Request, running: Running) {
             if self.hold.load(Ordering::SeqCst) {
@@ -1627,6 +1632,27 @@ pub mod tests {
         resumed.send(&FromPhone::Ping);
         assert_eq!(resumed.next()["type"], "pong", "neither disturbs the phone");
         assert_eq!(TestPhone::resume(address, &second, 0).1["type"], "connected");
+    }
+
+    /// The steps of a download are only for the link that is open: a phone that comes back gets what lasts.
+    #[test]
+    fn a_passing_frame_is_not_sent_again() {
+        let (bridge, _, address) = bridge();
+        bridge.apply(Some(wanted(10, 1)));
+        let (mut phone, answer) = TestPhone::login(address, "user10", PASSWORD);
+        let status = |downloading| {
+            ToPhone::Connectivity(Status { speech_model: SpeechModel { downloading, ..SpeechModel::default() }, ..Status::default() })
+        };
+        let shown = |frame: serde_json::Value| (frame["seq"].as_u64(), frame["speechModel"]["downloading"].as_u64());
+        let connected = bridge.phone().unwrap();
+        connected.send_passing(&status(Some(5)));
+        assert_eq!(shown(phone.next()), (None, Some(5)));
+
+        drop_link(&bridge, phone);
+        connected.send_passing(&status(Some(10)));
+        connected.send(status(None));
+        let (mut resumed, _) = TestPhone::resume(address, &secret(&answer), 0);
+        assert_eq!(shown(resumed.next()), (Some(1), None));
     }
 
     /// AC-82: the link breaks after the computer took the secret, before the phone got the answer: the same
