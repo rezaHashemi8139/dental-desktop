@@ -34,6 +34,8 @@ type NavItem = {
   exact?: boolean;
   icon: LucideIcon;
   label: string;
+  /** What the guide says about the page (src/components/guide-button.tsx). */
+  guide: string;
 };
 
 type NavGroup = {
@@ -68,15 +70,28 @@ export function AppSidebar() {
     {
       id: "daily",
       items: [
-        { isVisible: !restricted, to: "/home", icon: HouseIcon, label: t("nav.home") },
-        { isVisible: can(session, "patients.view"), to: "/patients", icon: UsersIcon, label: t("nav.patients") },
+        { isVisible: !restricted, to: "/home", icon: HouseIcon, label: t("nav.home"), guide: t("guide.sections.home") },
+        {
+          isVisible: can(session, "patients.view"),
+          to: "/patients",
+          icon: UsersIcon,
+          label: t("nav.patients"),
+          guide: t("guide.sections.patients"),
+        },
         {
           isVisible: can(session, "messages.use") && !!colleagues?.length,
           to: "/messages",
           icon: MessagesSquareIcon,
           label: t("nav.messages"),
+          guide: t("guide.sections.messages"),
         },
-        { isVisible: can(session, "ai.use"), to: "/assistant", icon: SparklesIcon, label: t("nav.assistant") },
+        {
+          isVisible: can(session, "ai.use"),
+          to: "/assistant",
+          icon: SparklesIcon,
+          label: t("nav.assistant"),
+          guide: t("guide.sections.assistant"),
+        },
       ],
     },
     {
@@ -89,40 +104,64 @@ export function AppSidebar() {
           exact: true,
           icon: ChartNoAxesCombinedIcon,
           label: t("nav.reports"),
+          guide: t("guide.sections.reports"),
         },
         {
           isVisible: can(session, "reports.treatments"),
           to: "/reports/treatments",
           icon: ClipboardListIcon,
           label: t("nav.treatmentsReport"),
+          guide: t("guide.sections.treatmentsReport"),
         },
         {
           isVisible: canAny(session, EXPENSES_SECTION_PERMISSIONS),
           to: can(session, "expenses.view") ? "/expenses" : "/expenses/colleagues",
           icon: ReceiptIcon,
           label: t("nav.expenses"),
+          guide: t("guide.sections.expenses"),
         },
-        { isVisible: can(session, "suppliers.view"), to: "/suppliers", icon: TruckIcon, label: t("nav.suppliers") },
+        {
+          isVisible: can(session, "suppliers.view"),
+          to: "/suppliers",
+          icon: TruckIcon,
+          label: t("nav.suppliers"),
+          guide: t("guide.sections.suppliers"),
+        },
       ],
     },
     {
       id: "colleagues",
       label: t("nav.groups.colleagues"),
       items: [
-        { isVisible: workHours, to: "/work-hours", exact: true, icon: ClockIcon, label: t("nav.workHours") },
+        {
+          isVisible: workHours,
+          to: "/work-hours",
+          exact: true,
+          icon: ClockIcon,
+          label: t("nav.workHours"),
+          guide: t("guide.sections.workHours"),
+        },
         {
           isVisible: workHours,
           to: "/work-hours/report",
           icon: FileChartColumnIcon,
           label: t("nav.workHoursReport"),
+          guide: t("guide.sections.workHoursReport"),
         },
         {
           isVisible: can(session, "employees.view"),
           to: "/employees",
           icon: UsersRoundIcon,
           label: t("nav.employees"),
+          guide: t("guide.sections.employees"),
         },
-        { isVisible: can(session, "employees.roles"), to: "/roles", icon: ShieldCheckIcon, label: t("nav.roles") },
+        {
+          isVisible: can(session, "employees.roles"),
+          to: "/roles",
+          icon: ShieldCheckIcon,
+          label: t("nav.roles"),
+          guide: t("guide.sections.roles"),
+        },
       ],
     },
     {
@@ -134,9 +173,22 @@ export function AppSidebar() {
           to: "/database",
           icon: DatabaseIcon,
           label: t("nav.database"),
+          guide: t("guide.sections.database"),
         },
-        { isVisible: !!phones?.length, to: "/phones", icon: SmartphoneIcon, label: t("nav.phones") },
-        { isVisible: !!session?.isOwner, to: "/subscription", icon: CreditCardIcon, label: t("nav.subscription") },
+        {
+          isVisible: !!phones?.length,
+          to: "/phones",
+          icon: SmartphoneIcon,
+          label: t("nav.phones"),
+          guide: t("guide.sections.phones"),
+        },
+        {
+          isVisible: !!session?.isOwner,
+          to: "/subscription",
+          icon: CreditCardIcon,
+          label: t("nav.subscription"),
+          guide: t("guide.sections.subscription"),
+        },
       ],
     },
   ];
@@ -191,7 +243,14 @@ function NavItems({ items }: { items: NavItem[] }) {
   return (
     <div className="flex shrink-0 flex-col gap-1">
       {items.map((item) => (
-        <SidebarLink key={String(item.to)} to={item.to} exact={item.exact} icon={item.icon} label={item.label} />
+        <SidebarLink
+          key={String(item.to)}
+          to={item.to}
+          exact={item.exact}
+          icon={item.icon}
+          label={item.label}
+          guide={item.guide}
+        />
       ))}
     </div>
   );
@@ -210,10 +269,10 @@ const ACTIVE_ITEM_CLASSES = [
   "data-[status=active]:focus-visible:ring-offset-background",
 ].join(" ");
 
-function SidebarLink({ to, exact, icon: Icon, label }: Omit<NavItem, "isVisible">) {
+function SidebarLink({ to, exact, icon: Icon, label, guide }: Omit<NavItem, "isVisible">) {
   return (
     <Button asChild variant="ghost" className={`w-full justify-start ${ACTIVE_ITEM_CLASSES}`}>
-      <Link to={to} activeOptions={{ exact }}>
+      <Link to={to} activeOptions={{ exact }} data-guide={guide}>
         <Icon data-icon="inline-start" />
         <span className="truncate rail:opacity-0">{label}</span>
       </Link>

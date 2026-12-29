@@ -189,7 +189,7 @@ pub async fn cities(ctx: &Context) -> Result<Vec<Province>, Message> {
 
 /// Whether this installation still has to be set up (never registered with the server).
 pub fn needed(ctx: &Context) -> bool {
-    matches!(Installation::load(&ctx.data_dir), Ok(None))
+    !ctx.in_demo() && matches!(Installation::load(&ctx.data_dir), Ok(None))
 }
 
 /// The clinics `username` owns or administers. Proves the account like login does.

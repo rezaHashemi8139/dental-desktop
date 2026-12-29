@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+/* In a layer, so the app's classes win over it (src/lib/use-guide.ts). */
+@import "driver.js/dist/driver.css" layer(base);
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/vazirmatn";

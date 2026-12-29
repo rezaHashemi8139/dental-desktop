@@ -1,11 +1,15 @@
 import { useEffect, type ReactNode } from "react";
 import { Outlet } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { useDemo } from "@/auth/demo";
 import { useSession } from "@/auth/store";
 import { useCurrency } from "@/i18n/currency";
 import { setAssistantCurrency } from "@/lib/assistant";
 import { BirthdayConfetti } from "@/components/birthday-confetti";
 import { ConnectivityIndicator } from "@/components/connectivity-indicator";
+import { DemoDialog } from "@/components/demo-dialog";
+import { DemoIndicator } from "@/components/demo-indicator";
+import { GuideButton } from "@/components/guide-button";
 import { HeaderClock } from "@/components/header-clock";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { LoginLockoutScreen } from "@/components/login-lockout-screen";
@@ -31,6 +35,7 @@ export function RootLayout() {
   const { t } = useTranslation();
   const { status: update } = useUpdate();
   const session = useSession();
+  const demo = useDemo();
   const lockoutEnd = useLoginLockoutEnd();
   const loggedIn = !!session && !session.locked;
   const { currency } = useCurrency();
@@ -50,11 +55,19 @@ export function RootLayout() {
         <div className="flex items-center gap-2">
           <TodayIndicators />
           <HeaderClock />
-          <UpdateButton />
+          {!demo.active && <UpdateButton />}
           <PhoneIndicator />
-          <SyncIndicator />
-          <ConnectivityIndicator />
+          {demo.active ? (
+            <DemoIndicator />
+          ) : (
+            <>
+              <SyncIndicator />
+              <ConnectivityIndicator />
+            </>
+          )}
+          {!session && !demo.active && !update.required && <DemoDialog />}
           {/* Only while logged in (not on the login or lock screen). */}
+          {loggedIn && !session.billing && !update.required && <GuideButton />}
           {loggedIn && <ThemeSwitcher />}
           {loggedIn && <SettingsDialog />}
           {/* On the login screens, the language alone; once logged in it is in Settings. */}

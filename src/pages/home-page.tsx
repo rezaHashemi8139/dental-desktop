@@ -9,6 +9,7 @@ import {
   StethoscopeIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useDemo } from "@/auth/demo";
 import { can, useSession } from "@/auth/store";
 import { atLocalTime, useFormatDate } from "@/i18n/calendar";
 import { useAppointments } from "@/lib/appointments";
@@ -60,6 +61,7 @@ export function HomePage() {
   // Right after a first clinic started a free trial (src/pages/auth-layout.tsx).
   const { trialPlan, trialEndsAt, day } = homeRoute.useSearch();
   const formatDate = useFormatDate();
+  const demo = useDemo();
   const home = useHomeCalendar(day);
   const users = useLocalUsers(session?.userId);
   const isDoctor = users.some((user) => user.id === session?.userId && user.isDoctor);
@@ -105,20 +107,22 @@ export function HomePage() {
                 </AlertDescription>
               </Alert>
             )}
-            <div className="flex items-center gap-2">
-              {session.online ? (
-                <Badge>
-                  <CloudIcon />
-                  {t("home.online")}
-                </Badge>
-              ) : (
-                <Badge variant="destructive">
-                  <CloudOffIcon />
-                  {t("home.offline")}
-                </Badge>
-              )}
-              <span className="text-muted-foreground">{t("home.offlineUntil", { date: offlineUntil })}</span>
-            </div>
+            {!demo.active && (
+              <div className="flex items-center gap-2">
+                {session.online ? (
+                  <Badge>
+                    <CloudIcon />
+                    {t("home.online")}
+                  </Badge>
+                ) : (
+                  <Badge variant="destructive">
+                    <CloudOffIcon />
+                    {t("home.offline")}
+                  </Badge>
+                )}
+                <span className="text-muted-foreground">{t("home.offlineUntil", { date: offlineUntil })}</span>
+              </div>
+            )}
           </CardContent>
           {can(session, "appointments.view") && (
             <>

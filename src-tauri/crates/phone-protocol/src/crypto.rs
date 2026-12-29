@@ -15,7 +15,7 @@ use crate::proto::SignedPeerCertificate;
 pub const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 /// Prefix of what the server signs for a peer certificate (`verify_peer_certificate`).
-const PEER_CERTIFICATE_SIGNATURE_CONTEXT: &[u8] = b"dental/peer-certificate/v1";
+pub(crate) const PEER_CERTIFICATE_SIGNATURE_CONTEXT: &[u8] = b"dental/peer-certificate/v1";
 
 #[derive(Debug)]
 pub struct CryptoError(pub &'static str);

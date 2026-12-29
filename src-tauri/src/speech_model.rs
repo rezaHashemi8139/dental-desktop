@@ -6,6 +6,7 @@
 //! written last, says which one counts: a version that did not come completely is never used.
 //!
 //! The server signs the description with the hash of every file, and nothing is used before both were checked.
+//! Demo mode (demo.rs) never reaches the server: there the app itself knows the files and their hashes.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -31,6 +32,18 @@ const LICENSE_FILE: &str = "LICENSE";
 const PART_EXTENSION: &str = "part";
 const HTTP_PARTIAL_CONTENT: u16 = 206;
 
+/// The same model, compressed further, on a public site; the address names one revision, which never changes.
+const DEMO_URL: &str =
+    "https://huggingface.co/blackorbs/shenava-koochik-sherpa-onnx-int8/resolve/2d0936ec41bb776fe1f0e551c7cc1207d87bd3ef";
+/// Below the server's versions: after the demo, the server's model is still offered.
+const DEMO_VERSION: &str = "0.1.0";
+/// The name here, the name there, the size and the hash.
+const DEMO_FILES: [(&str, &str, u64, &str); 3] = [
+    (MODEL_FILE, "model.int8.onnx", 131_954_245, "e5332172fb0ab1540575bc670b1f769dbc2d1fa527ab2a5543f816c7a913a424"),
+    (TOKENS_FILE, TOKENS_FILE, 12_236, "8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954"),
+    (LICENSE_FILE, LICENSE_FILE, 11_358, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
+];
+
 #[derive(Clone, Deserialize)]
 struct Description {
     version: String,
@@ -42,7 +55,7 @@ struct Description {
 struct FileDescription {
     /// One of the names here.
     name: String,
-    /// Its name on the server.
+    /// Its name where it is downloaded from.
     file: String,
     size: u64,
     /// In hexadecimal.
@@ -50,6 +63,16 @@ struct FileDescription {
 }
 
 impl Description {
+    fn for_demo() -> Self {
+        let file = |(name, file, size, sha256): (&str, &str, u64, &str)| FileDescription {
+            name: name.into(),
+            file: file.into(),
+            size,
+            sha256: sha256.into(),
+        };
+        Self { version: DEMO_VERSION.into(), engine: ENGINE.into(), files: DEMO_FILES.map(file).into() }
+    }
+
     /// The names become file names here, so nothing else is taken than what is expected.
     fn is_usable(&self) -> bool {
         let has = |name| self.files.iter().any(|file| file.name == name);
@@ -122,13 +145,20 @@ impl SpeechModel {
         self.files_of(&self.installed_version()?)
     }
 
-    pub fn status(&self) -> SpeechStatus {
+    /// What can be downloaded: the server's model, or in demo mode another one if there is none here.
+    fn on_offer(&self, in_demo: bool) -> Option<Description> {
+        if in_demo {
+            return self.installed_version().is_none().then(Description::for_demo);
+        }
+        self.offered.lock().unwrap().clone()
+    }
+
+    pub fn status(&self, in_demo: bool) -> SpeechStatus {
         let installed_version = self.installed_version();
-        let offered = self.offered.lock().unwrap();
-        let offer = offered
-            .as_ref()
+        let offer = self
+            .on_offer(in_demo)
             .filter(|offered| installed_version.as_ref() != Some(&offered.version))
-            .map(|offered| Offer { version: offered.version.clone(), size: offered.size() });
+            .map(|offered| Offer { size: offered.size(), version: offered.version });
         SpeechStatus { offer, installed_version, downloading: *self.downloading.lock().unwrap() }
     }
 
@@ -150,14 +180,15 @@ impl SpeechModel {
     /// An interrupted download goes on where it stopped, the next time.
     pub async fn install(&self, api: &Api, changed: impl Fn()) -> Result<(), Message> {
         let Ok(_installing) = self.installing.try_lock() else { return Err(Message::new("assistant.errors.busy")) };
-        let Some(offered) = self.offered.lock().unwrap().clone() else { return Err(Message::new("update.errors.noUpdate")) };
+        let in_demo = api.in_demo();
+        let Some(offered) = self.on_offer(in_demo) else { return Err(Message::new("update.errors.noUpdate")) };
         let show = |percent: Option<u64>| {
             if std::mem::replace(&mut *self.downloading.lock().unwrap(), percent) != percent {
                 changed();
             }
         };
         show(Some(0));
-        let result = self.download(api, &offered, |percent| show(Some(percent))).await;
+        let result = self.download(api, in_demo, &offered, |percent| show(Some(percent))).await;
         show(None);
         result.map_err(|e| {
             eprintln!("The speech model could not be downloaded: {e}");
@@ -165,7 +196,7 @@ impl SpeechModel {
         })
     }
 
-    async fn download(&self, api: &Api, offered: &Description, show: impl Fn(u64)) -> Result<(), String> {
+    async fn download(&self, api: &Api, in_demo: bool, offered: &Description, show: impl Fn(u64)) -> Result<(), String> {
         let dir = self.dir.join(&offered.version);
         std::fs::create_dir_all(&dir).map_err(text)?;
         let total = offered.size().max(1);
@@ -173,7 +204,7 @@ impl SpeechModel {
         for file in &offered.files {
             let target = dir.join(&file.name);
             if !target.is_file() {
-                fetch(api, file, &target, |here| show((before + here) * 100 / total)).await?;
+                fetch(api, in_demo, file, &target, |here| show((before + here) * 100 / total)).await?;
             }
             before += file.size;
         }
@@ -198,18 +229,27 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Brings `file` to `target`, which appears only once it is complete and the expected one.
-async fn fetch(api: &Api, file: &FileDescription, target: &Path, show: impl Fn(u64)) -> Result<(), String> {
+/// Brings `file` to `target`, which appears only once it is complete and the expected one. Stops when demo mode
+/// begins or ends, which also changes where files come from.
+async fn fetch(api: &Api, in_demo: bool, file: &FileDescription, target: &Path, show: impl Fn(u64)) -> Result<(), String> {
     let part = target.with_added_extension(PART_EXTENSION);
     let mut here = std::fs::metadata(&part).map_or(0, |part| part.len());
     if here < file.size {
-        let mut response = api.update_file(&file.file, here).await.map_err(text)?;
+        let response = if in_demo {
+            api.public_file(&format!("{DEMO_URL}/{}", file.file), here).await
+        } else {
+            api.update_file(&file.file, here).await
+        };
+        let mut response = response.map_err(text)?;
         let resumed = response.status().as_u16() == HTTP_PARTIAL_CONTENT;
         if !resumed {
             here = 0;
         }
         let mut to = OpenOptions::new().create(true).write(true).truncate(!resumed).append(resumed).open(&part).map_err(text)?;
         while let Some(chunk) = response.chunk().await.map_err(text)? {
+            if api.in_demo() != in_demo {
+                return Err("demo mode began or ended".into());
+            }
             to.write_all(&chunk).map_err(text)?;
             here += chunk.len() as u64;
             show(here.min(file.size));
@@ -332,7 +372,7 @@ mod tests {
 
     fn check(model: &SpeechModel, api: &Api, key: &SigningKey) -> Option<String> {
         tauri::async_runtime::block_on(model.check(api, &key.verifying_key().to_bytes()));
-        model.status().offer.map(|offer| offer.version)
+        model.status(false).offer.map(|offer| offer.version)
     }
 
     fn install(model: &SpeechModel, api: &Api) -> Result<(), String> {
@@ -349,7 +389,7 @@ mod tests {
 
         server.offer(&key, "1.0.0", ENGINE, &right);
         assert_eq!(check(&model, &api, &key).as_deref(), Some("1.0.0"));
-        assert_eq!(model.status().offer.unwrap().size, (MODEL.len() + TOKENS.len()) as u64);
+        assert_eq!(model.status(false).offer.unwrap().size, (MODEL.len() + TOKENS.len()) as u64);
 
         // The line breaks: half a model is never used, and the rest comes the next time.
         *server.breaks_after.lock().unwrap() = Some(5);
@@ -359,7 +399,7 @@ mod tests {
         assert_eq!(install(&model, &api), Ok(()));
         assert_eq!(std::fs::read(model.files().unwrap().model).unwrap(), MODEL);
         let done = SpeechStatus { installed_version: Some("1.0.0".into()), offer: None, downloading: None };
-        assert_eq!(model.status(), done);
+        assert_eq!(model.status(false), done);
 
         // Another one on the server is offered again, and takes the place of the old one.
         server.offer(&key, "1.1.0", ENGINE, &right);
@@ -367,6 +407,34 @@ mod tests {
         assert!(model.files().unwrap().model.starts_with(model.dir.join("1.0.0")), "used until the new one is here");
         assert_eq!(install(&model, &api), Ok(()));
         assert!(model.files().unwrap().model.starts_with(model.dir.join("1.1.0")) && !model.dir.join("1.0.0").exists());
+        std::fs::remove_dir_all(model.dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_demo_offers_a_model_without_the_server() {
+        let (server, api) = Server::start();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let model = model("demo");
+        let offered = |in_demo| model.status(in_demo).offer.map(|offer| offer.version);
+        assert!(Description::for_demo().is_usable());
+        assert_eq!((offered(true).as_deref(), offered(false)), (Some(DEMO_VERSION), None));
+
+        // The server's model is offered after the demo's, and is the one to use in a later demo.
+        let install_files = |version: &str| {
+            let dir = model.dir.join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(MODEL_FILE), MODEL).unwrap();
+            std::fs::write(dir.join(TOKENS_FILE), TOKENS).unwrap();
+            std::fs::write(model.dir.join(INSTALLED_FILE), json!({ "version": version }).to_string()).unwrap();
+        };
+        install_files(DEMO_VERSION);
+        server.offer(&key, "1.0.0", ENGINE, &hex::encode(Sha256::digest(MODEL)));
+        assert_eq!(check(&model, &api, &key).as_deref(), Some("1.0.0"));
+        assert_eq!(offered(true), None);
+        assert_eq!(install(&model, &api), Ok(()));
+        api.set_in_demo(true);
+        assert_eq!(install(&model, &api), Err("update.errors.noUpdate".into()));
+        assert!(model.files().unwrap().model.starts_with(model.dir.join("1.0.0")));
         std::fs::remove_dir_all(model.dir.parent().unwrap()).unwrap();
     }
 

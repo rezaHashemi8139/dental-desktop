@@ -8,6 +8,8 @@
 //! to a one-time key of the app, in a box the server signs (secure::verify_sealed_box),
 //! so they stay safe even if TLS is broken.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -69,6 +71,8 @@ struct ConnectError {
 pub struct Api {
     base_url: String,
     http: reqwest::Client,
+    /// Demo mode (demo.rs): no call reaches the server, from any clone.
+    in_demo: Arc<AtomicBool>,
 }
 
 impl Api {
@@ -76,7 +80,23 @@ impl Api {
         let http = reqwest::Client::builder()
             .build()
             .expect("HTTP client configuration is valid");
-        Self { base_url: base_url.into().trim_end_matches('/').to_owned(), http }
+        Self { base_url: base_url.into().trim_end_matches('/').to_owned(), http, in_demo: Arc::default() }
+    }
+
+    pub fn set_in_demo(&self, in_demo: bool) {
+        self.in_demo.store(in_demo, Ordering::SeqCst);
+    }
+
+    pub fn in_demo(&self) -> bool {
+        self.in_demo.load(Ordering::SeqCst)
+    }
+
+    /// Before every request, and before using an answer that was on its way when demo mode began.
+    pub fn refuse_in_demo(&self) -> Result<(), ApiError> {
+        if self.in_demo() {
+            return Err(ApiError::Network("demo mode".into()));
+        }
+        Ok(())
     }
 
     /// The speech model on offer (dental-server/internal/releases), if there is one.
@@ -94,14 +114,24 @@ impl Api {
         self.get(&format!("files/{name}"), from, UPDATE_FILE_TIMEOUT).await
     }
 
+    /// A file of another site than the server, from byte `from` on; also in demo mode.
+    pub async fn public_file(&self, url: &str, from: u64) -> Result<reqwest::Response, ApiError> {
+        self.get_url(url, from, UPDATE_FILE_TIMEOUT).await
+    }
+
     async fn get(&self, path: &str, from: u64, timeout: Duration) -> Result<reqwest::Response, ApiError> {
-        let mut request = self.http.get(format!("{}/updates/{path}", self.base_url)).timeout(timeout);
+        self.refuse_in_demo()?;
+        self.get_url(&format!("{}/updates/{path}", self.base_url), from, timeout).await
+    }
+
+    async fn get_url(&self, url: &str, from: u64, timeout: Duration) -> Result<reqwest::Response, ApiError> {
+        let mut request = self.http.get(url).timeout(timeout);
         if from > 0 {
             request = request.header("Range", format!("bytes={from}-"));
         }
         let response = request.send().await.map_err(|e| ApiError::Network(e.to_string()))?;
         if !response.status().is_success() {
-            return Err(ApiError::Server { code: response.status().to_string(), reason: path.to_owned() });
+            return Err(ApiError::Server { code: response.status().to_string(), reason: url.to_owned() });
         }
         Ok(response)
     }
@@ -124,6 +154,7 @@ impl Api {
         session_token: Option<&str>,
         timeout: Duration,
     ) -> Result<Res, ApiError> {
+        self.refuse_in_demo()?;
         let mut builder = self
             .http
             .post(format!("{}/dental.v1.{service}/{method}", self.base_url))
@@ -140,6 +171,7 @@ impl Api {
         let response = builder.send().await.map_err(|e| ApiError::Network(e.to_string()))?;
         let status = response.status();
         let body = response.bytes().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        self.refuse_in_demo()?;
 
         if status.is_success() {
             return Res::decode(body.as_ref()).map_err(|e| ApiError::Server {

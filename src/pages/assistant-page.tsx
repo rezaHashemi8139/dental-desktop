@@ -16,6 +16,7 @@ import {
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useConnectivity } from "@/auth/connectivity";
+import { useDemo } from "@/auth/demo";
 import { can, useSession } from "@/auth/store";
 import { useCalendar, useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney, useFormatRials } from "@/i18n/currency";
@@ -287,6 +288,9 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   const speechModel = useSpeechModel();
   // Also before the speech model is here: the button then offers to download it.
   const recordable = voiceUsable || (language.code === SPEECH_LANGUAGE && !!(speechModel.installedVersion ?? speechModel.offer));
+  // The demo has no server, so nothing can be sent; turning speech into text works without one.
+  const voiceOnly = useDemo().active && recordable;
+  const voiceLocked = locked && !voiceOnly;
   const [hearing, setHearing] = useState(false);
   const [heard, setHeard] = useState(false);
   const { discard } = voice;
@@ -485,7 +489,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   /** The open conversation, or a new one; null if nothing may be sent (any more). */
   async function conversation(): Promise<string | null> {
     const id = current ?? (await newConversation().catch((e) => void setError(toRustMessage(e))));
-    if (!id || lockedRef.current) return null;
+    if (!id || (lockedRef.current && !voiceOnly)) return null;
     if (!current) {
       setCurrent(id);
       setChat(EMPTY_CHAT);
@@ -524,7 +528,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
 
   /** The words go into the box, to be corrected and sent by hand; the recording is kept if there are none. */
   async function hear(clip: VoiceClip) {
-    if (running || locked) return;
+    if (running || voiceLocked) return;
     const id = await conversation();
     if (!id) return;
     setHearing(true);
@@ -724,11 +728,11 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
             {offline && (
               <p className="flex items-center gap-2 text-sm text-muted-foreground">
                 <CloudOffIcon className="size-4 shrink-0" aria-hidden />
-                {t("assistant.offline")}
+                {t(voiceOnly ? "demo.voiceOnly" : "assistant.offline")}
               </p>
             )}
             {voice.state.kind !== "none" ? (
-              <VoicePanel voice={voice} hearing={hearing} disabled={running || locked} onTranscribe={(clip) => void hear(clip)} stop={stop} />
+              <VoicePanel voice={voice} hearing={hearing} disabled={running || voiceLocked} onTranscribe={(clip) => void hear(clip)} stop={stop} />
             ) : (
               <>
                 {heard && (
@@ -754,13 +758,13 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
                   maxLength={MAX_MESSAGE_CHARS}
                   rows={3}
                   className="max-h-[min(10rem,25svh)]"
-                  disabled={locked}
+                  disabled={voiceLocked}
                 />
                 <div className="flex gap-2">
                   <Button onClick={() => void send()} disabled={!sendable}>
                     {t("assistant.send")}
                   </Button>
-                  {recordable && <RecordButton voice={voice} disabled={running || locked} />}
+                  {recordable && <RecordButton voice={voice} disabled={running || voiceLocked} />}
                   {(maxPhotos > 0 || voiceUsable) && (
                     <AttachButton photos={maxPhotos > 0} audio={voiceUsable} disabled={running || locked} onFiles={attach} />
                   )}

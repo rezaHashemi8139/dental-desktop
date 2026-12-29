@@ -3,11 +3,13 @@ import { getRouteApi, Navigate, Outlet, useLocation, useNavigate, useRouter } fr
 import { CloudOffIcon, DatabaseIcon, InfoIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useConnectivity } from "@/auth/connectivity";
+import { useDemo } from "@/auth/demo";
 import { connectionStatus, type ConnectionMode, type Session } from "@/auth/session";
 import { listMyClinics, type PendingSetup } from "@/auth/setup";
 import { getEndedMessage, getEndedNotice, setSession } from "@/auth/store";
 import type { RustMessage } from "@/i18n/message";
 import { AuthBackdrop } from "@/components/auth-backdrop";
+import { DemoAccount } from "@/components/demo-account";
 import { IntroDialog } from "@/components/intro-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -87,12 +89,14 @@ function useLiveMode(): ConnectionMode {
  * decoration behind the cards shows through them, as through every card.
  */
 export function AuthLayout() {
+  const demo = useDemo();
   return (
     // Its own stacking context, so the backdrop (z -10) stays above the page background.
     <div className="relative isolate flex min-w-0 flex-1">
       <AuthBackdrop />
       <PageArea>
-        <AuthScreen />
+        {/* Entering or leaving demo mode starts it again: nothing typed or picked for the other goes on. */}
+        <AuthScreen key={String(demo.active)} />
       </PageArea>
       <IntroDialog />
     </div>
@@ -105,6 +109,7 @@ export const AUTH_CARD = "shadow-lg";
 function AuthScreen() {
   const { t } = useTranslation();
   const mode = useLiveMode();
+  const demo = useDemo();
   const tab = useLocation({ select: (location) => (location.pathname === "/register" ? "register" : "login") });
   const navigate = useNavigate();
   const router = useRouter();
@@ -184,7 +189,9 @@ function AuthScreen() {
                 <AlertDescription>{t("setup.notConnected")}</AlertDescription>
               </Alert>
             )}
-            {offline ? (
+            {demo.active ? (
+              <DemoAccount />
+            ) : offline ? (
               // No server: sign-up is impossible, only users who logged in here before can log in.
               <Alert>
                 <CloudOffIcon />
@@ -202,7 +209,7 @@ function AuthScreen() {
               </Tabs>
             )}
             <Outlet />
-            {offline && <RetryButton />}
+            {offline && !demo.active && <RetryButton />}
           </CardContent>
         </Card>
       </SetupContext.Provider>

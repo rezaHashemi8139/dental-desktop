@@ -6,6 +6,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { getSession, loadSession } from "./auth/store";
 import { switchUser } from "./lib/user-preferences";
 import { initConnectivity } from "./auth/connectivity";
+import { initDemo } from "./auth/demo";
 import { router } from "./router";
 import { DirectionProvider } from "./i18n/direction-provider";
 import { initTheme } from "./theme/theme";
@@ -38,7 +39,7 @@ requestAnimationFrame(() =>
 // Connectivity, updates and syncing are followed from the start, so no change is
 // missed, and a forced update or a login lockout still running shows at once.
 // The clocks start on the system time and switch to the network time when it answers.
-Promise.all([initI18n(), loadSession(), initConnectivity(), initUpdates(), initSpeechModel(), initSync(), initLoginLockout()]).then(() => {
+Promise.all([initI18n(), loadSession(), initConnectivity(), initUpdates(), initSpeechModel(), initSync(), initLoginLockout(), initDemo()]).then(() => {
   // The settings of a login still open from before, once the languages are known.
   switchUser(getSession()?.userId ?? null);
   initNetworkClock();

@@ -22,6 +22,8 @@ mod clock;
 mod closeout;
 mod colleague_payments;
 mod connectivity;
+mod demo;
+mod demo_sample;
 mod device;
 mod employment;
 mod expense_summary;
@@ -134,6 +136,7 @@ struct AuthState {
     /// The phone app's link to the session (phone_bridge.rs), started at setup (`start_phone_bridge`);
     /// None if it could not listen.
     phone: std::sync::OnceLock<phone_bridge::PhoneBridge>,
+    demo: demo::Demo,
 }
 
 /// Photos and recordings the assistant takes from `user_id` now.
@@ -237,7 +240,7 @@ fn update_required_by_server(app: &AppHandle, state: &AuthState) {
 /// Which speech model is here and which one the server offers.
 #[tauri::command]
 fn speech_model_status(state: State<'_, AuthState>) -> speech_model::SpeechStatus {
-    state.speech_model.status()
+    state.speech_model.status(state.ctx.in_demo())
 }
 
 /// Downloads the speech model the server offers; for whoever may use the assistant, which it is for.
@@ -252,7 +255,7 @@ async fn download_speech_model(app: &AppHandle, state: &AuthState) -> Result<(),
     /// Often enough for the phone's progress bar.
     const PHONE_STEP_PERCENT: u64 = 5;
     let tell = || {
-        let status = state.speech_model.status();
+        let status = state.speech_model.status(state.ctx.in_demo());
         match status.downloading {
             None | Some(0) => tell_phone_status(app, state),
             Some(percent) if percent % PHONE_STEP_PERCENT == 0 => {
@@ -274,9 +277,9 @@ async fn download_speech_model(app: &AppHandle, state: &AuthState) -> Result<(),
 
 /// Asks the server which speech model it offers, and tells this window and the phone if that is news.
 async fn check_speech_model(app: &AppHandle, state: &AuthState) {
-    let before = state.speech_model.status();
+    let before = state.speech_model.status(state.ctx.in_demo());
     state.speech_model.check(&state.ctx.api, &state.ctx.signing_public_key).await;
-    let status = state.speech_model.status();
+    let status = state.speech_model.status(state.ctx.in_demo());
     if status != before {
         let _ = app.emit(speech_model::EVENT, status);
         tell_phone_status(app, state);
@@ -291,7 +294,15 @@ fn update_status(state: State<'_, AuthState>) -> update::UpdateStatus {
 /// Looks for a new version now.
 #[tauri::command]
 async fn check_for_update(app: AppHandle, state: State<'_, AuthState>) -> Result<update::UpdateStatus, Message> {
-    Ok(state.updates.check(&app, state.ctx.api.base_url()).await)
+    check_updates(&app, &state).await;
+    Ok(state.updates.status())
+}
+
+/// Not in demo mode: the updater asks the server by itself, not through `Api`.
+async fn check_updates(app: &AppHandle, state: &AuthState) {
+    if !state.ctx.in_demo() {
+        state.updates.check(app, state.ctx.api.base_url()).await;
+    }
 }
 
 /// Installs the version found by the last check. Logs out first, so the database
@@ -299,6 +310,7 @@ async fn check_for_update(app: AppHandle, state: State<'_, AuthState>) -> Result
 /// yet stay marked in it and are sent after the restart.
 #[tauri::command]
 async fn install_update(app: AppHandle, state: State<'_, AuthState>) -> Result<(), Message> {
+    refuse_in_demo(&state)?;
     let Ok(_busy) = state.busy.try_lock() else {
         return Err(Message::new("auth.errors.busy"));
     };
@@ -2309,6 +2321,11 @@ async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, pa
     if state.updates.is_required() {
         return Err(Message::new(update::REQUIRED_ERROR));
     }
+    if state.ctx.in_demo() {
+        end_sessions(&state).await;
+        let session = state.demo.login(&username, &password)?;
+        return Ok(keep_login(&app, &state, auth::Login::Full(session)));
+    }
     // Too many wrong passwords in a row lock the login screen, timed by the server's clock when known.
     login_lockout::check(&state.ctx, state.watcher.server_now()).inspect_err(|_| emit_login_lockout(&app, &state))?;
     // A new login replaces the previous one.
@@ -2331,6 +2348,58 @@ async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, pa
         }
     }
     Ok(keep_login(&app, &state, login))
+}
+
+// --- Demo mode (demo.rs) ----------------------------------------------------
+
+/// Whether the app is in demo mode, and the account it is tried with.
+#[tauri::command]
+fn demo_status(state: State<'_, AuthState>) -> demo::DemoStatus {
+    demo::DemoStatus { active: state.ctx.in_demo(), username: demo::USERNAME, password: demo::PASSWORD }
+}
+
+/// Starts demo mode with an invented clinic around today; only while nobody is logged in.
+#[tauri::command]
+async fn enter_demo(app: AppHandle, state: State<'_, AuthState>, sample: demo_sample::Sample) -> Result<(), Message> {
+    let Ok(_busy) = state.busy.try_lock() else {
+        return Err(Message::new("auth.errors.busy"));
+    };
+    if state.session.lock().unwrap().is_some() || state.billing.lock().unwrap().is_some() {
+        return Err(Message::new(demo::NOT_AVAILABLE));
+    }
+    state.demo.start(&sample, clock::now_millis())?;
+    switch_demo(&app, &state, true).await;
+    Ok(())
+}
+
+/// Ends demo mode: its clinic is gone, and the app works with the server and its own database again.
+#[tauri::command]
+async fn leave_demo(app: AppHandle, state: State<'_, AuthState>) -> Result<(), Message> {
+    let Ok(_busy) = state.busy.try_lock() else {
+        return Err(Message::new("auth.errors.busy"));
+    };
+    if !state.ctx.in_demo() {
+        return Ok(());
+    }
+    end_sessions(&state).await;
+    state.demo.end();
+    switch_demo(&app, &state, false).await;
+    Ok(())
+}
+
+/// Everyone sees at once whether the server is within reach, and which speech model is on offer.
+async fn switch_demo(app: &AppHandle, state: &AuthState, in_demo: bool) {
+    state.ctx.api.set_in_demo(in_demo);
+    state.watcher.refresh().await;
+    let _ = app.emit(speech_model::EVENT, state.speech_model.status(in_demo));
+}
+
+/// For what would reach beyond the demo: the server, a backup file, the clinic's own data.
+fn refuse_in_demo(state: &AuthState) -> Result<(), Message> {
+    if state.ctx.in_demo() {
+        return Err(Message::new(demo::NOT_AVAILABLE));
+    }
+    Ok(())
 }
 
 /// Makes `login` the open one. Call with `busy` held and no session open.
@@ -2896,11 +2965,14 @@ fn end_rejected_session(app: &AppHandle, state: &AuthState, token: &str) {
 // --- Colleagues on the local network (lan.rs) -------------------------------
 
 /// Matches the LAN service to the session: running as its user, locked or not, while
-/// their role has `messages.use`, they have not turned it off (lan_setting.rs) and the
+/// their role has `messages.use`, they have not turned it off (lan_setting.rs), it is not the demo and the
 /// server certified their key; stopped otherwise, so after logout nobody can reach the user here.
 fn refresh_lan(state: &AuthState) {
     let wanted = state.session.lock().unwrap().as_ref().and_then(|session| {
-        if !roles::can(&session.info, roles::MESSAGES_USE) || !lan_setting::enabled(&session.db, &session.info).unwrap_or(false) {
+        if state.ctx.in_demo()
+            || !roles::can(&session.info, roles::MESSAGES_USE)
+            || !lan_setting::enabled(&session.db, &session.info).unwrap_or(false)
+        {
             return None;
         }
         Some(lan::Wanted { identity: session.peer()?.clone(), locked: session.info.locked, now: session.now_unix() })
@@ -3073,7 +3145,7 @@ impl phone_bridge::Host for BridgeHost {
             can_create_patients: with_session(&state, |session| require_fresh(session, roles::PATIENTS_CREATE)).is_ok(),
             photos: media.as_ref().map_or(0, |media| media.photos),
             voice: media.is_some_and(|media| media.voice),
-            speech_model: state.speech_model.status().into(),
+            speech_model: state.speech_model.status(state.ctx.in_demo()).into(),
         }
     }
 
@@ -3535,6 +3607,7 @@ async fn export_database(
     path: PathBuf,
     password: String,
 ) -> Result<String, Message> {
+    refuse_in_demo(&state)?;
     let (account_password, password) = (Zeroizing::new(account_password), Zeroizing::new(password));
     run_database_action(&app, &state, &account_password, roles::DATABASE_BACKUP, |session| {
         backup::export(&session.db, &state.ctx.data_dir, &path, &password)
@@ -3554,6 +3627,7 @@ async fn restore_database(
     recovery_key: String,
     mode: backup::RestoreMode,
 ) -> Result<(), Message> {
+    refuse_in_demo(&state)?;
     let account_password = Zeroizing::new(account_password);
     let (password, recovery_key) = (Zeroizing::new(password), Zeroizing::new(recovery_key));
     run_database_action(&app, &state, &account_password, roles::DATABASE_RESTORE, |session| {
@@ -3646,7 +3720,7 @@ fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AuthState>();
-                state.updates.check(&app, state.ctx.api.base_url()).await;
+                check_updates(&app, &state).await;
                 check_speech_model(&app, &state).await;
             });
         }
@@ -3709,6 +3783,9 @@ async fn renew_access(app: AppHandle) {
 /// the user keeps working, and the database is rekeyed in place.
 async fn reconnect(app: AppHandle) {
     let state = app.state::<AuthState>();
+    if state.ctx.in_demo() {
+        return;
+    }
     // Another login or reconnect is running: this one is not needed.
     let Ok(_busy) = state.busy.try_lock() else {
         return;
@@ -3828,6 +3905,7 @@ pub fn run() {
                 assistant_server,
                 speech_model: speech_model::SpeechModel::new(&data_dir),
                 phone: std::sync::OnceLock::new(),
+                demo: demo::Demo::default(),
             });
             let handle = app.handle().clone();
             watcher.start(move |status, changed| on_connectivity(&handle, status, changed));
@@ -3863,6 +3941,9 @@ pub fn run() {
             list_cities,
             setup_clinic,
             sign_up,
+            demo_status,
+            enter_demo,
+            leave_demo,
             change_password,
             login,
             login_lockout_status,

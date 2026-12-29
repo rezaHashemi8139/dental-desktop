@@ -35,7 +35,7 @@ use crate::person;
 use crate::proto;
 use crate::secure::{self, KeyPair, ProtectedSecret, KEY_LEN};
 use crate::vault::{DatabaseKey, Installation, Vault, VaultEntry, VAULT_FILE};
-use crate::{clock, localdb, login_lockout, members, roles, setup};
+use crate::{clock, demo, localdb, login_lockout, members, roles, setup};
 
 /// Public key of the server's grant-signing key (Ed25519, base64).
 /// Set DENTAL_SIGNING_PUBLIC_KEY at build time for production.
@@ -60,6 +60,11 @@ impl Context {
             .and_then(|key| key.try_into().ok())
             .expect("DENTAL_SIGNING_PUBLIC_KEY must be a 32-byte key in base64");
         Self { data_dir, api, signing_public_key }
+    }
+
+    /// Demo mode (demo.rs): this computer's own files and the server are out of reach.
+    pub fn in_demo(&self) -> bool {
+        self.api.in_demo()
     }
 
     fn database_path(&self) -> PathBuf {
@@ -184,6 +189,11 @@ impl Session {
     /// An offline session on `db`, for other modules' tests.
     #[cfg(test)]
     pub fn for_tests(info: SessionInfo, db: Connection) -> Self {
+        Self::local(info, db, 0, None)
+    }
+
+    /// A session on `db` that no login at the server opened, at the time `now` (demo.rs).
+    pub fn local(info: SessionInfo, db: Connection, now: i64, peer: Option<PeerIdentity>) -> Self {
         Self {
             info,
             db,
@@ -194,8 +204,8 @@ impl Session {
             renew_not_before: 0,
             wrong_passwords: 0,
             data_epoch: next_data_epoch(),
-            clock: clock::TrustedClock::new(0),
-            peer: None,
+            clock: clock::TrustedClock::new(now),
+            peer: peer.map(Box::new),
             closeouts: Default::default(),
         }
     }
@@ -332,6 +342,9 @@ pub const WRONG_PASSWORD: &str = "identity.errors.wrongPassword";
 /// (written by every online login, so it works online and offline). Slow on
 /// purpose (Argon2id): call it without holding the session lock.
 pub fn verify_password(ctx: &Context, user: &SessionInfo, password: &str) -> Result<(), Message> {
+    if ctx.in_demo() {
+        return if password == demo::PASSWORD { Ok(()) } else { Err(err(WRONG_PASSWORD)) };
+    }
     let installation =
         Installation::load(&ctx.data_dir).map_err(internal)?.ok_or_else(|| err("identity.errors.unavailable"))?;
     let vault = Vault::load(&ctx.data_dir, &installation.id).map_err(internal)?;
@@ -510,6 +523,9 @@ pub enum ConnectionMode {
 
 /// The login screen for a connectivity status (see connectivity.rs).
 pub fn connection_mode(ctx: &Context, status: &ConnectivityStatus) -> ConnectionMode {
+    if ctx.in_demo() {
+        return ConnectionMode::Offline;
+    }
     if status.is_online() {
         return if setup::needed(ctx) { ConnectionMode::Setup } else { ConnectionMode::Online };
     }

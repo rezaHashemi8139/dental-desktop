@@ -13,6 +13,7 @@ import { CalendarSwitcher } from "@/components/calendar-switcher";
 import { CurrencySwitcher } from "@/components/currency-switcher";
 import { DeactivateInstallationDialog } from "@/components/deactivate-installation-dialog";
 import { FontSwitcher } from "@/components/font-switcher";
+import { DialogGuideButton, GUIDED_DIALOG_PROPS } from "@/components/guide-button";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -44,25 +45,36 @@ export function SettingsDialog() {
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button variant="outline" size="icon-sm" aria-label={t("settings.label")} title={t("settings.label")}>
+        <Button
+          variant="outline"
+          size="icon-sm"
+          aria-label={t("settings.label")}
+          title={t("settings.label")}
+          data-guide={t("guide.settings")}
+        >
           <SettingsIcon />
         </Button>
       </DialogTrigger>
       {/* No description: the title says it all. */}
-      <DialogContent aria-describedby={undefined} className="max-h-[calc(100svh-2rem)] overflow-y-auto">
+      <DialogContent
+        aria-describedby={undefined}
+        className="max-h-[calc(100svh-2rem)] overflow-y-auto"
+        {...GUIDED_DIALOG_PROPS}
+      >
         <DialogHeader>
           <DialogTitle>{t("settings.title")}</DialogTitle>
         </DialogHeader>
+        <DialogGuideButton />
 
         <SettingsSection title={t("settings.region")}>
-          <SettingsRow label={t("language.label")}>
+          <SettingsRow label={t("language.label")} guide={t("guide.settingsRows.language")}>
             <LanguageSwitcher />
           </SettingsRow>
-          <SettingsRow label={t("calendar.label")}>
+          <SettingsRow label={t("calendar.label")} guide={t("guide.settingsRows.calendar")}>
             <CalendarSwitcher />
           </SettingsRow>
           {can(session, "settings.clinic") && (
-            <SettingsRow label={t("currency.label")}>
+            <SettingsRow label={t("currency.label")} guide={t("guide.settingsRows.currency")}>
               <CurrencySwitcher />
             </SettingsRow>
           )}
@@ -70,7 +82,7 @@ export function SettingsDialog() {
 
         {fonts.length > 1 && (
           <SettingsSection title={t("settings.appearance")}>
-            <SettingsRow label={t("font.label")}>
+            <SettingsRow label={t("font.label")} guide={t("guide.settingsRows.font")}>
               <FontSwitcher />
             </SettingsRow>
           </SettingsSection>
@@ -129,7 +141,11 @@ function DeviceSection() {
 
   return (
     <SettingsSection title={t("settings.device.title")}>
-      <SettingsRow label={t("database.deactivate.title")} hint={blocked ?? t("database.deactivate.summary")}>
+      <SettingsRow
+        label={t("database.deactivate.title")}
+        hint={blocked ?? t("database.deactivate.summary")}
+        guide={t("guide.settingsRows.device")}
+      >
         <Button variant="destructive" size="sm" disabled={blocked !== null} onClick={() => setOpen(true)}>
           <MonitorOffIcon data-icon="inline-start" />
           {t("database.deactivate.open")}
@@ -154,7 +170,11 @@ function LanSection() {
 
   return (
     <SettingsSection title={t("settings.lan.title")}>
-      <SettingsRow label={t("settings.lan.enabled")} hint={error ? translateMessage(error) : t("settings.lan.hint")}>
+      <SettingsRow
+        label={t("settings.lan.enabled")}
+        hint={error ? translateMessage(error) : t("settings.lan.hint")}
+        guide={t("guide.settingsRows.lan")}
+      >
         <Switch
           aria-label={t("settings.lan.enabled")}
           checked={enabled ?? false}
@@ -175,9 +195,17 @@ function SettingsSection({ title, children }: { title: string; children: ReactNo
   );
 }
 
-function SettingsRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+type SettingsRowProps = {
+  label: string;
+  hint?: string;
+  /** What the dialog's guide says about the setting (src/components/guide-button.tsx). */
+  guide: string;
+  children: ReactNode;
+};
+
+function SettingsRow({ label, hint, guide, children }: SettingsRowProps) {
   return (
-    <div className="flex items-center justify-between gap-4 py-2">
+    <div className="flex items-center justify-between gap-4 py-2" data-guide={guide} data-guide-title={label}>
       <span className="flex min-w-0 flex-col gap-0.5">
         <span className="truncate">{label}</span>
         {hint && <span className="text-xs text-muted-foreground">{hint}</span>}

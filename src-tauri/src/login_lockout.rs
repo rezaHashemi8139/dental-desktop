@@ -128,6 +128,9 @@ fn load(ctx: &Context) -> Option<Vault> {
 
 /// Seconds until logging in and unlocking work again on this computer; 0 when they do.
 pub fn remaining(ctx: &Context, server_now: Option<i64>) -> i64 {
+    if ctx.in_demo() {
+        return 0;
+    }
     load(ctx).map_or(0, |vault| vault.login_lockout.remaining(&Now::current(server_now)))
 }
 
@@ -145,6 +148,10 @@ pub fn check(ctx: &Context, server_now: Option<i64>) -> Result<(), Message> {
 /// `WARN_WHEN_LEFT` tries, a warning that also says how long the lock would last), or
 /// the lock it started.
 pub fn record<T>(ctx: &Context, server_now: Option<i64>, result: Result<T, Message>) -> Result<T, Message> {
+    // The demo's passwords never lock the real clinic's login.
+    if ctx.in_demo() {
+        return result;
+    }
     let wrong_password = match &result {
         Ok(_) => false,
         Err(e) if WRONG_PASSWORD_ERRORS.contains(&e.key.as_str()) => true,
