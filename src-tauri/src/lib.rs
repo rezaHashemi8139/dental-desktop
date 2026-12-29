@@ -247,6 +247,8 @@ async fn install_speech_model(app: AppHandle, state: State<'_, AuthState>) -> Re
     let tell = || {
         let _ = app.emit(speech_model::EVENT, state.speech_model.status());
     };
+    // The files of an offer are gone once the server has a newer one.
+    state.speech_model.check(&state.ctx.api, &state.ctx.signing_public_key).await;
     state.speech_model.install(&state.ctx.api, tell).await?;
     refresh_media(&app);
     Ok(())
