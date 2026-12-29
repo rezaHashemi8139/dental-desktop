@@ -1,25 +1,47 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { FileAudioIcon, InfoIcon, LoaderCircleIcon, MicIcon, SquareIcon, Trash2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useLanguage } from "@/i18n/use-language";
 import { clock, MAX_RECORDING_MS, type VoiceClip } from "@/lib/assistant-voice";
+import { asksForDownload, putOffDownload, SPEECH_LANGUAGE, useSpeechModel } from "@/lib/speech-model";
 import type { VoiceClipControl } from "@/lib/use-voice-clip";
+import { SpeechModelDialog } from "@/components/speech-model-dialog";
 import { Button } from "@/components/ui/button";
 
-/** «ضبط پیام صوتی», beside the send button. */
+/**
+ * Records a voice message, beside the send button. What turns speech into text on this computer is
+ * downloaded on its own: without it, or once for each new version, a click offers the download instead.
+ */
 export function RecordButton({ voice, disabled }: { voice: VoiceClipControl; disabled: boolean }) {
   const { t } = useTranslation();
+  const { language } = useLanguage();
+  const speechModel = useSpeechModel();
+  const [asking, setAsking] = useState(false);
+
+  function record() {
+    if (language.code === SPEECH_LANGUAGE && asksForDownload(speechModel)) setAsking(true);
+    else void voice.record();
+  }
+
+  function stopAsking() {
+    setAsking(false);
+    if (speechModel.offer) putOffDownload(speechModel.offer.version);
+  }
+
   return (
-    <Button
-      size="icon"
-      variant="ghost"
-      aria-label={t("assistant.voice.record")}
-      title={t("assistant.voice.record")}
-      disabled={disabled}
-      onClick={() => void voice.record()}
-    >
-      <MicIcon />
-    </Button>
+    <>
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label={t("assistant.voice.record")}
+        title={t("assistant.voice.record")}
+        disabled={disabled}
+        onClick={record}
+      >
+        <MicIcon />
+      </Button>
+      <SpeechModelDialog open={asking} onClose={stopAsking} />
+    </>
   );
 }
 

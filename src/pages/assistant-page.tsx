@@ -60,6 +60,7 @@ import { photoData, sortFiles, type Photo } from "@/lib/assistant-photo";
 import { MAX_MESSAGE_CHARS, STOPPED, withTranscript, type VoiceClip } from "@/lib/assistant-voice";
 import { attachedConversation, onPhoneConversation, onPhoneDeleted } from "@/lib/mobile";
 import type { Patient as SavedPatient } from "@/lib/patients";
+import { SPEECH_LANGUAGE, useSpeechModel } from "@/lib/speech-model";
 import { useAssistantAccess } from "@/lib/use-assistant-access";
 import { usePhoneConnected } from "@/lib/use-phone-connected";
 import { usePhotos } from "@/lib/use-photos";
@@ -283,6 +284,9 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   const [pageRef, folded] = useFoldedList();
   // A recording or picked file, and whether it is being turned into text or its text is in the box.
   const voice = useVoiceClip(setError);
+  const speechModel = useSpeechModel();
+  // Also before the speech model is here: the button then offers to download it.
+  const recordable = voiceUsable || (language.code === SPEECH_LANGUAGE && !!(speechModel.installedVersion ?? speechModel.offer));
   const [hearing, setHearing] = useState(false);
   const [heard, setHeard] = useState(false);
   const { discard } = voice;
@@ -756,7 +760,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
                   <Button onClick={() => void send()} disabled={!sendable}>
                     {t("assistant.send")}
                   </Button>
-                  {voiceUsable && <RecordButton voice={voice} disabled={running || locked} />}
+                  {recordable && <RecordButton voice={voice} disabled={running || locked} />}
                   {(maxPhotos > 0 || voiceUsable) && (
                     <AttachButton photos={maxPhotos > 0} audio={voiceUsable} disabled={running || locked} onFiles={attach} />
                   )}

@@ -15,6 +15,11 @@ export interface SpeechModelStatus {
   downloading: number | null;
 }
 
+/** The one language the model knows (src-tauri/src/speech.rs). */
+export const SPEECH_LANGUAGE = "fa";
+/** The version on offer whose download was put off on this computer. */
+const PUT_OFF_KEY = "speech-model-put-off";
+
 let status: SpeechModelStatus = { installedVersion: null, offer: null, downloading: null };
 const listeners = new Set<() => void>();
 
@@ -37,6 +42,17 @@ export async function initSpeechModel(): Promise<void> {
 /** Downloads the version on offer, which is used from then on. Throws a RustMessage if it fails. */
 export async function installSpeechModel(): Promise<void> {
   await invoke("install_speech_model");
+}
+
+/** Whether to offer the download before a recording: always without a model, and once for each new version. */
+export function asksForDownload({ installedVersion, offer }: SpeechModelStatus): boolean {
+  if (!offer) return false;
+  return !installedVersion || localStorage.getItem(PUT_OFF_KEY) !== offer.version;
+}
+
+/** The model that is here stays in use, without asking about this version again. */
+export function putOffDownload(version: string) {
+  localStorage.setItem(PUT_OFF_KEY, version);
 }
 
 export function useSpeechModel(): SpeechModelStatus {
