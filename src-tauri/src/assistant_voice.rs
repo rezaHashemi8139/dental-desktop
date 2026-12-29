@@ -1,6 +1,7 @@
-//! A recording on its way to becoming text (dental-server's AssistantService, a turn with audio).
+//! A recording on its way to becoming text, on this computer (speech.rs) or by dental-server's
+//! AssistantService (a turn with audio).
 //!
-//! Voice takes two steps: the server returns the words of a recording, the colleague reads and
+//! Voice takes two steps: the words of a recording come back, the colleague reads and
 //! corrects them, and sends them as a message of his own. Nothing here acts on what was heard, and
 //! the sound is kept nowhere: not on disk, not in the history, not in a log.
 
@@ -17,6 +18,8 @@ pub const MAX_BYTES: usize = 6 * 1024 * 1024;
 const FORMAT: &str = "assistant.voice.errors.format";
 const TOO_LARGE: &str = "assistant.voice.errors.tooLarge";
 const EMPTY: &str = "assistant.voice.errors.empty";
+const WAV: &str = "audio/wav";
+const WAV_HEADER_BYTES: usize = 44;
 /// Nothing was understood in the recording.
 pub const NOTHING_HEARD: &str = "assistant.voice.errors.nothingHeard";
 /// The colleague stopped it: there is nothing to tell him.
@@ -54,6 +57,13 @@ impl Clip {
         Ok(Self { source, mime_type, data })
     }
 
+    /// The sound itself, 16 kHz mono from -1 to 1, of a WAV file; None for the packed forms.
+    pub fn samples(&self) -> Option<Zeroizing<Vec<f32>>> {
+        let sound = self.data.get(WAV_HEADER_BYTES..).filter(|_| self.mime_type == WAV)?;
+        let sample = |bytes: &[u8]| f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32_768.0;
+        Some(Zeroizing::new(sound.chunks_exact(2).map(sample).collect()))
+    }
+
     pub fn into_attachment(self) -> proto::AssistantAttachment {
         let mut data = self.data;
         proto::AssistantAttachment { mime_type: self.mime_type.to_owned(), data: std::mem::take(&mut *data) }
@@ -71,12 +81,12 @@ fn mime_type(data: &[u8]) -> Option<&'static str> {
     if data.starts_with(b"ID3") || matches!(data, [0xff, second, ..] if second & 0xe6 == 0xe2) {
         return Some("audio/mpeg");
     }
-    let wav = data.len() > 44
+    let wav = data.len() > WAV_HEADER_BYTES
         && data.starts_with(b"RIFF")
         && &data[8..16] == b"WAVEfmt "
         && data[16..36] == WAV_FORMAT
         && &data[36..40] == b"data";
-    wav.then_some("audio/wav")
+    wav.then_some(WAV)
 }
 
 /// What was understood, for the colleague to read and correct.
@@ -84,6 +94,16 @@ fn mime_type(data: &[u8]) -> Option<&'static str> {
 #[serde(rename_all = "camelCase")]
 pub struct Transcript {
     pub text: String,
+}
+
+impl Transcript {
+    pub fn new(words: &str) -> Result<Self, Message> {
+        let text = words.trim();
+        if text.is_empty() {
+            return Err(Message::new(NOTHING_HEARD));
+        }
+        Ok(Self { text: text.to_owned() })
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +131,13 @@ mod tests {
             let attachment = Clip::new(AudioSource::File, data.clone()).unwrap().into_attachment();
             assert_eq!((attachment.mime_type.as_str(), attachment.data), (mime_type, data));
         }
+    }
+
+    #[test]
+    fn only_a_wav_file_gives_its_samples() {
+        let samples = |data| Clip::new(AudioSource::Recorded, data).unwrap().samples().map(|samples| samples.to_vec());
+        assert_eq!(samples(wav(1)), Some(vec![1.0 / 32_768.0, 2.0 / 32_768.0]));
+        assert_eq!(samples(b"ID3rest".to_vec()), None);
     }
 
     /// The longest file from a phone: 3 minutes of 16-bit samples at 16 kHz after a header of 44 bytes.

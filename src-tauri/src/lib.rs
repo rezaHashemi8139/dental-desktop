@@ -69,6 +69,7 @@ mod roles;
 mod secure;
 mod settings;
 mod setup;
+mod speech;
 mod suppliers;
 mod sync;
 mod treatment_fees;
@@ -123,6 +124,8 @@ struct AuthState {
     /// What the assistant's server takes from the session's user, as it last said (`note_media`).
     assistant_media: Mutex<Option<MediaAccess>>,
     assistant_server: assistant_server::Link,
+    /// Turns Persian recordings into text on this computer (speech.rs).
+    speech: speech::Speech,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
     /// Colleagues on the local network (lan.rs): runs as the session's user (`refresh_lan`).
@@ -1695,8 +1698,9 @@ async fn assistant_transcribe(app: AppHandle, request: tauri::ipc::Request<'_>) 
     transcribe_audio(&app, Caller::Desktop, &header("conversation"), clip, calendar, &header("language"), &header("time-zone")).await
 }
 
-/// Has the server turn `clip` into text and returns it, for the colleague to correct and send
-/// himself: nothing is shown, stored or done with it here (company: ai-assistant/dev-notes-voice.md).
+/// Has `clip` turned into text, on this computer if it can (speech.rs) and else by the server, and
+/// returns it for the colleague to correct and send himself: nothing is shown, stored or done with it
+/// here (company: ai-assistant/dev-notes-voice.md).
 async fn transcribe_audio(
     app: &AppHandle,
     caller: Caller<'_>,
@@ -1708,6 +1712,7 @@ async fn transcribe_audio(
 ) -> Result<assistant_voice::Transcript, Message> {
     let state = app.state::<AuthState>();
     let source = clip.source;
+    let samples = clip.samples().filter(|_| state.speech.understands(language));
     let role = with_session(&state, |session| Ok(session.info.role.clone()))?;
     let (request, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
         let unanswered = c.drop_unanswered();
@@ -1715,6 +1720,15 @@ async fn transcribe_audio(
     })?;
     cancel_open_turns(&state, unanswered);
     let request = request?;
+    if let Some(samples) = samples {
+        let speech = state.speech.clone();
+        let words = tauri::async_runtime::spawn_blocking(move || speech.words(&samples))
+            .await
+            .unwrap_or_else(|e| Err(Message::error("errors.unknown", e)));
+        let transcript = with_conversation(app, Caller::Turn, conversation, calendar, |c, env| Ok(c.on_words(env, &request, words)))??;
+        state.assistant.lock().unwrap().add_heard(caller.origin(), source);
+        return Ok(transcript);
+    }
     let token = session_token(state.session.lock().unwrap().as_ref());
     let time_left =
         || with_conversation(app, Caller::Turn, conversation, calendar, |c, env| Ok(c.transcription_time_left(&request, env.now)));
@@ -1909,8 +1923,11 @@ async fn assistant_access(
 async fn read_access(app: &AppHandle, state: &AuthState, language: &str) -> Result<assistant_access::AssistantAccess, Message> {
     let (token, user_id) =
         with_session(state, |session| Ok((assistant_access_token(session, false)?, session.info.user_id.clone())))?;
-    let access = assistant_access::get(&state.ctx, &token, language).await.inspect_err(|e| check_server_error(app, state, &token, e))?;
-    note_media(app, state, MediaAccess { user_id, photos: access.max_photos as usize, voice: access.voice });
+    let mut access = assistant_access::get(&state.ctx, &token, language).await.inspect_err(|e| check_server_error(app, state, &token, e))?;
+    let voice_in = |language| access.voice || (access.available && state.speech.understands(language));
+    let (voice, phone_voice) = (voice_in(language), voice_in(PHONE_LANGUAGE));
+    access.voice = voice;
+    note_media(app, state, MediaAccess { user_id, photos: access.max_photos as usize, voice: phone_voice });
     Ok(access)
 }
 
@@ -3729,6 +3746,7 @@ pub fn run() {
                 assistant_purged: Mutex::new(None),
                 assistant_media: Mutex::new(None),
                 assistant_server,
+                speech: speech::Speech::new(&app.path().resource_dir()?),
                 phone: std::sync::OnceLock::new(),
             });
             let handle = app.handle().clone();

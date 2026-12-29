@@ -4,6 +4,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   type LucideIcon,
+  MicIcon,
   ShieldCheckIcon,
   SparklesIcon,
   UsersIcon,
@@ -19,13 +20,14 @@ import { cn } from "@/lib/utils";
 /** Set once the introduction was finished or skipped on this computer. */
 const STORAGE_KEY = "introSeen";
 
-/** The steps, in order; their text is under intro.steps.<id>. At most six. */
+/** The steps, in order; their text is under intro.steps.<id>. At most seven. */
 const STEPS = [
   { id: "welcome", icon: SparklesIcon },
   { id: "patients", icon: UserRoundIcon },
   { id: "schedule", icon: CalendarClockIcon },
   { id: "finance", icon: WalletIcon },
   { id: "team", icon: UsersIcon },
+  { id: "voice", icon: MicIcon },
   { id: "offline", icon: ShieldCheckIcon },
 ] as const satisfies readonly { id: string; icon: LucideIcon }[];
 

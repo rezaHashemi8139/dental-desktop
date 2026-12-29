@@ -4,6 +4,7 @@ import type { Calendar } from "@/i18n/calendar";
 import type { AssistantAccess } from "@/lib/assistant-access";
 import type { AssistantEvent } from "@/lib/assistant-chat";
 import type { VoiceClip } from "@/lib/assistant-voice";
+import { toWav } from "@/lib/voice-wav";
 import type { PaymentMethod } from "@/lib/payments";
 
 /**
@@ -93,7 +94,7 @@ export function sendMessage(conversation: string, text: string, photos: string[]
 export async function transcribe(conversation: string, clip: VoiceClip, calendar: Calendar, language: string): Promise<string> {
   // The bytes go as the request's body, so the other arguments are headers.
   const headers = { conversation, source: clip.source, calendar, language, "time-zone": timeZone() };
-  const { text } = await invoke<{ text: string }>("assistant_transcribe", new Uint8Array(await clip.data.arrayBuffer()), { headers });
+  const { text } = await invoke<{ text: string }>("assistant_transcribe", await toWav(clip.data), { headers });
   return text;
 }
 

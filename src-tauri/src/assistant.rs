@@ -583,19 +583,30 @@ impl Conversation {
         Some(TRANSCRIPTION_TIMEOUT.saturating_sub(taken))
     }
 
-    /// The server's answer to the recording in `request`: its words, or why there are none. They are
-    /// only given back, so a word misheard never does anything by itself.
-    pub fn on_transcript(&mut self, env: &Env, request: &Request, reply: Result<TurnReply, ServerError>) -> Result<Transcript, Message> {
+    /// Ends the transcription of `request`; refused if it was stopped or its phone may no longer ask.
+    fn end_transcribing(&mut self, env: &Env, request: &Request) -> Result<(), Message> {
         let stopped = || Message::new(voice::STOPPED);
         let running = self.transcribing.take_if(|running| running.turn_id == request.turn_id()).ok_or_else(stopped)?;
         if running.origin == history::ORIGIN_PHONE && !may_use_phone(env)? {
             return Err(stopped());
         }
+        Ok(())
+    }
+
+    /// What this computer itself heard in the recording of `request` (speech.rs), like `on_transcript`.
+    pub fn on_words(&mut self, env: &Env, request: &Request, words: Result<String, Message>) -> Result<Transcript, Message> {
+        self.end_transcribing(env, request)?;
+        Transcript::new(&words?)
+    }
+
+    /// The server's answer to the recording in `request`: its words, or why there are none. They are
+    /// only given back, so a word misheard never does anything by itself.
+    pub fn on_transcript(&mut self, env: &Env, request: &Request, reply: Result<TurnReply, ServerError>) -> Result<Transcript, Message> {
+        self.end_transcribing(env, request)?;
         let reason = match reply {
             Ok(reply) if answers(&reply, request) => match reply.status {
-                TurnStatus::Completed if reply.transcript.trim().is_empty() => return Err(Message::new(voice::NOTHING_HEARD)),
-                TurnStatus::Completed => return Ok(Transcript { text: reply.transcript.trim().to_owned() }),
-                TurnStatus::Cancelled => return Err(stopped()),
+                TurnStatus::Completed => return Transcript::new(&reply.transcript),
+                TurnStatus::Cancelled => return Err(Message::new(voice::STOPPED)),
                 TurnStatus::Failed => reply.failure_reason,
                 TurnStatus::ToolCallsRequired => INVALID_REPLY.to_owned(),
             },
@@ -3283,6 +3294,28 @@ mod tests {
         let phone = Env { origin: history::ORIGIN_PHONE, ..env(&db, &user, now()) };
         let mut conversation = Conversation::new(&phone).unwrap();
         assert_eq!(heard_from(&mut conversation, &phone, hears("سلام")), Err(voice::STOPPED.into()));
+    }
+
+    /// Words heard on this computer pass the same checks as those from the server.
+    #[test]
+    fn words_heard_here_only_come_back() {
+        let db = database("voice-here");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let mut hear = |words: Result<String, Message>, stop: bool| {
+            let request = conversation.transcribe(&env, recording(AudioSource::Recorded), "manager", "fa", "").unwrap();
+            if stop {
+                conversation.stop();
+            }
+            let heard = conversation.on_words(&env, &request, words).map(|t| t.text).map_err(|e| e.key);
+            assert_eq!((conversation.open_turn(), conversation.drain_events()), (None, vec![]));
+            heard
+        };
+        assert_eq!(hear(Ok(" سلام ".into()), false), Ok("سلام".into()));
+        assert_eq!(hear(Ok(" ".into()), false), Err(voice::NOTHING_HEARD.into()));
+        assert_eq!(hear(Err(Message::new("errors.unknown")), false), Err("errors.unknown".into()));
+        assert_eq!(hear(Ok("سلام".into()), true), Err(voice::STOPPED.into()));
     }
 
     #[test]

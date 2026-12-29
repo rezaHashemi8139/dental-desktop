@@ -23,3 +23,6 @@ dist-ssr
 
 # Installers and the updater release written by `pnpm build` (scripts/build.mjs)
 /build/
+
+# The speech model, fetched by scripts/speech-model.mjs
+/src-tauri/speech/

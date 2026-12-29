@@ -47,8 +47,8 @@ pub struct AssistantAccess {
     pub reason: Option<String>,
     /// The owner's switch for this clinic; on and still not available if something else is missing.
     pub clinic_enabled: bool,
-    /// Recordings can be sent now: the assistant is available, the owner accepted a text that covers
-    /// voice, and the server takes recordings.
+    /// Recordings can become text now: the assistant is available and either this computer does it
+    /// (speech.rs), or the owner accepted a text that covers voice and the server takes recordings.
     pub voice: bool,
     /// How many photos a message may have now. 0: none, as long as the owner has not accepted a text
     /// that covers photos.
