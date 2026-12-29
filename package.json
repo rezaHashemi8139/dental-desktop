@@ -7,6 +7,7 @@
     "start": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "sync-locales": "node scripts/sync-locales.mjs",
+    "speech-model": "node scripts/speech-model.mjs",
     "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {

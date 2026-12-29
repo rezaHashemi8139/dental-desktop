@@ -661,6 +661,14 @@ mod tests {
         require(&manager(1), MOBILE_FILES).unwrap();
     }
 
+    /// The speech model is downloaded by whoever may use the assistant, and by nobody else.
+    #[test]
+    fn the_speech_model_needs_the_permission_to_use_the_assistant() {
+        let without = session(2, "front-desk", strings(&[PATIENTS_VIEW]));
+        assert_eq!(require(&without, AI_USE).unwrap_err().key, "roles.errors.denied");
+        require(&session(3, "front-desk", strings(&[AI_USE])), AI_USE).unwrap();
+    }
+
     /// Payments to colleagues are new: no stored role has them, and expenses do not open them.
     #[test]
     fn colleague_payments_need_their_permissions() {

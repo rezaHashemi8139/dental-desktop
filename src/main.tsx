@@ -13,6 +13,7 @@ import { initFont } from "./theme/font";
 import { lockDown } from "./lib/lockdown";
 import { initSync } from "./lib/sync";
 import { initUpdates } from "./lib/update";
+import { initSpeechModel } from "./lib/speech-model";
 import { initNetworkClock } from "./lib/network-clock";
 import { initLoginLockout } from "./lib/login-lockout";
 import "./index.css";
@@ -37,7 +38,7 @@ requestAnimationFrame(() =>
 // Connectivity, updates and syncing are followed from the start, so no change is
 // missed, and a forced update or a login lockout still running shows at once.
 // The clocks start on the system time and switch to the network time when it answers.
-Promise.all([initI18n(), loadSession(), initConnectivity(), initUpdates(), initSync(), initLoginLockout()]).then(() => {
+Promise.all([initI18n(), loadSession(), initConnectivity(), initUpdates(), initSpeechModel(), initSync(), initLoginLockout()]).then(() => {
   // The settings of a login still open from before, once the languages are known.
   switchUser(getSession()?.userId ?? null);
   initNetworkClock();

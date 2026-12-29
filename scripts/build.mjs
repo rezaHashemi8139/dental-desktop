@@ -13,7 +13,6 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { fetchSpeechModel, SPEECH_CONFIG } from "./speech-model.mjs";
 
 const INSTALLER_NAME = "DevOps Assistant";
 // MSI product versions cannot go beyond these.
@@ -108,11 +107,6 @@ if (!signingKey) {
   process.exit(1);
 }
 
-await fetchSpeechModel().catch((error) => {
-  console.error(`No speech model for the installer: ${error.message}`);
-  process.exit(1);
-});
-
 // The previous release's forced minimum stays in force unless this one raises it.
 const previousRelease = existsSync(releaseFile) ? JSON.parse(readFileSync(releaseFile, "utf8")) : null;
 
@@ -140,7 +134,7 @@ for (const [file, pattern] of versionFiles) {
 }
 console.log(`\nBuilding version ${version}...\n`);
 
-const { status } = spawnSync(`pnpm exec tauri build --config "${SPEECH_CONFIG}"`, {
+const { status } = spawnSync("pnpm exec tauri build", {
   cwd: root,
   stdio: "inherit",
   shell: true,

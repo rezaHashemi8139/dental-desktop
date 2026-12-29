@@ -20,6 +20,7 @@ const NONCE_LEN: usize = 24;
 const SEALED_BOX_INFO: &[u8] = b"dental/sealed-box/v1";
 /// Prefix of what the server signs for a box it sealed (`verify_sealed_box`).
 const SEALED_BOX_SIGNATURE_CONTEXT: &[u8] = b"dental/sealed-box-signature/v1";
+pub const SPEECH_MODEL_SIGNATURE_CONTEXT: &[u8] = b"dental/speech-model/v1";
 const SIGNATURE_LEN: usize = 64;
 
 // ---------------------------------------------------------------------------
@@ -60,6 +61,11 @@ pub fn verify_sealed_box(signing_public_key: &[u8; 32], sealed: &SealedBox, clie
     let message = [SEALED_BOX_SIGNATURE_CONTEXT, aad, client_public, &sealed.server_public_key, &sealed.nonce, &sealed.ciphertext]
         .concat();
     verify_signature(signing_public_key, &message, &sealed.signature)
+}
+
+/// Checks the server's signature of the speech model it offers (speech_model.rs): context || description.
+pub fn verify_speech_model(signing_public_key: &[u8; 32], description: &[u8], signature: &[u8]) -> Result<()> {
+    verify_signature(signing_public_key, &[SPEECH_MODEL_SIGNATURE_CONTEXT, description].concat(), signature)
 }
 
 /// Opens a box sealed to `recipient` (by the server, or locally by [`seal`]).

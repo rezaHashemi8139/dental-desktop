@@ -11,6 +11,7 @@ import {
   type AssistantAccess,
   type Disclosure,
 } from "@/lib/assistant-access";
+import { useSpeechModel } from "@/lib/speech-model";
 
 /** How long after an unanswered read the server is asked again, while the page is open. */
 const READ_AGAIN_MS = 15_000;
@@ -29,11 +30,12 @@ export interface AssistantAccessControl {
 
 /**
  * Follows whether the assistant is on for the clinic while the page is open: read when it opens,
- * after a reconnect, after each switch, when a request is refused because of the state, and every
+ * after a reconnect, after a speech model was installed, after each switch, when a request is refused because of the state, and every
  * 15 seconds while the state is unknown (AC-131, AC-138).
  */
 export function useAssistantAccess(language: string, offline: boolean): AssistantAccessControl {
   const [state, dispatch] = useReducer(nextAccess, INITIAL_ACCESS);
+  const { installedVersion } = useSpeechModel();
   // Only the latest call's answer counts, so a slow read never replaces a newer switch.
   const latest = useRef(0);
   const reading = useRef(false);
@@ -70,7 +72,7 @@ export function useAssistantAccess(language: string, offline: boolean): Assistan
       latest.current++;
       dispatch({ type: "connectionLost" });
     } else void readRef.current();
-  }, [offline]);
+  }, [offline, installedVersion]);
 
   const again = !offline && needsReading(state);
   useEffect(() => {

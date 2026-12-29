@@ -9,7 +9,6 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fetchSpeechModel, SPEECH_CONFIG } from "./speech-model.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const conf = JSON.parse(readFileSync(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -25,16 +24,8 @@ const dir = mkdtempSync(path.join(tmpdir(), "dental-dev-"));
 const overrides = path.join(dir, "tauri.dev.json");
 writeFileSync(overrides, JSON.stringify({ app: { windows } }));
 
-// Without the model the app still runs: recordings then go to the server.
-const speechArgs = await fetchSpeechModel().then(
-  () => `--config "${SPEECH_CONFIG}"`,
-  (error) => {
-    console.warn(`Starting without speech to text on this computer: ${error.message}`);
-    return "";
-  },
-);
 const extraArgs = process.argv.slice(2).join(" ");
-const { status } = spawnSync(`pnpm exec tauri dev --config "${overrides}" ${speechArgs} ${extraArgs}`, {
+const { status } = spawnSync(`pnpm exec tauri dev --config "${overrides}" ${extraArgs}`, {
   cwd: root,
   stdio: "inherit",
   shell: true,

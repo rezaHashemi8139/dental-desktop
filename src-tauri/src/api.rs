@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::proto;
+use crate::speech_model::SignedDescription;
 
 // The server address is set in settings.rs.
 
@@ -33,6 +34,9 @@ pub const UPDATE_REQUIRED: &str = "update_required";
 pub const UNAUTHENTICATED: &str = "unauthenticated";
 /// Pushes and pulls may carry up to 500 records.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+/// A large file on a slow line; what is missing then is fetched the next time.
+const UPDATE_FILE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const HTTP_NO_CONTENT: u16 = 204;
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -73,6 +77,33 @@ impl Api {
             .build()
             .expect("HTTP client configuration is valid");
         Self { base_url: base_url.into().trim_end_matches('/').to_owned(), http }
+    }
+
+    /// The speech model on offer (dental-server/internal/releases), if there is one.
+    pub async fn speech_model(&self) -> Result<Option<SignedDescription>, ApiError> {
+        let response = self.get("speech", 0, TIMEOUT).await?;
+        if response.status().as_u16() == HTTP_NO_CONTENT {
+            return Ok(None);
+        }
+        let answer = response.bytes().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        SignedDescription::read(&answer).map(Some)
+    }
+
+    /// A file on offer, from byte `from` on.
+    pub async fn update_file(&self, name: &str, from: u64) -> Result<reqwest::Response, ApiError> {
+        self.get(&format!("files/{name}"), from, UPDATE_FILE_TIMEOUT).await
+    }
+
+    async fn get(&self, path: &str, from: u64, timeout: Duration) -> Result<reqwest::Response, ApiError> {
+        let mut request = self.http.get(format!("{}/updates/{path}", self.base_url)).timeout(timeout);
+        if from > 0 {
+            request = request.header("Range", format!("bytes={from}-"));
+        }
+        let response = request.send().await.map_err(|e| ApiError::Network(e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(ApiError::Server { code: response.status().to_string(), reason: path.to_owned() });
+        }
+        Ok(response)
     }
 
     async fn call<Req: prost::Message, Res: prost::Message + Default>(

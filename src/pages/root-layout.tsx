@@ -12,6 +12,7 @@ import { LoginLockoutScreen } from "@/components/login-lockout-screen";
 import { PhoneIndicator } from "@/components/phone-indicator";
 import { ReminderToast } from "@/components/reminder-toast";
 import { SettingsDialog } from "@/components/settings-dialog";
+import { SpeechModelButton } from "@/components/speech-model-button";
 import { SyncIndicator } from "@/components/sync-indicator";
 import { SidebarSwitcher } from "@/components/sidebar-switcher";
 import { ThemeSwitcher } from "@/components/theme-switcher";
@@ -51,6 +52,7 @@ export function RootLayout() {
           <TodayIndicators />
           <HeaderClock />
           <UpdateButton />
+          {loggedIn && !update.required && <SpeechModelButton />}
           <PhoneIndicator />
           <SyncIndicator />
           <ConnectivityIndicator />

@@ -1,12 +1,12 @@
 //! Persian speech to text on this computer: the model Shenava Koochik (Apache-2.0), run by sherpa-onnx.
-//! A recording then never leaves the computer. The model comes with the app (scripts/speech-model.mjs).
+//! A recording then never leaves the computer. The model is downloaded once (speech_model.rs).
 //!
 //! It is loaded for each recording and dropped after it: that takes about a second, and leaves its memory
 //! free the rest of the time. A long recording is heard in pieces, cut where it is quietest: 2 minutes at
 //! once took 1.3 GB, and pieces are quicker and no less accurate. What the computer has free at that
 //! moment decides how long a piece is and how many threads work (`Plan`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sherpa_onnx::{OfflineNemoEncDecCtcModelConfig, OfflineRecognizer, OfflineRecognizerConfig};
 use sysinfo::System;
@@ -14,12 +14,11 @@ use sysinfo::System;
 use crate::message::Message;
 
 /// The one language the model knows.
-const LANGUAGE: &str = "fa";
+pub const LANGUAGE: &str = "fa";
+/// The kind of model this module runs, as scripts/speech-model.mjs names it.
+pub const ENGINE: &str = "nemo-ctc";
 /// 16 kHz mono, as `Clip::samples` gives it.
 const SAMPLE_RATE: usize = 16_000;
-const MODEL_DIR: &str = "speech";
-const MODEL_FILE: &str = "model.int8.onnx";
-const TOKENS_FILE: &str = "tokens.txt";
 
 /// Measured: what the loaded model takes, and each second heard at once on top of it.
 const MODEL_BYTES: u64 = 220 << 20;
@@ -62,47 +61,34 @@ impl Plan {
     }
 }
 
-#[derive(Clone)]
-pub struct Speech {
-    model: PathBuf,
-    tokens: PathBuf,
+pub struct ModelFiles {
+    pub model: PathBuf,
+    pub tokens: PathBuf,
 }
 
-impl Speech {
-    pub fn new(resource_dir: &Path) -> Self {
-        let dir = resource_dir.join(MODEL_DIR);
-        Self { model: dir.join(MODEL_FILE), tokens: dir.join(TOKENS_FILE) }
-    }
+/// The words spoken in `samples`; empty if there are none. Takes a while: not for the main thread.
+pub fn words(files: &ModelFiles, samples: &[f32]) -> Result<String, Message> {
+    words_by(&Plan::for_now(), files, samples)
+}
 
-    /// Whether speech in `language` can be turned into text here.
-    pub fn understands(&self, language: &str) -> bool {
-        language == LANGUAGE && self.model.is_file() && self.tokens.is_file()
+fn words_by(plan: &Plan, files: &ModelFiles, samples: &[f32]) -> Result<String, Message> {
+    let failed = |reason: &str| Message::error("errors.unknown", reason);
+    let path = |file: &PathBuf| Some(file.to_string_lossy().into_owned());
+    let mut config = OfflineRecognizerConfig::default();
+    config.model_config.nemo_ctc = OfflineNemoEncDecCtcModelConfig { model: path(&files.model) };
+    config.model_config.tokens = path(&files.tokens);
+    config.model_config.num_threads = plan.threads;
+    let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| failed("the speech model could not be loaded"))?;
+    let mut words = Vec::new();
+    for piece in pieces(samples, plan.piece_seconds * SAMPLE_RATE) {
+        let stream = recognizer.create_stream();
+        stream.accept_waveform(SAMPLE_RATE as i32, piece);
+        recognizer.decode(&stream);
+        let heard = stream.get_result().ok_or_else(|| failed("the speech model gave no result"))?.text;
+        words.push(heard.trim().to_owned());
     }
-
-    /// The words spoken in `samples`; empty if there are none. Takes a while: not for the main thread.
-    pub fn words(&self, samples: &[f32]) -> Result<String, Message> {
-        self.words_by(&Plan::for_now(), samples)
-    }
-
-    fn words_by(&self, plan: &Plan, samples: &[f32]) -> Result<String, Message> {
-        let failed = |reason: &str| Message::error("errors.unknown", reason);
-        let path = |file: &Path| Some(file.to_string_lossy().into_owned());
-        let mut config = OfflineRecognizerConfig::default();
-        config.model_config.nemo_ctc = OfflineNemoEncDecCtcModelConfig { model: path(&self.model) };
-        config.model_config.tokens = path(&self.tokens);
-        config.model_config.num_threads = plan.threads;
-        let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| failed("the speech model could not be loaded"))?;
-        let mut words = Vec::new();
-        for piece in pieces(samples, plan.piece_seconds * SAMPLE_RATE) {
-            let stream = recognizer.create_stream();
-            stream.accept_waveform(SAMPLE_RATE as i32, piece);
-            recognizer.decode(&stream);
-            let heard = stream.get_result().ok_or_else(|| failed("the speech model gave no result"))?.text;
-            words.push(heard.trim().to_owned());
-        }
-        words.retain(|heard| !heard.is_empty());
-        Ok(words.join(" "))
-    }
+    words.retain(|heard| !heard.is_empty());
+    Ok(words.join(" "))
 }
 
 /// `samples` in pieces of at most `longest`, and none under half of that unless it is the only one.
@@ -166,35 +152,35 @@ mod tests {
     }
 
     #[test]
-    fn needs_the_whole_model_and_persian() {
-        let resources = std::env::temp_dir().join(format!("dental-speech-{}", std::process::id()));
-        let speech = Speech::new(&resources);
-        std::fs::create_dir_all(resources.join(MODEL_DIR)).unwrap();
-        std::fs::write(&speech.model, "damaged").unwrap();
-        assert!(!speech.understands(LANGUAGE));
-        std::fs::write(&speech.tokens, "").unwrap();
-        assert!(speech.understands(LANGUAGE) && !speech.understands("de"));
-        assert_eq!(speech.words(&[0.0; SAMPLE_RATE]).unwrap_err().key, "errors.unknown");
-        std::fs::remove_dir_all(&resources).unwrap();
+    fn a_damaged_model_is_an_error() {
+        let model = std::env::temp_dir().join(format!("dental-speech-damaged-{}", std::process::id()));
+        std::fs::write(&model, "damaged").unwrap();
+        let files = ModelFiles { tokens: model.clone(), model };
+        assert_eq!(words(&files, &[0.0; SAMPLE_RATE]).unwrap_err().key, "errors.unknown");
+        std::fs::remove_file(&files.model).unwrap();
     }
 
-    /// With the real model, which `pnpm start` fetches; `DENTAL_SPEECH_WAV` is a recording in the form
-    /// `Clip::samples` reads.
+    /// With the real model, which `pnpm speech-model` puts beside the server; `DENTAL_SPEECH_WAV` is a
+    /// recording in the form `Clip::samples` reads.
     ///
     ///   cargo test --lib speech -- --ignored --nocapture
     #[test]
     #[ignore = "needs the model"]
     fn writes_what_was_said() {
         use crate::assistant_voice::{AudioSource, Clip};
-        let speech = Speech::new(Path::new(env!("CARGO_MANIFEST_DIR")));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dental-server/updates");
+        let files = ModelFiles {
+            model: dir.join("shenava-koochik-v1.0-int8.onnx"),
+            tokens: dir.join("shenava-koochik-v1.0-tokens.txt"),
+        };
         let wav = std::fs::read(std::env::var("DENTAL_SPEECH_WAV").unwrap()).unwrap();
         let samples = Clip::new(AudioSource::Recorded, wav).unwrap().samples().expect("a WAV file");
         for plan in [Plan::for_now(), Plan::new(0, 0.0)] {
             let started = std::time::Instant::now();
-            let text = speech.words_by(&plan, &samples).unwrap();
+            let text = words_by(&plan, &files, &samples).unwrap();
             println!("{plan:?}, {:?}: {text}", started.elapsed());
             assert!(!text.is_empty());
         }
-        assert_eq!(speech.words(&[0.0; 2 * SAMPLE_RATE]).unwrap(), "", "silence has no words");
+        assert_eq!(words(&files, &[0.0; 2 * SAMPLE_RATE]).unwrap(), "", "silence has no words");
     }
 }

@@ -70,6 +70,7 @@ mod secure;
 mod settings;
 mod setup;
 mod speech;
+mod speech_model;
 mod suppliers;
 mod sync;
 mod treatment_fees;
@@ -124,8 +125,8 @@ struct AuthState {
     /// What the assistant's server takes from the session's user, as it last said (`note_media`).
     assistant_media: Mutex<Option<MediaAccess>>,
     assistant_server: assistant_server::Link,
-    /// Turns Persian recordings into text on this computer (speech.rs).
-    speech: speech::Speech,
+    /// What turns Persian recordings into text on this computer (speech.rs), once it is downloaded.
+    speech_model: speech_model::SpeechModel,
     /// New versions and forced updates (update.rs).
     updates: update::Updates,
     /// Colleagues on the local network (lan.rs): runs as the session's user (`refresh_lan`).
@@ -231,6 +232,24 @@ fn update_required_by_server(app: &AppHandle, state: &AuthState) {
     if state.updates.server_requires_update() {
         let _ = app.emit(update::EVENT, state.updates.status());
     }
+}
+
+/// Which speech model is here and which one the server offers.
+#[tauri::command]
+fn speech_model_status(state: State<'_, AuthState>) -> speech_model::SpeechStatus {
+    state.speech_model.status()
+}
+
+/// Downloads the speech model the server offers; for whoever may use the assistant, which it is for.
+#[tauri::command]
+async fn install_speech_model(app: AppHandle, state: State<'_, AuthState>) -> Result<(), Message> {
+    with_permission(&state, roles::AI_USE, |_| Ok(()))?;
+    let tell = || {
+        let _ = app.emit(speech_model::EVENT, state.speech_model.status());
+    };
+    state.speech_model.install(&state.ctx.api, tell).await?;
+    refresh_media(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1698,6 +1717,14 @@ async fn assistant_transcribe(app: AppHandle, request: tauri::ipc::Request<'_>) 
     transcribe_audio(&app, Caller::Desktop, &header("conversation"), clip, calendar, &header("language"), &header("time-zone")).await
 }
 
+/// The model that turns speech in `language` into text on this computer, if it is here.
+fn speech_here(state: &AuthState, language: &str) -> Option<speech::ModelFiles> {
+    if language != speech::LANGUAGE {
+        return None;
+    }
+    state.speech_model.files()
+}
+
 /// Has `clip` turned into text, on this computer if it can (speech.rs) and else by the server, and
 /// returns it for the colleague to correct and send himself: nothing is shown, stored or done with it
 /// here (company: ai-assistant/dev-notes-voice.md).
@@ -1712,7 +1739,7 @@ async fn transcribe_audio(
 ) -> Result<assistant_voice::Transcript, Message> {
     let state = app.state::<AuthState>();
     let source = clip.source;
-    let samples = clip.samples().filter(|_| state.speech.understands(language));
+    let here = speech_here(&state, language).and_then(|files| Some((files, clip.samples()?)));
     let role = with_session(&state, |session| Ok(session.info.role.clone()))?;
     let (request, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
         let unanswered = c.drop_unanswered();
@@ -1720,9 +1747,8 @@ async fn transcribe_audio(
     })?;
     cancel_open_turns(&state, unanswered);
     let request = request?;
-    if let Some(samples) = samples {
-        let speech = state.speech.clone();
-        let words = tauri::async_runtime::spawn_blocking(move || speech.words(&samples))
+    if let Some((files, samples)) = here {
+        let words = tauri::async_runtime::spawn_blocking(move || speech::words(&files, &samples))
             .await
             .unwrap_or_else(|e| Err(Message::error("errors.unknown", e)));
         let transcript = with_conversation(app, Caller::Turn, conversation, calendar, |c, env| Ok(c.on_words(env, &request, words)))??;
@@ -1924,7 +1950,7 @@ async fn read_access(app: &AppHandle, state: &AuthState, language: &str) -> Resu
     let (token, user_id) =
         with_session(state, |session| Ok((assistant_access_token(session, false)?, session.info.user_id.clone())))?;
     let mut access = assistant_access::get(&state.ctx, &token, language).await.inspect_err(|e| check_server_error(app, state, &token, e))?;
-    let voice_in = |language| access.voice || (access.available && state.speech.understands(language));
+    let voice_in = |language| access.voice || (access.available && speech_here(state, language).is_some());
     let (voice, phone_voice) = (voice_in(language), voice_in(PHONE_LANGUAGE));
     access.voice = voice;
     note_media(app, state, MediaAccess { user_id, photos: access.max_photos as usize, voice: phone_voice });
@@ -3568,6 +3594,8 @@ fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AuthState>();
                 state.updates.check(&app, state.ctx.api.base_url()).await;
+                state.speech_model.check(&state.ctx.api, &state.ctx.signing_public_key).await;
+                let _ = app.emit(speech_model::EVENT, state.speech_model.status());
             });
         }
         if !state.updates.is_required() {
@@ -3746,7 +3774,7 @@ pub fn run() {
                 assistant_purged: Mutex::new(None),
                 assistant_media: Mutex::new(None),
                 assistant_server,
-                speech: speech::Speech::new(&app.path().resource_dir()?),
+                speech_model: speech_model::SpeechModel::new(&data_dir),
                 phone: std::sync::OnceLock::new(),
             });
             let handle = app.handle().clone();
@@ -3809,6 +3837,8 @@ pub fn run() {
             update_status,
             check_for_update,
             install_update,
+            speech_model_status,
+            install_speech_model,
             sync_status,
             sync_now,
             list_patients,
