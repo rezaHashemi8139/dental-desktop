@@ -1,11 +1,10 @@
 // Asks for the next app version, saves it in the project, builds the app and
 // copies the installers into <root>/build. `pnpm build:no-demo` leaves demo mode out.
 //
-// The app talks to the server named in <root>/server-address.txt (not in Git): an IP
-// address such as 192.168.1.10, or a whole address such as https://dental.example.com.
-// Without the file it is the server on the same computer. Release builds refuse plain http
-// to another computer (src-tauri/src/settings.rs), so for such a server this makes a debug
-// build for testing, without an update to publish.
+// Settings come from the environment or <root>/.env (see .env.example). The app talks to
+// the server in DENTAL_SERVER_URL, by default the one on the same computer. Release builds
+// refuse plain http to another computer (src-tauri/src/settings.rs), so for such a server
+// this makes a debug build for testing, without an update to publish.
 //
 // It also writes <root>/build/update: the signed release for the app's built-in
 // updater. Copy that folder's files to the server's UPDATES_DIR to publish it
@@ -46,18 +45,19 @@ const versionFiles = [
 ];
 const cargoLock = path.join(tauriDir, "Cargo.lock");
 const withoutDemo = process.argv.includes("--no-demo");
-const serverUrl = process.env.DENTAL_SERVER_URL || readServerUrl(path.join(root, "server-address.txt"));
+const envFile = path.join(root, ".env");
+if (existsSync(envFile)) process.loadEnvFile(envFile);
+const serverUrl = readServerUrl(process.env.DENTAL_SERVER_URL);
 const isTestBuild = serverUrl.startsWith("http://") && !LOCAL_SERVER.test(serverUrl);
 // Test builds have their own folder, so that a running `pnpm start` does not lock the files.
 const targetDir = path.join(tauriDir, "target", isTestBuild ? "lan" : "");
 const bundleDir = path.join(targetDir, isTestBuild ? "debug" : "release", "bundle");
 
-function readServerUrl(file) {
-  const address = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+function readServerUrl(address) {
   if (!address) return `http://localhost:${DEFAULT_SERVER_PORT}`;
   const url = address.includes("://") ? address : `http://${address}:${DEFAULT_SERVER_PORT}`;
   if (URL.canParse(url)) return url;
-  console.error(`Not a server address in ${file}: ${address}`);
+  console.error(`DENTAL_SERVER_URL is not a server address: ${address}`);
   process.exit(1);
 }
 
