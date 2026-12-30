@@ -125,14 +125,10 @@ function build(flags, env) {
 }
 
 function findInstallers(bundleDir, productName, version) {
-  const installers = ["msi", "nsis"]
-    .map((target) => path.join(bundleDir, target))
-    .filter((dir) => existsSync(dir))
-    .flatMap((dir) =>
-      readdirSync(dir)
-        .filter((name) => /\.(msi|exe)$/.test(name) && name.startsWith(`${productName}_${version}_`))
-        .map((name) => path.join(dir, name)),
-    );
+  const dir = path.join(bundleDir, "nsis");
+  const installers = (existsSync(dir) ? readdirSync(dir) : [])
+    .filter((name) => name.endsWith(".exe") && name.startsWith(`${productName}_${version}_`))
+    .map((name) => path.join(dir, name));
   if (installers.length === 0) fail(`No installers of ${productName} found for version ${version} in ${bundleDir}.`);
   return installers;
 }
