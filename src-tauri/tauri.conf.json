@@ -41,6 +41,9 @@
       },
       "nsis": {
         "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "windows/nsis-header.bmp",
+        "sidebarImage": "windows/nsis-sidebar.bmp",
         "installerHooks": "windows/installer-hooks.nsh"
       }
     }
