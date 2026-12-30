@@ -5,8 +5,9 @@ import { getConnectivity, subscribeConnectivity } from "@/auth/connectivity";
 /**
  * The correct time for the clocks in the header and on the home page. With
  * internet, it is the network time (NTP, see src-tauri/src/network_time.rs)
- * shown in the system's time zone; without it, the system clock. Also tells
- * whether the system clock is wrong, so the home page can warn about it.
+ * shown in the system's time zone; without it, our server's time, else the system
+ * clock. Also tells whether the system clock is wrong, to warn about it and set it
+ * right (src/components/system-clock-warning.tsx).
  *
  * Display only: records keep using the system clock (Date.now() and Rust).
  * One ticker for the whole app; components read it with `useClock()`.
@@ -14,8 +15,8 @@ import { getConnectivity, subscribeConnectivity } from "@/auth/connectivity";
 export interface NetworkTime {
   /** Network time minus system time, in milliseconds (positive: the system clock is behind). */
   offsetMs: number;
-  /** Where the time came from, e.g. "time.cloudflare.com". */
-  source: string;
+  /** Where on the internet the time came from, e.g. "time.cloudflare.com"; null for our own server. */
+  source: string | null;
   /** When it was measured, by the system clock (unix milliseconds). */
   checkedAt: number;
 }
@@ -25,7 +26,7 @@ export interface Clock {
   now: number;
   /** The system clock at the same moment. */
   systemNow: number;
-  /** The latest network answer; null without internet. */
+  /** The latest network answer; null without internet and server. */
   network: NetworkTime | null;
 }
 
@@ -109,6 +110,14 @@ export function initNetworkClock() {
     void check();
   });
   setTimeout(tick, 1000 - (snapshot.now % 1000));
+}
+
+/**
+ * Sets the system clock to the correct time, once an administrator of this computer approves it. The next tick
+ * notices the change. Throws a RustMessage on failure.
+ */
+export async function fixSystemClock(): Promise<void> {
+  await invoke("fix_system_clock");
 }
 
 /** The current time, updated every second. */

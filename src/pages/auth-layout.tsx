@@ -11,6 +11,7 @@ import type { RustMessage } from "@/i18n/message";
 import { AuthBackdrop } from "@/components/auth-backdrop";
 import { DemoAccount } from "@/components/demo-account";
 import { IntroDialog } from "@/components/intro-dialog";
+import { SystemClockWarning } from "@/components/system-clock-warning";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -94,7 +95,12 @@ export function AuthLayout() {
     <div className="relative isolate flex min-w-0 flex-1">
       <AuthBackdrop />
       <PageArea>
-        <AuthScreen />
+        <div className="flex w-full flex-col items-center gap-4">
+          <div className="w-full max-w-sm empty:hidden">
+            <SystemClockWarning />
+          </div>
+          <AuthScreen />
+        </div>
       </PageArea>
       <IntroDialog />
     </div>

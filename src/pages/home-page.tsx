@@ -19,7 +19,8 @@ import { AppointmentList } from "@/components/appointment-list";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ClockCard, HomeMonthEvents, SystemClockWarning, useHomeCalendar } from "@/components/home-clock";
+import { ClockCard, HomeMonthEvents, useHomeCalendar } from "@/components/home-clock";
+import { SystemClockWarning } from "@/components/system-clock-warning";
 
 const homeRoute = getRouteApi("/app/home");
 

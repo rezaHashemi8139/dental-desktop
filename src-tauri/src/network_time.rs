@@ -1,6 +1,6 @@
-//! The exact time from the internet, to show a correct clock and to warn when the
-//! system clock is wrong (src/lib/network-clock.ts). Display only: nothing here
-//! feeds the clock tampering checks in clock.rs or any stored timestamp.
+//! The exact time from the internet, to show a correct clock, to warn when the system
+//! clock is wrong (src/lib/network-clock.ts) and to set it right (system_clock.rs).
+//! Nothing here feeds the clock tampering checks in clock.rs or any stored timestamp.
 //!
 //! Public NTP servers are asked first (SNTP, RFC 4330): NTP is the global time
 //! standard, and unlike HTTPS it still works when the system clock is so far off
@@ -34,10 +34,19 @@ const HTTPS_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct NetworkTime {
     /// Network time minus system time, in milliseconds (positive: the system clock is behind).
     pub offset_ms: i64,
-    /// Where the time came from, e.g. "time.cloudflare.com".
-    pub source: String,
+    /// Where on the internet the time came from, e.g. "time.cloudflare.com"; None for our own server.
+    pub source: Option<String>,
     /// When it was measured, by the system clock (unix milliseconds).
     pub checked_at: i64,
+}
+
+impl NetworkTime {
+    /// From our server's clock (unix seconds), for a clinic without internet. The internet goes first: a
+    /// server on this computer has the same wrong clock.
+    pub fn from_server(server_now: i64) -> Self {
+        let checked_at = clock::now_millis();
+        Self { offset_ms: server_now * 1000 - checked_at, source: None, checked_at }
+    }
 }
 
 /// Asks the internet for the exact time. None if no source answered (no internet).
@@ -65,7 +74,7 @@ pub async fn fetch() -> Option<NetworkTime> {
             }
         },
     };
-    Some(NetworkTime { offset_ms, source, checked_at: clock::now_millis() })
+    Some(NetworkTime { offset_ms, source: Some(source), checked_at: clock::now_millis() })
 }
 
 /// One SNTP request to `server`; returns the system clock's offset in milliseconds.

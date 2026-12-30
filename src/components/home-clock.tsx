@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { BellIcon, BellPlusIcon, CakeIcon, CalendarClockIcon, ClockAlertIcon, GlobeIcon } from "lucide-react";
+import { BellIcon, BellPlusIcon, CakeIcon, CalendarClockIcon, GlobeIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { atLocalTime, formatCalendarDate, localIsoDate, useCalendar, useFormatDate, type Calendar } from "@/i18n/calendar";
 import { useLanguage } from "@/i18n/use-language";
@@ -11,7 +11,6 @@ import { nextIsoDay, useReminders } from "@/lib/reminders";
 import { CalendarPicker, type DayMark } from "@/components/calendar-picker";
 import { MonthEvents } from "@/components/month-events";
 import { ReminderDialog } from "@/components/reminder-dialog";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 /**
@@ -147,7 +146,7 @@ export function ClockCard({ home }: { home: HomeCalendar }) {
           {clock.network && isSystemClockWrong(clock) && (
             <span className="mt-1 flex items-center gap-1.5 text-xs">
               <GlobeIcon className="size-3.5" />
-              {t("clock.fromNetwork", { source: clock.network.source })}
+              {clock.network.source ? t("clock.fromNetwork", { source: clock.network.source }) : t("clock.fromServer")}
             </span>
           )}
         </CardDescription>
@@ -213,24 +212,4 @@ function monthTitle(iso: string, languageCode: string, calendar: Calendar): { mo
       .formatToParts(date)
       .find((part) => part.type === "year")?.value ?? "";
   return { month, year };
-}
-
-
-/** Warns, with both times, while the system clock differs from the network time. */
-export function SystemClockWarning() {
-  const { t } = useTranslation();
-  const formatDate = useFormatDate();
-  const clock = useClock();
-  if (!isSystemClockWrong(clock)) return null;
-
-  const format = (time: number) => formatDate(time, { dateStyle: "medium", timeStyle: "short" });
-  return (
-    <Alert variant="warning">
-      <ClockAlertIcon />
-      <AlertTitle>{t("clock.wrong.title")}</AlertTitle>
-      <AlertDescription>
-        {t("clock.wrong.description", { system: format(clock.systemNow), actual: format(clock.now) })}
-      </AlertDescription>
-    </Alert>
-  );
 }

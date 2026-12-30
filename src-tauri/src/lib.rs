@@ -77,6 +77,7 @@ mod speech;
 mod speech_model;
 mod suppliers;
 mod sync;
+mod system_clock;
 mod treatment_fees;
 mod treatment_types;
 mod treatments_report;
@@ -2207,11 +2208,24 @@ async fn check_connectivity(state: State<'_, AuthState>) -> Result<ConnectivityS
     Ok(state.watcher.refresh().await)
 }
 
-/// The exact time from the internet (the header clock, and the home page's warning
-/// about a wrong system clock); None without internet.
+/// The exact time from the internet, else from our server (the header clock, and the
+/// warning about a wrong system clock); None without both.
 #[tauri::command]
-async fn network_time() -> Option<network_time::NetworkTime> {
-    network_time::fetch().await
+async fn network_time(state: State<'_, AuthState>) -> Result<Option<network_time::NetworkTime>, Message> {
+    Ok(correct_time(&state).await)
+}
+
+async fn correct_time(state: &AuthState) -> Option<network_time::NetworkTime> {
+    let from_internet = network_time::fetch().await;
+    from_internet.or_else(|| state.watcher.server_now().map(network_time::NetworkTime::from_server))
+}
+
+/// Sets the system clock to the exact time, if an administrator of this computer approves it. For everyone,
+/// before a login too (see system_clock.rs).
+#[tauri::command]
+async fn fix_system_clock(state: State<'_, AuthState>) -> Result<(), Message> {
+    let time = correct_time(&state).await.ok_or_else(|| Message::new("clock.fix.noTime"))?;
+    system_clock::adjust(time.offset_ms).await
 }
 
 /// The occasions and public holidays of month `month` of Solar Hijri year `year`,
@@ -4070,6 +4084,7 @@ pub fn run() {
             check_connectivity,
             caps_lock_state,
             network_time,
+            fix_system_clock,
             calendar_events,
             connection_status,
             setup_needed,
