@@ -3,6 +3,11 @@
   "mainBinaryName": "dental-demo",
   "identifier": "com.dental.smart.management.demo",
   "bundle": {
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "nsis": {
+        "sidebarImage": "windows/nsis-sidebar-demo.bmp"
+      }
+    }
   }
 }

@@ -5,6 +5,10 @@
 ; administrator rights: only netsh asks for them. If that is refused, the installation goes
 ; on and Windows asks about the network when the app first listens.
 
+; The usual height cuts off the second line of these titles, as the product name is long.
+!define MUI_WELCOMEPAGE_TITLE_3LINES
+!define MUI_FINISHPAGE_TITLE_3LINES
+
 ; Leaves 0 in $0 if the rule exists.
 !macro FindNetworkRule
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall show rule name="${PRODUCTNAME} (local network)"'
