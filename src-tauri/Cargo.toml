@@ -75,3 +75,19 @@ windows-core = "0.62"
 # slower, so it is optimized in debug builds too: offline login and tests stay quick.
 [profile.dev.package.argon2]
 opt-level = 3
+
+# The installed app as small as possible: optimized for size, across all crates at once.
+# Building it takes longer.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+# Except what a login and every database read and write wait for.
+[profile.release.package]
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+libsqlite3-sys = { opt-level = 3 }
