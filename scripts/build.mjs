@@ -1,6 +1,12 @@
 // Asks for the next app version, saves it in the project, builds the app and
 // copies the installers into <root>/build. `pnpm build:no-demo` leaves demo mode out.
 //
+// The app talks to the server named in <root>/server-address.txt (not in Git): an IP
+// address such as 192.168.1.10, or a whole address such as https://dental.example.com.
+// Without the file it is the server on the same computer. Release builds refuse plain http
+// to another computer (src-tauri/src/settings.rs), so for such a server this makes a debug
+// build for testing, without an update to publish.
+//
 // It also writes <root>/build/update: the signed release for the app's built-in
 // updater. Copy that folder's files to the server's UPDATES_DIR to publish it
 // (see dental-server/internal/releases). The update is signed with the private key
@@ -21,7 +27,6 @@ const MAX_PATCH = 65535;
 
 const root = path.resolve(import.meta.dirname, "..");
 const tauriDir = path.join(root, "src-tauri");
-const bundleDir = path.join(tauriDir, "target", "release", "bundle");
 const outputDir = path.join(root, "build");
 // The release for the updater: what the server's UPDATES_DIR holds.
 const updateDir = path.join(outputDir, "update");
@@ -29,6 +34,9 @@ const releaseFile = path.join(updateDir, "release.json");
 const DEFAULT_SIGNING_KEY = path.join(homedir(), ".tauri", "dental-updater.key");
 // Updater platform names (Tauri's {{target}}-{{arch}}).
 const UPDATER_ARCH = { x64: "x86_64", arm64: "aarch64", ia32: "i686" };
+
+const DEFAULT_SERVER_PORT = 8080;
+const LOCAL_SERVER = /^http:\/\/(localhost|127\.0\.0\.1):/;
 
 const jsonVersion = /("version":\s*")[^"]+(")/;
 const versionFiles = [
@@ -38,6 +46,20 @@ const versionFiles = [
 ];
 const cargoLock = path.join(tauriDir, "Cargo.lock");
 const withoutDemo = process.argv.includes("--no-demo");
+const serverUrl = process.env.DENTAL_SERVER_URL || readServerUrl(path.join(root, "server-address.txt"));
+const isTestBuild = serverUrl.startsWith("http://") && !LOCAL_SERVER.test(serverUrl);
+// Test builds have their own folder, so that a running `pnpm start` does not lock the files.
+const targetDir = path.join(tauriDir, "target", isTestBuild ? "lan" : "");
+const bundleDir = path.join(targetDir, isTestBuild ? "debug" : "release", "bundle");
+
+function readServerUrl(file) {
+  const address = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+  if (!address) return `http://localhost:${DEFAULT_SERVER_PORT}`;
+  const url = address.includes("://") ? address : `http://${address}:${DEFAULT_SERVER_PORT}`;
+  if (URL.canParse(url)) return url;
+  console.error(`Not a server address in ${file}: ${address}`);
+  process.exit(1);
+}
 
 const rl = createInterface({ input: process.stdin });
 const lines = rl[Symbol.asyncIterator]();
@@ -111,10 +133,10 @@ if (!signingKey) {
 const previousRelease = existsSync(releaseFile) ? JSON.parse(readFileSync(releaseFile, "utf8")) : null;
 
 const { version: currentVersion, productName } = JSON.parse(readFileSync(path.join(tauriDir, "tauri.conf.json"), "utf8"));
-console.log(`Current version: ${currentVersion}\nPress Enter to accept the value in brackets.\n`);
+console.log(`Server: ${serverUrl}${isTestBuild ? " (test build)" : ""}\nCurrent version: ${currentVersion}\nPress Enter to accept the value in brackets.\n`);
 const version = await askVersion(currentVersion.split(".").map(Number));
-const forced = await askYesNo("Force this update (older versions stop working until they update)?");
-const notes = await ask("Release notes for users (one line, optional): ");
+const forced = !isTestBuild && (await askYesNo("Force this update (older versions stop working until they update)?"));
+const notes = isTestBuild ? "" : await ask("Release notes for users (one line, optional): ");
 rl.close();
 const minimumVersion = forced ? version : (previousRelease?.minimumVersion ?? "");
 
@@ -134,13 +156,15 @@ for (const [file, pattern] of versionFiles) {
 }
 console.log(`\nBuilding version ${version}${withoutDemo ? " without demo mode" : ""}...\n`);
 
-const { status } = spawnSync("pnpm exec tauri build", {
+const { status } = spawnSync(`pnpm exec tauri build${isTestBuild ? " --debug" : ""}`, {
   cwd: root,
   stdio: "inherit",
   shell: true,
   env: {
     ...process.env,
     ...(withoutDemo && { DENTAL_NO_DEMO: "1" }),
+    DENTAL_SERVER_URL: serverUrl,
+    CARGO_TARGET_DIR: targetDir,
     TAURI_SIGNING_PRIVATE_KEY: signingKey,
     TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
   },
@@ -153,8 +177,9 @@ if (installers.length === 0) fail(`No installers found for version ${version} in
 const updateInstaller = installers.find((file) => file.endsWith(".exe") && existsSync(`${file}.sig`));
 if (!updateInstaller) fail(`No signed NSIS installer (.exe + .exe.sig) found for version ${version}.`);
 
-rmSync(outputDir, { recursive: true, force: true });
-mkdirSync(updateDir, { recursive: true });
+// A test build leaves the last release for the updater alone.
+if (!isTestBuild) rmSync(outputDir, { recursive: true, force: true });
+mkdirSync(outputDir, { recursive: true });
 
 console.log("");
 for (const installer of installers) {
@@ -163,21 +188,24 @@ for (const installer of installers) {
   console.log(`Installer: ${destination}`);
 }
 
-const updateFile = path.basename(updateInstaller);
-copyFileSync(updateInstaller, path.join(updateDir, updateFile));
-const platform = `windows-${UPDATER_ARCH[process.arch] ?? process.arch}`;
-const release = {
-  version,
-  minimumVersion,
-  notes,
-  pubDate: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-  platforms: { [platform]: { file: updateFile, signature: readFileSync(`${updateInstaller}.sig`, "utf8").trim() } },
-};
-writeFileSync(releaseFile, JSON.stringify(release, null, 2) + "\n");
-console.log(`Update:    ${updateDir} (copy its files to the server's UPDATES_DIR to publish)`);
-console.log(
-  minimumVersion
-    ? `Forced:    versions older than ${minimumVersion} must update before they keep working.`
-    : "Forced:    no; users are offered the update.",
-);
+if (!isTestBuild) {
+  mkdirSync(updateDir);
+  const updateFile = path.basename(updateInstaller);
+  copyFileSync(updateInstaller, path.join(updateDir, updateFile));
+  const platform = `windows-${UPDATER_ARCH[process.arch] ?? process.arch}`;
+  const release = {
+    version,
+    minimumVersion,
+    notes,
+    pubDate: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    platforms: { [platform]: { file: updateFile, signature: readFileSync(`${updateInstaller}.sig`, "utf8").trim() } },
+  };
+  writeFileSync(releaseFile, JSON.stringify(release, null, 2) + "\n");
+  console.log(`Update:    ${updateDir} (copy its files to the server's UPDATES_DIR to publish)`);
+  console.log(
+    minimumVersion
+      ? `Forced:    versions older than ${minimumVersion} must update before they keep working.`
+      : "Forced:    no; users are offered the update.",
+  );
+}
 console.log(`Version ${version} is saved. Commit the changed version files.`);
