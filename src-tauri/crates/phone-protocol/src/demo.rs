@@ -12,7 +12,7 @@ pub const USERNAME: &str = "demo";
 pub const PASSWORD: &str = "demo";
 const SIGNING_KEY: &[u8; 32] = b"dental/demo-mode/signing-key/v1!";
 
-/// The phone app has the same (`lib/bridge/link/server_key.dart`).
+/// The phone app has the same (`link/ServerKey.kt`).
 pub fn signing_public_key() -> [u8; 32] {
     SigningKey::from_bytes(SIGNING_KEY).verifying_key().to_bytes()
 }

@@ -37,7 +37,7 @@ pub enum FileEnd {
 }
 
 /// What Windows or Android runs or installs when it is opened: refused by both sides. The phone has the same list
-/// (lib/files/file_names.dart).
+/// (files/FileNames.kt).
 const PROGRAMS: [&str; 47] = [
     "aab", "apk", "apkm", "apks", "appinstaller", "application", "appx", "appxbundle", "bat", "chm", "cmd", "com", "cpl", "dll", "exe", "gadget",
     "hta", "inf", "iso", "jar", "js", "jse", "lnk", "msc", "msh", "msi", "msix", "msixbundle", "msp", "mst", "pif", "ps1", "psd1", "psm1", "reg",
@@ -71,7 +71,7 @@ mod tests {
         assert!(PROGRAMS.windows(2).all(|two| two[0] < two[1]), "sorted, none twice");
     }
 
-    /// The phone app writes and reads these by hand (lib/bridge/link/phone_session.dart).
+    /// The phone app writes and reads these by hand (link/PhoneSession.kt).
     #[test]
     fn the_frames_have_the_documented_form() {
         let big = 5 * 1024 * 1024 * 1024u64;
