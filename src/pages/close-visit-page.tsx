@@ -394,6 +394,7 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
   return (
     <div
       data-page-align="top"
+      data-unsaved={lost.length > 0 || undefined}
       onKeyDown={onKeyDown}
       onFocus={keepFocusedInView}
       className="@container flex w-full max-w-7xl flex-col"

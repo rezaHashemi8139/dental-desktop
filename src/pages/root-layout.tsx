@@ -63,7 +63,7 @@ export function RootLayout() {
             <DemoIndicator />
           ) : (
             <>
-              <LanConflictIndicator />
+              {!update.required && <LanConflictIndicator />}
               <SyncIndicator />
               <ConnectivityIndicator />
             </>
@@ -72,7 +72,7 @@ export function RootLayout() {
           {/* Only while logged in (not on the login or lock screen). */}
           {loggedIn && !session.billing && !update.required && <GuideButton />}
           {loggedIn && <ThemeSwitcher />}
-          {loggedIn && <SettingsDialog />}
+          {loggedIn && !update.required && <SettingsDialog />}
           {/* On the login screens, the language alone; once logged in it is in Settings. */}
           {!session && <LanguageSwitcher />}
         </div>

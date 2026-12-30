@@ -35,6 +35,8 @@ let snapshot: Snapshot = {
   progress: null,
 };
 const listeners = new Set<() => void>();
+/** The version the user has been told about since the app started. */
+let announcedVersion: string | null = null;
 
 function update(next: Partial<Snapshot>) {
   snapshot = { ...snapshot, ...next };
@@ -58,6 +60,15 @@ export async function checkForUpdate(): Promise<UpdateStatus> {
   const status = await invoke<UpdateStatus>("check_for_update");
   update({ status });
   return status;
+}
+
+/** Whether the user still has to be told about a new version: once each. A forced one takes over the window instead. */
+export function needsAnnouncement({ available, required }: UpdateStatus): boolean {
+  return !!available && !required && available.version !== announcedVersion;
+}
+
+export function markAnnounced(version: string) {
+  announcedVersion = version;
 }
 
 /**

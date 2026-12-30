@@ -3438,6 +3438,9 @@ fn may_download_speech_model(session: &Session, caller: Caller) -> Result<(), Me
 async fn phone_request(host: &BridgeHost, phone: &phone_bridge::Phone, id: u64, request: phone_channel::FromPhone) -> Result<(), Message> {
     use phone_channel::FromPhone;
     let app = &host.0;
+    if app.state::<AuthState>().updates.is_required() {
+        return Err(Message::new(update::REQUIRED_ERROR));
+    }
     let caller = Caller::Phone(phone);
     match &request {
         FromPhone::NewConversation => return phone_new_conversation(host, phone),
