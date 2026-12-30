@@ -17,6 +17,9 @@
 // ~/.tauri/dental-updater.key; its public half is plugins.updater.pubkey in
 // src-tauri/tauri.conf.json. Keep the private key safe and backed up: installed
 // apps accept only updates signed with it.
+//
+// To publish from the admin panel instead, choose the one file in <root>/build/upload:
+// the same installer with its release.json attached (see attachRelease).
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -34,6 +37,9 @@ const outputDir = path.join(root, "build");
 // The release for the updater: what the server's UPDATES_DIR holds.
 const updateDir = path.join(outputDir, "update");
 const releaseFile = path.join(updateDir, "release.json");
+const uploadDir = path.join(outputDir, "upload");
+// The last bytes of the file for the admin panel, which reads the same format.
+const RELEASE_MARKER = "DENTAL-RELEASE-1";
 const DEFAULT_SIGNING_KEY = path.join(homedir(), ".tauri", "dental-updater.key");
 // Updater platform names (Tauri's {{target}}-{{arch}}).
 const UPDATER_ARCH = { x64: "x86_64", arm64: "aarch64", ia32: "i686" };
@@ -139,6 +145,14 @@ function copyInstallers(installers, productName) {
   }
 }
 
+// The installer, the release description, its length in bytes (32 bits, little-endian), the marker.
+function attachRelease(installer, description) {
+  const release = Buffer.from(description);
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(release.length);
+  return Buffer.concat([installer, release, length, Buffer.from(RELEASE_MARKER)]);
+}
+
 async function askYesNo(prompt) {
   for (;;) {
     const answer = (await ask(`${prompt} [y/N]: `)).toLowerCase();
@@ -225,8 +239,13 @@ if (!isTestBuild) {
     pubDate: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     platforms: { [platform]: { file: updateFile, signature: readFileSync(`${updateInstaller}.sig`, "utf8").trim() } },
   };
-  writeFileSync(releaseFile, JSON.stringify(release, null, 2) + "\n");
+  const description = JSON.stringify(release, null, 2) + "\n";
+  writeFileSync(releaseFile, description);
+  mkdirSync(uploadDir);
+  const uploadFile = path.join(uploadDir, updateFile);
+  writeFileSync(uploadFile, attachRelease(readFileSync(updateInstaller), description));
   console.log(`Update:    ${updateDir} (copy its files to the server's UPDATES_DIR to publish)`);
+  console.log(`Panel:     ${uploadFile} (the one file to choose in the admin panel)`);
   console.log(
     minimumVersion
       ? `Forced:    versions older than ${minimumVersion} must update before they keep working.`
