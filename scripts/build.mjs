@@ -14,7 +14,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-const INSTALLER_NAME = "DevOps Assistant";
 // MSI product versions cannot go beyond these.
 const MAX_MAJOR = 255;
 const MAX_MINOR = 255;
@@ -110,7 +109,7 @@ if (!signingKey) {
 // The previous release's forced minimum stays in force unless this one raises it.
 const previousRelease = existsSync(releaseFile) ? JSON.parse(readFileSync(releaseFile, "utf8")) : null;
 
-const { version: currentVersion } = JSON.parse(readFileSync(path.join(tauriDir, "tauri.conf.json"), "utf8"));
+const { version: currentVersion, productName } = JSON.parse(readFileSync(path.join(tauriDir, "tauri.conf.json"), "utf8"));
 console.log(`Current version: ${currentVersion}\nPress Enter to accept the value in brackets.\n`);
 const version = await askVersion(currentVersion.split(".").map(Number));
 const forced = await askYesNo("Force this update (older versions stop working until they update)?");
@@ -157,7 +156,7 @@ mkdirSync(updateDir, { recursive: true });
 
 console.log("");
 for (const installer of installers) {
-  const destination = path.join(outputDir, `${INSTALLER_NAME}${path.extname(installer)}`);
+  const destination = path.join(outputDir, `${productName}${path.extname(installer)}`);
   copyFileSync(installer, destination);
   console.log(`Installer: ${destination}`);
 }
