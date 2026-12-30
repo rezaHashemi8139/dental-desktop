@@ -35,6 +35,10 @@
     ],
     "createUpdaterArtifacts": true,
     "windows": {
+      "wix": {
+        "bannerPath": "windows/msi-banner.bmp",
+        "dialogImagePath": "windows/msi-dialog.bmp"
+      },
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "installerHooks": "windows/installer-hooks.nsh"
