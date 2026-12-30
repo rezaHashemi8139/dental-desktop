@@ -662,6 +662,35 @@ const MIGRATIONS: &[Migration] = &[
     // 45: what a phone says of itself (phone_keys.rs), to recognize it and to show it to its colleague. Checks the columns
     // first, as 41 does.
     Migration::Code(phone_about_columns),
+    // 46: the clinic's other computers this one makes its data the same as over the local network (lan_share.rs),
+    // and what that needs to know (lan_sync.rs). Local only. IF NOT EXISTS, so that running it again adds nothing.
+    Migration::Sql("CREATE TABLE IF NOT EXISTS lan_shares (
+        installation_id BLOB PRIMARY KEY,   -- the other computer
+        computer_name   TEXT NOT NULL,
+        accepted        INTEGER NOT NULL,   -- 1: may share; 0: declined
+        decided_by      BLOB NOT NULL,      -- server user id (users.id) of who decided
+        decided_at      INTEGER NOT NULL,   -- unix milliseconds
+        mark            TEXT,               -- the same on both computers while their common versions are (lan_sync.rs)
+        last_synced_at  INTEGER NOT NULL DEFAULT 0  -- unix seconds; 0: never
+    );
+    CREATE TABLE IF NOT EXISTS lan_base (                 -- the last version of each record both computers had
+        installation_id BLOB NOT NULL,
+        table_name      TEXT NOT NULL,
+        row_key         TEXT NOT NULL,      -- the record's primary key, a JSON array
+        hash            TEXT NOT NULL,
+        data            TEXT NOT NULL,      -- the record, JSON
+        PRIMARY KEY (installation_id, table_name, row_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS lan_conflicts (            -- fields changed differently on both computers
+        installation_id BLOB NOT NULL,
+        table_name      TEXT NOT NULL,
+        row_key         TEXT NOT NULL,
+        field           TEXT NOT NULL,      -- a column; '' for the whole record
+        mine            TEXT NOT NULL,      -- JSON
+        theirs          TEXT NOT NULL,      -- JSON
+        keep_mine       INTEGER,            -- what a colleague chose; NULL until then
+        PRIMARY KEY (installation_id, table_name, row_key, field)
+    ) WITHOUT ROWID;"),
 ];
 
 fn phone_about_columns(db: &Connection) -> rusqlite::Result<()> {
@@ -848,6 +877,9 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "ai_messages",
     "ai_actions",
     "phone_keys",
+    "lan_shares",
+    "lan_base",
+    "lan_conflicts",
 ];
 
 /// The schema version this app writes: how many migrations it has.

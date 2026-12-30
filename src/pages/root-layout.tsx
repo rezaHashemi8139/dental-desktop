@@ -11,6 +11,8 @@ import { DemoDialog } from "@/components/demo-dialog";
 import { DemoIndicator } from "@/components/demo-indicator";
 import { GuideButton } from "@/components/guide-button";
 import { HeaderClock } from "@/components/header-clock";
+import { LanConflictIndicator } from "@/components/lan-conflict-indicator";
+import { LanShareOffer } from "@/components/lan-share-offer";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { LoginLockoutScreen } from "@/components/login-lockout-screen";
 import { PhoneIndicator } from "@/components/phone-indicator";
@@ -61,6 +63,7 @@ export function RootLayout() {
             <DemoIndicator />
           ) : (
             <>
+              <LanConflictIndicator />
               <SyncIndicator />
               <ConnectivityIndicator />
             </>
@@ -87,6 +90,7 @@ export function RootLayout() {
       </main>
       <BirthdayConfetti />
       <ReminderToast />
+      {!demo.active && !update.required && <LanShareOffer />}
     </div>
   );
 }

@@ -64,7 +64,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /expenses/invoices/$invoiceId │ one invoice: items, payments, history
  * /expenses/colleagues │ payments to colleagues: salaries, advances, bonuses, doctors' shares
  * /suppliers   │ suppliers and collaborators, shared with other clinics (never anything financial)
- * /database    │ backups and clearing the clinic database
+ * /database    │ backups and clearing the clinic database, and keeping it the same on the clinic's computers
  * /phones      │ the user's own phones: first and last connection, removing one
  * /employees   │ everyone who works or worked at the clinic: employment status, history, ending and restarting
  * /roles       │ roles, their permissions, and who has which

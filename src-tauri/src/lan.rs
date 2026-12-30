@@ -13,7 +13,8 @@
 //!   of the same clinic it finds, and keeps it alive.
 //!
 //! An announcement carries only the clinic and installation ids and a port: names are
-//! exchanged inside the channel, after both sides proved who they are. At logout
+//! exchanged inside the channel, after both sides proved who they are. The channel also carries
+//! the shared database (lan_share.rs), for as long as this service runs. At logout
 //! everything stops at once, so nobody can reach the user here any more.
 //!
 //! Nothing here depends on the operating system or the kind of network: plain UDP
@@ -24,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use sysinfo::Networks;
 
 use crate::lan_channel::{self, Channel, Expectations, Frame, Receiver, Sender};
+use crate::lan_share::Hello;
+use crate::lan_sync;
 use crate::peer_identity::{self, PeerIdentity};
 use crate::proto::{PeerCertificate, SignedPeerCertificate};
 
@@ -58,6 +61,8 @@ const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// A channel silent this long (three pings missed) is closed.
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the other computer may take to answer a question about the shared database.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the background threads check whether to stop.
 const POLL: Duration = Duration::from_millis(250);
 /// Of two installations that found each other, the one with the smaller id connects;
@@ -84,17 +89,31 @@ pub struct Colleague {
 pub struct Wanted {
     pub identity: PeerIdentity,
     pub locked: bool,
+    /// What this computer says about sharing its database (lan_share.rs).
+    pub share: Hello,
     /// The session's time (unix seconds): peers' certificates must not have expired.
     pub now: i64,
 }
 
 type Notify = Arc<dyn Fn(Vec<Colleague>) + Send + Sync>;
+/// Answers what the installation (its id) asks about the shared database.
+type Answer = Arc<dyn Fn(&[u8], lan_sync::Request) -> lan_sync::Reply + Send + Sync>;
+
+/// Another computer of the clinic with an open channel that can share its database (lan_share.rs).
+#[derive(Debug, Clone)]
+pub struct Computer {
+    pub installation_id: Vec<u8>,
+    /// Who is logged in there.
+    pub full_name: String,
+    pub hello: Hello,
+}
 
 /// The service, for the whole app: runs while `apply` is given what to run as.
 pub struct Lan {
     data_dir: PathBuf,
     signing_public_key: [u8; 32],
     notify: Notify,
+    answer: Answer,
     running: Mutex<Option<Running>>,
 }
 
@@ -104,9 +123,15 @@ struct Running {
 }
 
 impl Lan {
-    /// `notify` gets the colleagues whenever they change, unless the session is locked.
-    pub fn new(data_dir: PathBuf, signing_public_key: [u8; 32], notify: impl Fn(Vec<Colleague>) + Send + Sync + 'static) -> Self {
-        Self { data_dir, signing_public_key, notify: Arc::new(notify), running: Mutex::new(None) }
+    /// `notify` gets the colleagues whenever they change, unless the session is locked;
+    /// `answer` gets what other computers ask about the shared database.
+    pub fn new(
+        data_dir: PathBuf,
+        signing_public_key: [u8; 32],
+        notify: impl Fn(Vec<Colleague>) + Send + Sync + 'static,
+        answer: impl Fn(&[u8], lan_sync::Request) -> lan_sync::Reply + Send + Sync + 'static,
+    ) -> Self {
+        Self { data_dir, signing_public_key, notify: Arc::new(notify), answer: Arc::new(answer), running: Mutex::new(None) }
     }
 
     /// Starts, updates or stops the service to match the open session (None: stop).
@@ -125,7 +150,7 @@ impl Lan {
         if let Some(old) = running.take() {
             old.stop();
         }
-        match Running::start(&self.data_dir, self.signing_public_key, Arc::clone(&self.notify), wanted) {
+        match Running::start(&self.data_dir, self.signing_public_key, Arc::clone(&self.notify), Arc::clone(&self.answer), wanted) {
             Ok(started) => *running = Some(started),
             Err(e) => eprintln!("LAN messaging not started: {e}"),
         }
@@ -135,10 +160,22 @@ impl Lan {
     pub fn colleagues(&self) -> Vec<Colleague> {
         self.running.lock().unwrap().as_ref().map(|r| r.shared.colleagues()).unwrap_or_default()
     }
+
+    /// The computers connected now that can share their database, and this one's id (empty when not running).
+    pub fn computers(&self) -> (Vec<u8>, Vec<Computer>) {
+        self.running.lock().unwrap().as_ref().map(|r| (r.shared.installation_id.clone(), r.shared.computers())).unwrap_or_default()
+    }
+
+    /// Asks `installation` something about the shared database and waits for the answer.
+    /// One question at a time (lib.rs asks from one thread).
+    pub fn ask(&self, installation: &[u8], request: lan_sync::Request) -> Result<lan_sync::Reply, lan_sync::Stop> {
+        let shared = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.shared));
+        shared.and_then(|shared| shared.ask(installation, request)).ok_or_else(|| lan_sync::Stop::Peer("no answer".into()))
+    }
 }
 
 impl Running {
-    fn start(data_dir: &Path, signing_public_key: [u8; 32], notify: Notify, wanted: Wanted) -> std::io::Result<Self> {
+    fn start(data_dir: &Path, signing_public_key: [u8; 32], notify: Notify, answer: Answer, wanted: Wanted) -> std::io::Result<Self> {
         let listener = TcpListener::bind(LISTEN_ON).or_else(|_| TcpListener::bind((LISTEN_ON.0, 0)))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -156,6 +193,7 @@ impl Running {
             user_id: certificate.user_id.clone(),
             port,
             locked: AtomicBool::new(wanted.locked),
+            share: RwLock::new(wanted.share),
             now: AtomicI64::new(wanted.now),
             me: RwLock::new(wanted.identity),
             peers: Mutex::new(HashMap::new()),
@@ -163,8 +201,10 @@ impl Running {
             first_seen: Mutex::new(HashMap::new()),
             handshakes: AtomicUsize::new(0),
             next_channel: AtomicU64::new(0),
+            next_question: AtomicU64::new(0),
             remembered: Mutex::new(Remembered::load(data_dir)),
             notify,
+            answer,
         });
 
         let mut threads = Vec::new();
@@ -203,6 +243,9 @@ struct Peer {
     /// Whether this installation opened the channel.
     initiated_here: bool,
     sender: Arc<Mutex<Sender>>,
+    share: Option<Hello>,
+    /// Who waits for the answer to which question (`Shared::ask`).
+    waiting: Option<(u64, mpsc::Sender<lan_sync::Reply>)>,
 }
 
 /// A connection attempt in progress.
@@ -221,6 +264,7 @@ struct Shared {
     /// The TCP port of channels here.
     port: u16,
     locked: AtomicBool,
+    share: RwLock<Hello>,
     now: AtomicI64,
     me: RwLock<PeerIdentity>,
     /// By installation id.
@@ -230,8 +274,10 @@ struct Shared {
     first_seen: Mutex<HashMap<Vec<u8>, Instant>>,
     handshakes: AtomicUsize,
     next_channel: AtomicU64,
+    next_question: AtomicU64,
     remembered: Mutex<Remembered>,
     notify: Notify,
+    answer: Answer,
 }
 
 impl Shared {
@@ -254,9 +300,55 @@ impl Shared {
             *self.me.write().unwrap() = wanted.identity;
             self.send_all(&Frame::Certificate { signed });
         }
-        if self.locked.swap(wanted.locked, Ordering::Relaxed) != wanted.locked {
-            self.send_all(&Frame::Status { locked: wanted.locked });
+        let lock_changed = self.locked.swap(wanted.locked, Ordering::Relaxed) != wanted.locked;
+        let share_changed = *self.share.read().unwrap() != wanted.share;
+        if share_changed {
+            *self.share.write().unwrap() = wanted.share;
+        }
+        if lock_changed || share_changed {
+            self.send_all(&self.status());
+        }
+        if lock_changed {
             self.changed();
+        }
+    }
+
+    fn status(&self) -> Frame {
+        Frame::Status { locked: self.locked.load(Ordering::Relaxed), share: Some(self.share.read().unwrap().clone()) }
+    }
+
+    fn computers(&self) -> Vec<Computer> {
+        let peers = self.peers.lock().unwrap();
+        let mut computers: Vec<_> = peers
+            .iter()
+            .filter_map(|(id, peer)| {
+                Some(Computer { installation_id: id.clone(), full_name: peer.certificate.full_name.clone(), hello: peer.share.clone()? })
+            })
+            .collect();
+        computers.sort_by(|a, b| a.installation_id.cmp(&b.installation_id));
+        computers
+    }
+
+    /// None if the installation is not connected, or gives no answer in `ANSWER_TIMEOUT`.
+    fn ask(&self, installation: &[u8], request: lan_sync::Request) -> Option<lan_sync::Reply> {
+        let id = self.next_question.fetch_add(1, Ordering::Relaxed);
+        let (answered, answer) = mpsc::channel();
+        let sender = {
+            let mut peers = self.peers.lock().unwrap();
+            let peer = peers.get_mut(installation).filter(|peer| peer.share.is_some())?;
+            peer.waiting = Some((id, answered));
+            Arc::clone(&peer.sender)
+        };
+        self.send(&sender, &Frame::Request { id, request });
+        // The channel's end drops the peer and with it `answered`, which ends the wait too.
+        answer.recv_timeout(ANSWER_TIMEOUT).ok()
+    }
+
+    fn send(&self, sender: &Mutex<Sender>, frame: &Frame) {
+        let mut sender = sender.lock().unwrap();
+        if sender.send(frame).is_err() {
+            // Its receiving thread notices and removes the peer.
+            sender.shutdown();
         }
     }
 
@@ -283,11 +375,7 @@ impl Shared {
     fn send_all(&self, frame: &Frame) {
         let senders: Vec<_> = self.peers.lock().unwrap().values().map(|peer| Arc::clone(&peer.sender)).collect();
         for sender in senders {
-            let mut sender = sender.lock().unwrap();
-            if sender.send(frame).is_err() {
-                // Its receiving thread notices and removes the peer.
-                sender.shutdown();
-            }
+            self.send(&sender, frame);
         }
     }
 
@@ -433,11 +521,11 @@ impl Shared {
     /// Runs the handshake on a new connection and keeps the channel if it succeeds.
     fn open(self: &Arc<Self>, stream: TcpStream, initiated_here: bool, address: SocketAddr) {
         let me = self.me.read().unwrap().clone();
-        let first = Frame::Status { locked: self.locked.load(Ordering::Relaxed) };
+        let first = self.status();
         match lan_channel::open(stream, initiated_here, &me, &self.expectations(), &first) {
-            Ok((channel, Frame::Status { locked })) => {
+            Ok((channel, Frame::Status { locked, share })) => {
                 self.remembered.lock().unwrap().add(address);
-                self.keep(channel, locked, initiated_here);
+                self.keep(channel, locked, share, initiated_here);
             }
             Ok((channel, _)) => channel.sender.shutdown(),
             Err(e) => eprintln!("LAN: no channel with {address}: {e}"),
@@ -446,7 +534,7 @@ impl Shared {
 
     /// Keeps a new channel. With two channels to one installation (both sides
     /// connected at once), both sides keep the one the smaller id opened.
-    fn keep(self: &Arc<Self>, channel: Channel, locked: bool, initiated_here: bool) {
+    fn keep(self: &Arc<Self>, channel: Channel, locked: bool, share: Option<Hello>, initiated_here: bool) {
         let Channel { peer: certificate, sender, receiver } = channel;
         let installation = certificate.installation_id.clone();
         let smaller_here = self.installation_id < installation;
@@ -467,7 +555,7 @@ impl Shared {
             }
             peers.insert(
                 installation.clone(),
-                Peer { channel: id, certificate, locked, initiated_here, sender: Arc::new(Mutex::new(sender)) },
+                Peer { channel: id, certificate, locked, initiated_here, sender: Arc::new(Mutex::new(sender)), share, waiting: None },
             );
         }
         self.first_seen.lock().unwrap().remove(&installation);
@@ -479,9 +567,26 @@ impl Shared {
     /// Handles a channel's frames until it ends, then forgets the peer.
     fn receive_frames(&self, installation: Vec<u8>, channel: u64, mut receiver: Receiver) {
         while let Ok(frame) = receiver.receive(SILENCE_LIMIT) {
-            let shown = !matches!(frame, Frame::Ping);
+            let shown = matches!(frame, Frame::Status { .. } | Frame::Certificate { .. });
             let handled = match frame {
-                Frame::Status { locked } => self.with_peer(&installation, channel, |peer| peer.locked = locked),
+                Frame::Status { locked, share } => self.with_peer(&installation, channel, |peer| {
+                    peer.locked = locked;
+                    peer.share = share;
+                }),
+                Frame::Request { id, request } => {
+                    let mut sender = None;
+                    let current = self.with_peer(&installation, channel, |peer| sender = Some(Arc::clone(&peer.sender)));
+                    if let Some(sender) = sender.filter(|_| !self.stopped()) {
+                        self.send(&sender, &Frame::Reply { id, reply: (self.answer)(&installation, request) });
+                    }
+                    current
+                }
+                Frame::Reply { id, reply } => self.with_peer(&installation, channel, |peer| {
+                    // An answer that comes too late has nobody waiting for it.
+                    if let Some((_, answered)) = peer.waiting.take_if(|(asked, _)| *asked == id) {
+                        let _ = answered.send(reply);
+                    }
+                }),
                 Frame::Certificate { signed } => self.renew_peer(&installation, channel, &signed),
                 Frame::Ping => true,
             };
@@ -686,6 +791,10 @@ mod tests {
     use super::*;
     use crate::lan_channel::tests::{identity, server_key, CLINIC};
 
+    fn refusing() -> Answer {
+        Arc::new(|_, _| lan_sync::Reply::Refused)
+    }
+
     fn certificate(user: u8, name: &str) -> PeerCertificate {
         PeerCertificate { user_id: vec![user; 16], full_name: name.into(), ..Default::default() }
     }
@@ -702,10 +811,10 @@ mod tests {
     #[test]
     fn beacons_round_trip() {
         let (server, public) = server_key();
-        let wanted = Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, now: 1000 };
+        let wanted = Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, share: Hello::default(), now: 1000 };
         let dir = std::env::temp_dir().join(format!("dental-lan-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let running = Running::start(&dir, public, Arc::new(|_| {}), wanted).unwrap();
+        let running = Running::start(&dir, public, Arc::new(|_| {}), refusing(), wanted).unwrap();
         let beacon = running.shared.beacon(ANNOUNCE);
         let parsed = parse_beacon(&beacon).unwrap();
         assert_eq!((parsed.kind, parsed.clinic_id, parsed.installation_id), (ANNOUNCE, CLINIC.as_slice(), [1u8; 16].as_slice()));
@@ -722,8 +831,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let lists = Arc::new(Mutex::new(Vec::new()));
         let notified = Arc::clone(&lists);
-        let lan = Lan::new(dir.clone(), public, move |colleagues| notified.lock().unwrap().push(colleagues));
-        lan.apply(Some(Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, now: 1000 }));
+        let lan = Lan::new(dir.clone(), public, move |colleagues| notified.lock().unwrap().push(colleagues), |_, _| lan_sync::Reply::Refused);
+        lan.apply(Some(Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, share: Hello::default(), now: 1000 }));
         assert!(lists.lock().unwrap().is_empty());
         lan.apply(None);
         assert_eq!(*lists.lock().unwrap(), [Vec::<Colleague>::new()]);
@@ -738,6 +847,46 @@ mod tests {
         assert_eq!(subnet_broadcast(Ipv4Addr::new(10, 1, 2, 3), 0), Ipv4Addr::BROADCAST);
     }
 
+    /// The whole way: two databases become the same over a real, encrypted channel.
+    #[test]
+    fn databases_become_the_same_over_a_channel() {
+        let (server, public) = server_key();
+        let dir = std::env::temp_dir().join(format!("dental-lan-share-pair-{}", std::process::id()));
+        let start = |id: u8, answer: Answer| {
+            let own = dir.join(id.to_string());
+            std::fs::create_dir_all(&own).unwrap();
+            let wanted = Wanted { identity: identity(&server, CLINIC, id, id, 2000), locked: false, share: Hello::default(), now: 1000 };
+            Running::start(&own, public, Arc::new(|_| {}), answer, wanted).unwrap()
+        };
+        let (here, there) = (lan_sync::tests::Side::new("channel-a", [2; 16]), lan_sync::tests::Side::new("channel-b", [1; 16]));
+        (1..=3).for_each(|id| here.payment(id, 1000.5));
+        (4..=5).for_each(|id| there.payment(id, 2000.0));
+        let there = Arc::new(Mutex::new(there));
+        let answering = Arc::clone(&there);
+        let a = start(1, refusing());
+        let b = start(2, Arc::new(move |peer, request| {
+            let side = answering.lock().unwrap();
+            let reply = lan_sync::answer(&side.db, 1, &mut side.cache.borrow_mut(), peer, request);
+            reply.unwrap()
+        }));
+        let address = SocketAddr::from(([127, 0, 0, 1], b.shared.port));
+        a.shared.connect(Attempt::Address(address), address);
+        let until = Instant::now() + Duration::from_secs(10);
+        while a.shared.computers().is_empty() {
+            assert!(Instant::now() < until, "timed out");
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        let ask = |request| a.shared.ask(&[2; 16], request).ok_or_else(|| lan_sync::Stop::Peer("no answer".into()));
+        assert_eq!(lan_sync::lead(&here, &mut here.cache.borrow_mut(), &[2; 16], &ask).unwrap(), 2);
+        const PAYMENTS: &str = "SELECT count(*) || ' ' || sum(amount) FROM patient_payments";
+        assert_eq!(here.text(PAYMENTS), "5 7001.5");
+        assert_eq!(there.lock().unwrap().text(PAYMENTS), "5 7001.5");
+        a.stop();
+        b.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Two installations of the clinic, both on this computer, find each other over
     /// loopback through remembered addresses, see each other's lock, and forget each
     /// other once one stops.
@@ -748,8 +897,8 @@ mod tests {
         let (dir_a, dir_b) = (dir.join("a"), dir.join("b"));
         std::fs::create_dir_all(&dir_a).unwrap();
         std::fs::create_dir_all(&dir_b).unwrap();
-        let a = Running::start(&dir_a, public, Arc::new(|_| {}), Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, now: 1000 }).unwrap();
-        let b = Running::start(&dir_b, public, Arc::new(|_| {}), Wanted { identity: identity(&server, CLINIC, 2, 20, 2000), locked: true, now: 1000 }).unwrap();
+        let a = Running::start(&dir_a, public, Arc::new(|_| {}), refusing(), Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, share: Hello::default(), now: 1000 }).unwrap();
+        let b = Running::start(&dir_b, public, Arc::new(|_| {}), refusing(), Wanted { identity: identity(&server, CLINIC, 2, 20, 2000), locked: true, share: Hello::default(), now: 1000 }).unwrap();
         a.shared.connect(Attempt::Address(SocketAddr::from(([127, 0, 0, 1], b.shared.port))), SocketAddr::from(([127, 0, 0, 1], b.shared.port)));
 
         let wait_for = |check: &dyn Fn() -> bool| {
@@ -763,9 +912,14 @@ mod tests {
         assert_eq!(a.shared.colleagues()[0], Colleague { user_id: hex::encode([20; 16]), full_name: "User 20".into(), locked: true });
         assert_eq!(b.shared.colleagues()[0].full_name, "User 10");
 
-        let unlocked = Wanted { identity: b.shared.me.read().unwrap().clone(), locked: false, now: 1000 };
+        let unlocked = Wanted { identity: b.shared.me.read().unwrap().clone(), locked: false, share: Hello::default(), now: 1000 };
         b.shared.update(unlocked);
         wait_for(&|| a.shared.colleagues().first().is_some_and(|c| !c.locked));
+
+        // About the shared database: asked over the channel, answered by the other side.
+        assert_eq!(a.shared.computers()[0].installation_id, [2; 16]);
+        assert_eq!(a.shared.ask(&[2; 16], lan_sync::Request::Digests), Some(lan_sync::Reply::Refused));
+        assert_eq!(a.shared.ask(&[3; 16], lan_sync::Request::Digests), None, "not connected");
 
         b.stop();
         wait_for(&|| a.shared.colleagues().is_empty());

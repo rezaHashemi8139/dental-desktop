@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useSession } from "@/auth/store";
 import type { SyncState } from "@/lib/patients";
-import { useSyncStatus } from "@/lib/sync";
+import { useDataRevision } from "@/lib/sync";
 
 /**
  * Patients' appointments with this clinic (src-tauri/src/appointments.rs): booked
@@ -88,7 +88,7 @@ export interface AppointmentRange {
 export function useAppointments(range: AppointmentRange | null): Appointment[] | undefined {
   const session = useSession();
   const current = useAppointmentsRevision();
-  const { lastSyncedAt } = useSyncStatus();
+  const dataRevision = useDataRevision();
   const usable = !!session && !session.locked && !session.billing;
   const key = usable && range ? `${session.userId}/${range.from}/${range.to}/${range.patientId ?? ""}` : "";
   const [result, setResult] = useState<{ key: string; appointments: Appointment[] } | null>(null);
@@ -104,7 +104,7 @@ export function useAppointments(range: AppointmentRange | null): Appointment[] |
       active = false;
     };
     // `key` stands for the session and range; a new revision or sync reads them again.
-  }, [key, current, lastSyncedAt]);
+  }, [key, current, dataRevision]);
 
   // The previous range's appointments are not shown for the new one.
   return result && result.key === key ? result.appointments : undefined;

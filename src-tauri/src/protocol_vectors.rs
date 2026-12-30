@@ -205,8 +205,8 @@ fn lan_handshake() {
             let me = identity([5; 32], 1, 10);
             let expect = Expectations { signing_public_key: &server_public, clinic_id: &[7; 16], installation_id: &[1; 16], now: NOW };
             let (mut channel, first) =
-                lan_channel::open(theirs, !bare_side_connects, &me, &expect, &Frame::Status { locked: true }).unwrap();
-            assert_eq!(first, Frame::Status { locked: false });
+                lan_channel::open(theirs, !bare_side_connects, &me, &expect, &Frame::Status { locked: true, share: None }).unwrap();
+            assert_eq!(first, Frame::Status { locked: false, share: None });
             assert_eq!(channel.peer.username, "user20");
             assert_eq!(channel.receiver.receive(HANDSHAKE_TIMEOUT).unwrap(), Frame::Ping);
         });

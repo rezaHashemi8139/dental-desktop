@@ -7,7 +7,7 @@ import { can } from "@/auth/store";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import type { LocalUser, Treatment } from "@/lib/patients";
 import type { PaymentList } from "@/lib/payments";
-import { useSyncStatus } from "@/lib/sync";
+import { useDataRevision } from "@/lib/sync";
 import type { TreatmentFeeList } from "@/lib/treatment-fees";
 import { cn } from "@/lib/utils";
 import { OWED_CLASS, PAID_CLASS, type MoneyTotal } from "@/components/expense-parts";
@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button";
 export function usePatientData<T>(load: () => Promise<T>) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<RustMessage | null>(null);
-  const { lastSyncedAt } = useSyncStatus();
+  const dataRevision = useDataRevision();
 
   const reload = useCallback(async () => {
     try {
@@ -37,7 +37,7 @@ export function usePatientData<T>(load: () => Promise<T>) {
 
   useEffect(() => {
     void reload();
-  }, [reload, lastSyncedAt]);
+  }, [reload, dataRevision]);
 
   return { data, error, reload };
 }

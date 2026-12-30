@@ -7,7 +7,7 @@ import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/messag
 import { supplierBalances, type SupplierBalance } from "@/lib/invoices";
 import { usePageSize } from "@/lib/page-size";
 import { deleteSupplier, supplierPage, type Supplier, type SupplierPage } from "@/lib/suppliers";
-import { useSyncStatus } from "@/lib/sync";
+import { useDataRevision } from "@/lib/sync";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { OWED_CLASS } from "@/components/expense-parts";
@@ -48,7 +48,7 @@ export function SuppliersPage() {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [version, setVersion] = useState(0);
   // Read again after each sync: the server may have refused a supplier, or another clinic changed one.
-  const { lastSyncedAt } = useSyncStatus();
+  const dataRevision = useDataRevision();
   const seeBalances = can(session, "expenses.view");
   // The query last searched: only typing waits before searching, turning a page does not.
   const searched = useRef(query);
@@ -80,7 +80,7 @@ export function SuppliersPage() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, page, pageSize, seeBalances, lastSyncedAt, version]);
+  }, [query, page, pageSize, seeBalances, dataRevision, version]);
 
   if (!session) return null;
   const manage = can(session, "suppliers.manage");

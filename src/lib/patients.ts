@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { PersonIdentityInput } from "@/auth/setup";
 import { atLocalTime, localIsoDate } from "@/i18n/calendar";
 import { nextIsoDay } from "@/lib/reminders";
-import { useSyncStatus } from "@/lib/sync";
+import { useDataRevision } from "@/lib/sync";
 import type { FeeInput } from "@/lib/treatment-fees";
 
 /**
@@ -241,7 +241,7 @@ export function listLocalUsers(): Promise<LocalUser[]> {
 /** This computer's copy of the staff, read again when the user `userId` changes and after each sync; none while it is undefined. */
 export function useLocalUsers(userId: string | undefined): LocalUser[] {
   const [users, setUsers] = useState<LocalUser[]>([]);
-  const { lastSyncedAt } = useSyncStatus();
+  const dataRevision = useDataRevision();
   useEffect(() => {
     if (!userId) return;
     let current = true;
@@ -252,7 +252,7 @@ export function useLocalUsers(userId: string | undefined): LocalUser[] {
     return () => {
       current = false;
     };
-  }, [userId, lastSyncedAt]);
+  }, [userId, dataRevision]);
   return users;
 }
 

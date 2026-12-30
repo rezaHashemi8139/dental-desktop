@@ -32,6 +32,8 @@ mod invoices;
 mod lan;
 mod lan_channel;
 mod lan_setting;
+mod lan_share;
+mod lan_sync;
 mod languages;
 mod localdb;
 mod lockdown;
@@ -105,6 +107,8 @@ const ACCESS_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_sec
 /// How often the LAN service is matched to the session (`watch_lan`), besides at once
 /// at logout, lock and unlock.
 const LAN_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often the clinic's computers that share their database compare it (`watch_lan_share`).
+const LAN_SHARE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The current login, if any. Only one user is logged in at a time.
 struct AuthState {
@@ -133,6 +137,8 @@ struct AuthState {
     updates: update::Updates,
     /// Colleagues on the local network (lan.rs): runs as the session's user (`refresh_lan`).
     lan: lan::Lan,
+    /// For answering other computers about the shared database (`answer_lan`).
+    lan_answers: Mutex<lan_sync::Cache>,
     /// The phone app's link to the session (phone_bridge.rs), started at setup (`start_phone_bridge`);
     /// None if it could not listen.
     phone: std::sync::OnceLock<phone_bridge::PhoneBridge>,
@@ -2975,7 +2981,8 @@ fn refresh_lan(state: &AuthState) {
         {
             return None;
         }
-        Some(lan::Wanted { identity: session.peer()?.clone(), locked: session.info.locked, now: session.now_unix() })
+        let share = lan_share::hello(&session.db).inspect_err(|e| eprintln!("LAN sharing not read: {e}")).ok()?;
+        Some(lan::Wanted { identity: session.peer()?.clone(), locked: session.info.locked, share, now: session.now_unix() })
     });
     state.lan.apply(wanted);
     // The phone bridge follows the same moments (lock, unlock, logout, every second).
@@ -3016,6 +3023,150 @@ fn lan_enabled(state: State<'_, AuthState>) -> Result<bool, Message> {
 fn set_lan_enabled(state: State<'_, AuthState>, enabled: bool) -> Result<(), Message> {
     with_session(&state, |session| lan_setting::set_enabled(&session.db, &session.info, enabled))?;
     refresh_lan(&state);
+    Ok(())
+}
+
+// --- Sharing the database on the local network (lan_share.rs, lan_sync.rs) ---
+
+/// The open session's database for a round with `peer`, locked or not (sync goes on too), while the
+/// session and its data stay the ones the round started with and `peer` stays accepted.
+struct SharedDatabase<'a> {
+    state: &'a AuthState,
+    epoch: u64,
+    peer: &'a [u8],
+}
+
+impl lan_sync::Database for SharedDatabase<'_> {
+    fn with<T>(&self, work: impl FnOnce(&rusqlite::Connection, u64) -> rusqlite::Result<T>) -> Result<T, lan_sync::Stop> {
+        let guard = self.state.session.lock().unwrap();
+        let session = guard.as_ref().filter(|session| session.data_epoch() == self.epoch).ok_or(lan_sync::Stop::Session)?;
+        if !lan_share::is_accepted(&session.db, self.peer)? {
+            return Err(lan_sync::Stop::Session);
+        }
+        Ok(work(&session.db, self.epoch)?)
+    }
+}
+
+/// Every `LAN_SHARE_INTERVAL`: makes the database the same as those of the computers this one leads.
+fn watch_lan_share(app: AppHandle) {
+    let spawned = std::thread::Builder::new().name("lan-share".into()).spawn(move || {
+        let mut cache = lan_sync::Cache::default();
+        loop {
+            std::thread::sleep(LAN_SHARE_INTERVAL);
+            share_on_lan(&app, &mut cache);
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("LAN sharing not started: {e}");
+    }
+}
+
+fn share_on_lan(app: &AppHandle, cache: &mut lan_sync::Cache) {
+    let state = app.state::<AuthState>();
+    let (me, online) = state.lan.computers();
+    let ready = state
+        .session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|session| Some((session.data_epoch(), lan_share::led_from_here(&session.db, &me, online).ok()?)));
+    let Some((epoch, led)) = ready else { return };
+    for computer in led {
+        let peer = &computer.installation_id;
+        let before = lan_conflicts_waiting(&state);
+        let ask = |request| state.lan.ask(peer, request);
+        let changed = match lan_sync::lead(&SharedDatabase { state: &state, epoch, peer }, cache, peer, &ask) {
+            Ok(changed) => changed > 0,
+            Err(lan_sync::Stop::Session) => return,
+            Err(e) => {
+                eprintln!("LAN sharing with {} stopped: {e}", computer.hello.computer_name);
+                false
+            }
+        };
+        lan_shared(app, changed, before != lan_conflicts_waiting(&state));
+    }
+}
+
+/// Answers what `peer`, which leads the round, asks about the shared database.
+fn answer_lan(app: &AppHandle, peer: &[u8], request: lan_sync::Request) -> lan_sync::Reply {
+    let state = app.state::<AuthState>();
+    let before = lan_conflicts_waiting(&state);
+    let reply = {
+        let guard = state.session.lock().unwrap();
+        let Some(session) = guard.as_ref().filter(|session| lan_share::is_accepted(&session.db, peer).unwrap_or(false)) else {
+            return lan_sync::Reply::Refused;
+        };
+        lan_sync::answer(&session.db, session.data_epoch(), &mut state.lan_answers.lock().unwrap(), peer, request)
+    };
+    let reply = reply.unwrap_or_else(|e| {
+        eprintln!("LAN sharing: a request was not answered: {e}");
+        lan_sync::Reply::Refused
+    });
+    let changed = matches!(reply, lan_sync::Reply::Applied { changed } if changed > 0);
+    lan_shared(app, changed, before != lan_conflicts_waiting(&state));
+    reply
+}
+
+fn lan_conflicts_waiting(state: &AuthState) -> i64 {
+    state.session.lock().unwrap().as_ref().and_then(|session| lan_share::waiting(&session.db).ok()).unwrap_or(0)
+}
+
+/// After a step of a round: the pages show what came (`changed`), and the server gets it.
+fn lan_shared(app: &AppHandle, changed: bool, conflicts_changed: bool) {
+    if changed || conflicts_changed {
+        let _ = app.emit(lan_share::EVENT, changed);
+    }
+    if changed {
+        request_sync(app);
+    }
+}
+
+/// The clinic's other computers and whether this one shares its database with them.
+#[tauri::command]
+fn lan_share_computers(state: State<'_, AuthState>) -> Result<Vec<lan_share::SharedComputer>, Message> {
+    let (me, online) = state.lan.computers();
+    with_permission(&state, roles::DATABASE_SHARE, |session| lan_share::computers(&session.db, &session.info, &me, &online))
+}
+
+/// Accepts or declines sharing the database with another computer; the other one learns it at once.
+#[tauri::command]
+fn decide_lan_share(app: AppHandle, state: State<'_, AuthState>, installation_id: String, accept: bool) -> Result<(), Message> {
+    refuse_in_demo(&state)?;
+    let (_, online) = state.lan.computers();
+    with_permission(&state, roles::DATABASE_SHARE, |session| {
+        lan_share::decide(&session.db, &session.info, &installation_id, &online, accept)
+    })?;
+    refresh_lan(&state);
+    let _ = app.emit(lan_share::EVENT, false);
+    Ok(())
+}
+
+/// How many conflicts wait for a choice; everyone may know that.
+#[tauri::command]
+fn lan_conflict_count(state: State<'_, AuthState>) -> Result<i64, Message> {
+    with_session(&state, |session| lan_share::waiting(&session.db))
+}
+
+#[tauri::command]
+fn lan_conflicts(state: State<'_, AuthState>) -> Result<Vec<lan_share::ShownConflict>, Message> {
+    with_permission(&state, roles::DATABASE_CONFLICTS, |session| lan_share::conflicts(&session.db, &session.info))
+}
+
+/// Keeps this computer's value of a conflict or takes the other's; the next round applies it on both.
+#[tauri::command]
+fn choose_lan_conflict(
+    app: AppHandle,
+    state: State<'_, AuthState>,
+    installation_id: String,
+    table: String,
+    key: String,
+    field: String,
+    keep_mine: bool,
+) -> Result<(), Message> {
+    with_permission(&state, roles::DATABASE_CONFLICTS, |session| {
+        lan_share::choose(&session.db, &session.info, &installation_id, &table, &key, &field, keep_mine)
+    })?;
+    let _ = app.emit(lan_share::EVENT, false);
     Ok(())
 }
 
@@ -3886,14 +4037,18 @@ pub fn run() {
             let watcher = Watcher::new(api.clone());
             let assistant_server = assistant_server::Link::new(assistant_server::server(&api));
             let ctx = Context::new(data_dir.clone(), api);
-            let handle = app.handle().clone();
-            let lan = lan::Lan::new(data_dir.clone(), ctx.signing_public_key, move |colleagues| {
+            let (handle, answering) = (app.handle().clone(), app.handle().clone());
+            let notify = move |colleagues| {
                 let _ = handle.emit(lan::EVENT, colleagues);
-            });
+                let _ = handle.emit(lan_share::EVENT, false);
+            };
+            let answer = move |peer: &[u8], request| answer_lan(&answering, peer, request);
+            let lan = lan::Lan::new(data_dir.clone(), ctx.signing_public_key, notify, answer);
             app.manage(AuthState {
                 updates: update::Updates::new(&data_dir),
                 ctx,
                 lan,
+                lan_answers: Mutex::default(),
                 watcher: Arc::clone(&watcher),
                 session: Mutex::new(None),
                 billing: Mutex::new(None),
@@ -3911,6 +4066,7 @@ pub fn run() {
             watcher.start(move |status, changed| on_connectivity(&handle, status, changed));
             watch_access_expiry(app.handle().clone());
             watch_lan(app.handle().clone());
+            watch_lan_share(app.handle().clone());
             start_phone_bridge(app.handle());
             caps_lock::watch(app.handle().clone());
 
@@ -4086,6 +4242,11 @@ pub fn run() {
             lan_colleagues,
             lan_enabled,
             set_lan_enabled,
+            lan_share_computers,
+            decide_lan_share,
+            lan_conflict_count,
+            lan_conflicts,
+            choose_lan_conflict,
             languages::get_language_catalog,
             languages::list_installed_languages,
             languages::install_language,

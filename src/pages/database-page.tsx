@@ -1,19 +1,30 @@
 import { useState } from "react";
-import { ArchiveRestoreIcon, ChevronRightIcon, DatabaseBackupIcon, ShieldAlertIcon, Trash2Icon, type LucideIcon } from "lucide-react";
+import {
+  ArchiveRestoreIcon,
+  ChevronRightIcon,
+  DatabaseBackupIcon,
+  GitCompareArrowsIcon,
+  NetworkIcon,
+  ShieldAlertIcon,
+  Trash2Icon,
+  type LucideIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, useSession } from "@/auth/store";
 import { cn } from "@/lib/utils";
 import { ClearDatabaseDialog } from "@/components/clear-database-dialog";
 import { ExportDatabaseDialog } from "@/components/export-database-dialog";
+import { LanConflictsDialog } from "@/components/lan-conflicts-dialog";
+import { LanShareDialog } from "@/components/lan-share-dialog";
 import { RestoreDatabaseDialog } from "@/components/restore-database-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-type DatabaseDialog = "export" | "restore" | "clear";
+type DatabaseDialog = "export" | "restore" | "share" | "conflicts" | "clear";
 
 /**
  * /database: everything done to the clinic database as a whole: back it up,
- * restore it, clear it. Each option opens its own dialog.
+ * restore it, keep it the same as the clinic's other computers', clear it. Each option opens its own dialog.
  */
 export function DatabasePage() {
   const { t } = useTranslation();
@@ -22,11 +33,13 @@ export function DatabasePage() {
   // The app layout leaves for /login when there is no session.
   if (!session) return null;
 
-  // Each action needs its own permission (checked again in src-tauri/src/backup.rs);
+  // Each action needs its own permission (checked again in src-tauri/src/backup.rs and lan_share.rs);
   // the ones the role lacks show disabled, with the reason.
   const allowed = {
     export: can(session, "database.backup"),
     restore: can(session, "database.restore"),
+    share: can(session, "database.share"),
+    conflicts: can(session, "database.conflicts"),
     clear: can(session, "database.clear"),
   };
   const dialogProps = (name: DatabaseDialog) => ({
@@ -41,7 +54,7 @@ export function DatabasePage() {
         <CardDescription>{t("database.description")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {!(allowed.export && allowed.restore && allowed.clear) && (
+        {!Object.values(allowed).every(Boolean) && (
           <Alert>
             <ShieldAlertIcon />
             <AlertDescription>{t("database.errors.notAllowed")}</AlertDescription>
@@ -63,6 +76,20 @@ export function DatabasePage() {
             onClick={() => setDialog("restore")}
           />
           <DatabaseOption
+            icon={NetworkIcon}
+            title={t("lanShare.title")}
+            summary={t("lanShare.summary")}
+            disabled={!allowed.share}
+            onClick={() => setDialog("share")}
+          />
+          <DatabaseOption
+            icon={GitCompareArrowsIcon}
+            title={t("lanShare.conflicts.title")}
+            summary={t("lanShare.conflicts.summary")}
+            disabled={!allowed.conflicts}
+            onClick={() => setDialog("conflicts")}
+          />
+          <DatabaseOption
             icon={Trash2Icon}
             title={t("database.clear.title")}
             summary={t("database.clear.summary")}
@@ -75,6 +102,8 @@ export function DatabasePage() {
 
       <ExportDatabaseDialog {...dialogProps("export")} />
       <RestoreDatabaseDialog {...dialogProps("restore")} />
+      <LanShareDialog {...dialogProps("share")} />
+      <LanConflictsDialog {...dialogProps("conflicts")} />
       <ClearDatabaseDialog {...dialogProps("clear")} username={session.username} />
     </Card>
   );

@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 /// Shared with the phone app: the frames and their errors.
 pub use phone_protocol::frames::{read_frame, write_frame, ChannelError, Result, MAX_FRAME};
 
+use crate::lan_share::Hello;
+use crate::lan_sync;
 use crate::peer_identity::{self, PeerIdentity};
 use crate::proto::{PeerCertificate, SignedPeerCertificate};
 use crate::secure::{self, ChannelCipher, KeyPair};
@@ -46,11 +48,20 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Frame {
     /// The sender's state: the first frame each side sends, and again whenever it changes.
-    Status { locked: bool },
+    Status {
+        locked: bool,
+        /// About sharing the database (lan_share.rs); none from a version that cannot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        share: Option<Hello>,
+    },
     /// The sender's renewed certificate (SignedPeerCertificate, protobuf).
     Certificate { signed: Vec<u8> },
     /// Keeps a quiet channel alive (see lan.rs).
     Ping,
+    /// Asks something about the shared database (lan_sync.rs). Only sent to a peer that sent `share`.
+    Request { id: u64, request: lan_sync::Request },
+    /// The answer to the request with this id.
+    Reply { id: u64, reply: lan_sync::Reply },
 }
 
 /// What a peer's certificate must match: this clinic, another installation, not expired.
@@ -271,10 +282,10 @@ pub mod tests {
         let address = listener.local_addr().unwrap();
         let responder = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            open(stream, false, &b, &expectations(&public, &b), &Frame::Status { locked: true })
+            open(stream, false, &b, &expectations(&public, &b), &Frame::Status { locked: true, share: None })
         });
         let stream = TcpStream::connect(address).unwrap();
-        let initiated = open(stream, true, &a, &expectations(&public, &a), &Frame::Status { locked: false });
+        let initiated = open(stream, true, &a, &expectations(&public, &a), &Frame::Status { locked: false, share: None });
         (initiated, responder.join().unwrap())
     }
 
@@ -285,15 +296,15 @@ pub mod tests {
         let (initiated, accepted) = connect(public, a, b);
         let (mut initiated, first_from_b) = initiated.unwrap();
         let (mut accepted, first_from_a) = accepted.unwrap();
-        assert_eq!(first_from_b, Frame::Status { locked: true });
-        assert_eq!(first_from_a, Frame::Status { locked: false });
+        assert_eq!(first_from_b, Frame::Status { locked: true, share: None });
+        assert_eq!(first_from_a, Frame::Status { locked: false, share: None });
         assert_eq!(initiated.peer.user_id, vec![20; 16]);
         assert_eq!(accepted.peer.full_name, "User 10");
 
         initiated.sender.send(&Frame::Ping).unwrap();
         assert_eq!(accepted.receiver.receive(HANDSHAKE_TIMEOUT).unwrap(), Frame::Ping);
-        accepted.sender.send(&Frame::Status { locked: false }).unwrap();
-        assert_eq!(initiated.receiver.receive(HANDSHAKE_TIMEOUT).unwrap(), Frame::Status { locked: false });
+        accepted.sender.send(&Frame::Status { locked: false, share: None }).unwrap();
+        assert_eq!(initiated.receiver.receive(HANDSHAKE_TIMEOUT).unwrap(), Frame::Status { locked: false, share: None });
     }
 
     #[test]

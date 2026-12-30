@@ -22,6 +22,8 @@ export interface SyncStatus {
 }
 
 let status: SyncStatus = { state: "offline", pending: 0, rejected: 0, lastSyncedAt: 0, error: null };
+/** How often records came from another computer on the local network (src-tauri/src/lan_sync.rs). */
+let lanChanges = 0;
 const listeners = new Set<() => void>();
 
 function set(next: SyncStatus) {
@@ -37,6 +39,11 @@ function subscribe(listener: () => void) {
 /** Call once at startup. */
 export async function initSync(): Promise<void> {
   await listen<SyncStatus>("sync", (event) => set(event.payload));
+  await listen<boolean>("lan-share", (event) => {
+    if (!event.payload) return;
+    lanChanges += 1;
+    listeners.forEach((listener) => listener());
+  });
   await refreshSyncStatus();
 }
 
@@ -52,4 +59,9 @@ export function syncNow(): Promise<void> {
 
 export function useSyncStatus(): SyncStatus {
   return useSyncExternalStore(subscribe, () => status);
+}
+
+/** Changes whenever other computers' records may have come, from the server or the local network. */
+export function useDataRevision(): string {
+  return useSyncExternalStore(subscribe, () => `${status.lastSyncedAt}/${lanChanges}`);
 }

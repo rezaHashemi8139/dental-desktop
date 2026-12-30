@@ -601,7 +601,9 @@ mod tests {
         assert_eq!(error.key, "errors.fileSystem");
         unchanged("target folder");
 
-        // The copy breaks off half way: the last page of the database is damaged.
+        // The copy breaks off half way: the last page of the database, one of a long text, is damaged.
+        db.execute("INSERT INTO reminders (id, user_id, day, text, created_at, updated_at) VALUES (x'01', x'02', '', ?1, 1, 1)", ["x".repeat(50_000)])
+            .unwrap();
         drop(db);
         let mut bytes = fs::read(&path).unwrap();
         let end = bytes.len();

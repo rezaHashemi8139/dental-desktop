@@ -63,7 +63,9 @@ export type Permission =
   | "settings.clinic"
   | "database.backup"
   | "database.restore"
-  | "database.clear";
+  | "database.clear"
+  | "database.share"
+  | "database.conflicts";
 
 type GroupOf<P> = P extends `${infer G}.${string}` ? G : never;
 /** The part of the app a permission belongs to. */
@@ -76,7 +78,7 @@ export const COLLEAGUE_PAYMENTS_PERMISSIONS: Permission[] = ["colleaguePayments.
 /** Each opens the expenses pages: the clinic's expenses, or payments to colleagues. */
 export const EXPENSES_SECTION_PERMISSIONS: Permission[] = ["expenses.view", ...COLLEAGUE_PAYMENTS_PERMISSIONS];
 /** Each opens the database page, with its own action. */
-export const DATABASE_PERMISSIONS: Permission[] = ["database.backup", "database.restore", "database.clear"];
+export const DATABASE_PERMISSIONS: Permission[] = ["database.backup", "database.restore", "database.clear", "database.share", "database.conflicts"];
 
 export const MANAGER_ROLE = "manager";
 export const STAFF_ROLE = "staff";

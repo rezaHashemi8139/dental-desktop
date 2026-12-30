@@ -93,6 +93,10 @@ pub const SETTINGS_CLINIC: &str = "settings.clinic";
 pub const DATABASE_BACKUP: &str = "database.backup";
 pub const DATABASE_RESTORE: &str = "database.restore";
 pub const DATABASE_CLEAR: &str = "database.clear";
+/// Letting another computer of the clinic share this one's data over the local network (lan_share.rs).
+pub const DATABASE_SHARE: &str = "database.share";
+/// Seeing what was changed differently on two computers, financial data included, and choosing (lan_share.rs).
+pub const DATABASE_CONFLICTS: &str = "database.conflicts";
 
 /// One permission and the permissions it is no use without (e.g. recording a
 /// payment needs seeing them): a role that has it has those too.
@@ -171,6 +175,8 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(DATABASE_BACKUP, &[]),
     permission(DATABASE_RESTORE, &[]),
     permission(DATABASE_CLEAR, &[]),
+    permission(DATABASE_SHARE, &[]),
+    permission(DATABASE_CONFLICTS, &[]),
 ];
 
 /// A ready-made set of permissions to start a role from: named and described by

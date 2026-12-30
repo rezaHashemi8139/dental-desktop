@@ -24,7 +24,7 @@ import {
 } from "@/lib/patients";
 import { useAppointmentsRevision } from "@/lib/appointments";
 import { usePageSize } from "@/lib/page-size";
-import { useSyncStatus } from "@/lib/sync";
+import { useDataRevision } from "@/lib/sync";
 import { AppointmentDialog } from "@/components/appointment-dialog";
 import { ListPagination } from "@/components/list-pagination";
 import { PatientDialog } from "@/components/patient-dialog";
@@ -81,7 +81,7 @@ export function PatientsPage() {
   // The doctors an appointment can be booked with.
   const users = useLocalUsers(can(session, "appointments.create") ? session?.userId : undefined);
   // Read again after each sync: other computers may have added or changed patients.
-  const { lastSyncedAt } = useSyncStatus();
+  const dataRevision = useDataRevision();
   // And after booking an appointment from a row: today's come first.
   const appointmentsRevision = useAppointmentsRevision();
   // And after recording a payment from a row: it may settle a debt.
@@ -115,7 +115,7 @@ export function PatientsPage() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, page, pageSize, lastSyncedAt, appointmentsRevision, paymentsRevision]);
+  }, [query, page, pageSize, dataRevision, appointmentsRevision, paymentsRevision]);
 
   return (
     <Card className="w-full max-w-5xl">
