@@ -1,5 +1,5 @@
-// Prevents additional console window on Windows in release, DO NOT REMOVE!!
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// No console window on Windows in installed builds, debug ones too: only `pnpm start` has one. DO NOT REMOVE!!
+#![cfg_attr(not(dev), windows_subsystem = "windows")]
 
 fn main() {
     dental_lib::run()
