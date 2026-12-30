@@ -109,9 +109,9 @@ List both folders below each time.
 1. Add the key and Persian text to `src/locales/fa.json`.
 2. Add the translated value under the same key to every other file in
    `../dental-server/internal/languages/files/`.
-3. Run `pnpm sync-locales`: it copies `fa.json` to the server, aligns key order, removes stale keys and raises
+3. Run `node scripts/sync-locales.mjs`: it copies `fa.json` to the server, aligns key order, removes stale keys and raises
    `version` on changed files so installed copies update.
-4. Run `pnpm sync-locales --check` and confirm it exits 0 (no missing keys, no placeholder mismatches).
+4. Run `node scripts/sync-locales.mjs --check` and confirm it exits 0 (no missing keys, no placeholder mismatches).
 
 ## Permissions for Every New Feature
 

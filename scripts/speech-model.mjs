@@ -1,4 +1,4 @@
-// `pnpm speech-model [folder]`: puts the Persian speech model into the folder the server offers it from, its
+// `node scripts/speech-model.mjs [folder]`: puts the Persian speech model into the folder the server offers it from, its
 // UPDATES_DIR (default: ../dental-server/updates), with speech.json, which describes it (dental-server's
 // internal/releases/speech.go). Apps then ask their user to download it (src-tauri/src/speech_model.rs).
 //

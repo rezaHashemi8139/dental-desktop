@@ -65,7 +65,7 @@ export function RootLayout() {
               <ConnectivityIndicator />
             </>
           )}
-          {!session && !demo.active && !update.required && <DemoDialog />}
+          {!session && demo.available && !demo.active && !update.required && <DemoDialog />}
           {/* Only while logged in (not on the login or lock screen). */}
           {loggedIn && !session.billing && !update.required && <GuideButton />}
           {loggedIn && <ThemeSwitcher />}

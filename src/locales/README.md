@@ -50,7 +50,7 @@ Rules:
 ## For developers
 
 - `fa.json` is the reference: new keys are added there first, and TypeScript checks every `t("...")` call against it.
-  Then run `pnpm sync-locales`: it copies `fa.json` to `dental-server/internal/languages/files/`, aligns the other
+  Then run `node scripts/sync-locales.mjs`: it copies `fa.json` to `dental-server/internal/languages/files/`, aligns the other
   languages there with it (key order, removed keys, `version`) and lists the keys you still have to translate.
 - Use text in components with `const { t } = useTranslation();` then `t("section.key")`.
 - Values with variables: `"hello": "Hello {{name}}"` → `t("hello", { name })`.

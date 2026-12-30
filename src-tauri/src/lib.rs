@@ -2352,10 +2352,10 @@ async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, pa
 
 // --- Demo mode (demo.rs) ----------------------------------------------------
 
-/// Whether the app is in demo mode, and the account it is tried with.
+/// Whether the app has demo mode and is in it, and the account it is tried with.
 #[tauri::command]
 fn demo_status(state: State<'_, AuthState>) -> demo::DemoStatus {
-    demo::DemoStatus { active: state.ctx.in_demo(), username: demo::USERNAME, password: demo::PASSWORD }
+    demo::DemoStatus::new(state.ctx.in_demo())
 }
 
 /// Starts demo mode with an invented clinic around today; only while nobody is logged in.

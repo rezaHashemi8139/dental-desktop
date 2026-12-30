@@ -160,7 +160,7 @@ mod tests {
         std::fs::remove_file(&files.model).unwrap();
     }
 
-    /// With the real model, which `pnpm speech-model` puts beside the server; `DENTAL_SPEECH_WAV` is a
+    /// With the real model, which `node scripts/speech-model.mjs` puts beside the server; `DENTAL_SPEECH_WAV` is a
     /// recording in the form `Clip::samples` reads.
     ///
     ///   cargo test --lib speech -- --ignored --nocapture

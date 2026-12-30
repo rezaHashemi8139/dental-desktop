@@ -6,7 +6,7 @@ import type { TreatmentFee } from "@/lib/treatment-fees";
  * Rules of the patient page (src/pages/patient-page.tsx) that need no React:
  * the order of its work sections, which alert titles may be cut, how the closed
  * alerts row is fitted, and the patient's financial entries as one list.
- * Kept free of runtime imports so `pnpm test` can run them with Node alone.
+ * Kept free of runtime imports so `node --test` can run them with Node alone.
  */
 
 /** Rows per page of the patient page's lists until the user picks another number (D-015); shorter lists show no pager. */

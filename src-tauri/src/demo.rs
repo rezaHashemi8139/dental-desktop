@@ -18,6 +18,8 @@ use crate::proto::PeerCertificate;
 use crate::secure::KeyPair;
 use crate::{clock, localdb, roles, secure};
 
+/// Whether this build has demo mode: not if DENTAL_NO_DEMO is set when building (`pnpm build:no-demo`).
+const AVAILABLE: bool = option_env!("DENTAL_NO_DEMO").is_none();
 /// What would reach beyond the demo is refused with this.
 pub const NOT_AVAILABLE: &str = "demo.errors.notAvailable";
 
@@ -33,9 +35,16 @@ fn internal(details: impl std::fmt::Display) -> Message {
 
 #[derive(Serialize)]
 pub struct DemoStatus {
-    pub active: bool,
-    pub username: &'static str,
-    pub password: &'static str,
+    available: bool,
+    active: bool,
+    username: &'static str,
+    password: &'static str,
+}
+
+impl DemoStatus {
+    pub fn new(active: bool) -> Self {
+        Self { available: AVAILABLE, active, username: USERNAME, password: PASSWORD }
+    }
 }
 
 /// The demo's clinic.
@@ -52,6 +61,9 @@ pub struct Demo(Mutex<Option<Clinic>>);
 impl Demo {
     /// Makes a new clinic from `sample`, with records around `now` (unix milliseconds).
     pub fn start(&self, sample: &Sample, now: i64) -> Result<(), Message> {
+        if !AVAILABLE {
+            return Err(Message::new(NOT_AVAILABLE));
+        }
         let uri = format!("file:demo-{}?mode=memory&cache=shared", hex::encode(*secure::random_bytes::<16>()));
         let db = open(&uri)?;
         localdb::migrate(&db).map_err(internal)?;

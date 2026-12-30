@@ -1,5 +1,5 @@
 // Asks for the next app version, saves it in the project, builds the app and
-// copies the installers into <root>/build.
+// copies the installers into <root>/build. `pnpm build:no-demo` leaves demo mode out.
 //
 // It also writes <root>/build/update: the signed release for the app's built-in
 // updater. Copy that folder's files to the server's UPDATES_DIR to publish it
@@ -37,6 +37,7 @@ const versionFiles = [
   [path.join(tauriDir, "Cargo.toml"), /^(version = ")[^"]+(")/m],
 ];
 const cargoLock = path.join(tauriDir, "Cargo.lock");
+const withoutDemo = process.argv.includes("--no-demo");
 
 const rl = createInterface({ input: process.stdin });
 const lines = rl[Symbol.asyncIterator]();
@@ -131,7 +132,7 @@ function fail(message, exitCode = 1) {
 for (const [file, pattern] of versionFiles) {
   writeFileSync(file, readFileSync(file, "utf8").replace(pattern, `$1${version}$2`));
 }
-console.log(`\nBuilding version ${version}...\n`);
+console.log(`\nBuilding version ${version}${withoutDemo ? " without demo mode" : ""}...\n`);
 
 const { status } = spawnSync("pnpm exec tauri build", {
   cwd: root,
@@ -139,6 +140,7 @@ const { status } = spawnSync("pnpm exec tauri build", {
   shell: true,
   env: {
     ...process.env,
+    ...(withoutDemo && { DENTAL_NO_DEMO: "1" }),
     TAURI_SIGNING_PRIVATE_KEY: signingKey,
     TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
   },

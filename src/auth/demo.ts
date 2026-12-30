@@ -7,12 +7,14 @@ import { t } from "i18next";
  * this computer's own data. It is entered while nobody is logged in, and tried with the account given here.
  */
 export interface DemoStatus {
+  /** False in builds made without demo mode. */
+  available: boolean;
   active: boolean;
   username: string;
   password: string;
 }
 
-let status: DemoStatus = { active: false, username: "", password: "" };
+let status: DemoStatus = { available: false, active: false, username: "", password: "" };
 /** The guide starts by itself once in each demo. */
 let guidePending = false;
 const listeners = new Set<() => void>();

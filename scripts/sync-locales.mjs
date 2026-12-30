@@ -1,7 +1,7 @@
 // Keeps the server's downloadable languages in line with the built-in Persian file.
 //
-//   pnpm sync-locales            update the server files
-//   pnpm sync-locales --check    only report; exits 1 if anything is out of sync
+//   node scripts/sync-locales.mjs            update the server files
+//   node scripts/sync-locales.mjs --check    only report; exits 1 if anything is out of sync
 //
 // `src/locales/fa.json` is the reference. In `dental-server/internal/languages/files`:
 // - fa.json becomes a copy of it, `_meta` included (except `version`);
