@@ -26,6 +26,27 @@
   ${EndIf}
 !macroend
 
+; Before anything is removed: says what happens to the clinic database, which Tauri's
+; uninstaller deletes only if "Delete the application data" is checked. Financial records are
+; never sent to the server (LOCAL_ONLY_TABLES in localdb.rs), so deleting them is final.
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+  ${AndIf} $PassiveMode <> 1
+  ${AndIfNot} ${Silent}
+  ${AndIf} ${FileExists} "$APPDATA\${BUNDLEID}\clinic.db"
+    ${If} $DeleteAppDataCheckboxState = 1
+      MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "WARNING: the whole clinic database on this computer will be deleted.$\r$\n$\r$\nPayments, expenses and other financial records are stored only on this computer. Without a backup they cannot be recovered. Changes not yet sent to the server are lost too.$\r$\n$\r$\nDelete the database?$\r$\n$\r$\nYes: remove the app and delete the database$\r$\nNo: remove the app and keep the database$\r$\nCancel: remove nothing" IDYES database_decided IDNO keep_database
+      Quit
+      keep_database:
+      StrCpy $DeleteAppDataCheckboxState 0
+      database_decided:
+    ${Else}
+      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "The clinic database will NOT be deleted. It stays on this computer and is used again if you reinstall the app.$\r$\n$\r$\nOK: remove the app and keep the database$\r$\nCancel: remove nothing" IDOK +2
+      Quit
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
   ${AndIfNot} ${Silent}
