@@ -1,0 +1,8 @@
+{
+  "productName": "Dental Smart Management Demo",
+  "mainBinaryName": "dental-demo",
+  "identifier": "com.dental.smart.management.demo",
+  "bundle": {
+    "createUpdaterArtifacts": false
+  }
+}

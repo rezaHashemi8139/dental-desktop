@@ -39,7 +39,7 @@ requestAnimationFrame(() =>
 // Connectivity, updates and syncing are followed from the start, so no change is
 // missed, and a forced update or a login lockout still running shows at once.
 // The clocks start on the system time and switch to the network time when it answers.
-Promise.all([initI18n(), loadSession(), initConnectivity(), initUpdates(), initSpeechModel(), initSync(), initLoginLockout(), initDemo()]).then(() => {
+Promise.all([initI18n(), loadSession(), initConnectivity(), initUpdates(), initSpeechModel(), initSync(), initLoginLockout()]).then(initDemo).then(() => {
   // The settings of a login still open from before, once the languages are known.
   switchUser(getSession()?.userId ?? null);
   initNetworkClock();

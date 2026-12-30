@@ -7,7 +7,6 @@ import { useCurrency } from "@/i18n/currency";
 import { setAssistantCurrency } from "@/lib/assistant";
 import { BirthdayConfetti } from "@/components/birthday-confetti";
 import { ConnectivityIndicator } from "@/components/connectivity-indicator";
-import { DemoDialog } from "@/components/demo-dialog";
 import { DemoIndicator } from "@/components/demo-indicator";
 import { GuideButton } from "@/components/guide-button";
 import { HeaderClock } from "@/components/header-clock";
@@ -68,7 +67,6 @@ export function RootLayout() {
               <ConnectivityIndicator />
             </>
           )}
-          {!session && demo.available && !demo.active && !update.required && <DemoDialog />}
           {/* Only while logged in (not on the login or lock screen). */}
           {loggedIn && !session.billing && !update.required && <GuideButton />}
           {loggedIn && <ThemeSwitcher />}

@@ -1,5 +1,9 @@
 // Asks for the next app version, saves it in the project, builds the app and
-// copies the installers into <root>/build. `pnpm build:no-demo` leaves demo mode out.
+// copies the installers into <root>/build.
+//
+// Beside it, it builds the demo: an app of its own (src-tauri/tauri.demo.conf.json), always in
+// demo mode (src-tauri/src/demo.rs), which can be installed next to the real one. The demo
+// never reaches a server, so it has no update.
 //
 // Settings come from the environment or <root>/.env (see .env.example). The app talks to
 // the server in DENTAL_SERVER_URL, by default the one on the same computer. Release builds
@@ -44,14 +48,18 @@ const versionFiles = [
   [path.join(tauriDir, "Cargo.toml"), /^(version = ")[^"]+(")/m],
 ];
 const cargoLock = path.join(tauriDir, "Cargo.lock");
-const withoutDemo = process.argv.includes("--no-demo");
 const envFile = path.join(root, ".env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 const serverUrl = readServerUrl(process.env.DENTAL_SERVER_URL);
 const isTestBuild = serverUrl.startsWith("http://") && !LOCAL_SERVER.test(serverUrl);
+const releaseDir = path.join(tauriDir, "target");
 // Test builds have their own folder, so that a running `pnpm start` does not lock the files.
-const targetDir = path.join(tauriDir, "target", isTestBuild ? "lan" : "");
+const targetDir = path.join(releaseDir, isTestBuild ? "lan" : "");
 const bundleDir = path.join(targetDir, isTestBuild ? "debug" : "release", "bundle");
+const demoBundleDir = path.join(releaseDir, "release", "bundle");
+const demoConfig = path.join(tauriDir, "tauri.demo.conf.json");
+// The demo keeps its clock apart from the real app's (src-tauri/src/clock.rs).
+const DEMO_REGISTRY_PATH = String.raw`Software\DentalSmartManagementDemo`;
 
 function readServerUrl(address) {
   if (!address) return `http://localhost:${DEFAULT_SERVER_PORT}`;
@@ -100,15 +108,35 @@ async function askVersion(current) {
   }
 }
 
-function findInstallers(version) {
-  return ["msi", "nsis"]
+function build(flags, env) {
+  const { status } = spawnSync(`pnpm exec tauri build ${flags}`, {
+    cwd: root,
+    stdio: "inherit",
+    shell: true,
+    env: { ...process.env, ...env },
+  });
+  if (status !== 0) fail("Build failed.", status ?? 1);
+}
+
+function findInstallers(bundleDir, productName, version) {
+  const installers = ["msi", "nsis"]
     .map((target) => path.join(bundleDir, target))
     .filter((dir) => existsSync(dir))
     .flatMap((dir) =>
       readdirSync(dir)
-        .filter((name) => /\.(msi|exe)$/.test(name) && name.includes(`_${version}_`))
+        .filter((name) => /\.(msi|exe)$/.test(name) && name.startsWith(`${productName}_${version}_`))
         .map((name) => path.join(dir, name)),
     );
+  if (installers.length === 0) fail(`No installers of ${productName} found for version ${version} in ${bundleDir}.`);
+  return installers;
+}
+
+function copyInstallers(installers, productName) {
+  for (const installer of installers) {
+    const destination = path.join(outputDir, `${productName}${path.extname(installer)}`);
+    copyFileSync(installer, destination);
+    console.log(`Installer: ${destination}`);
+  }
 }
 
 async function askYesNo(prompt) {
@@ -133,6 +161,7 @@ if (!signingKey) {
 const previousRelease = existsSync(releaseFile) ? JSON.parse(readFileSync(releaseFile, "utf8")) : null;
 
 const { version: currentVersion, productName } = JSON.parse(readFileSync(path.join(tauriDir, "tauri.conf.json"), "utf8"));
+const { productName: demoName } = JSON.parse(readFileSync(demoConfig, "utf8"));
 console.log(`Server: ${serverUrl}${isTestBuild ? " (test build)" : ""}\nCurrent version: ${currentVersion}\nPress Enter to accept the value in brackets.\n`);
 const version = await askVersion(currentVersion.split(".").map(Number));
 const forced = !isTestBuild && (await askYesNo("Force this update (older versions stop working until they update)?"));
@@ -154,39 +183,35 @@ function fail(message, exitCode = 1) {
 for (const [file, pattern] of versionFiles) {
   writeFileSync(file, readFileSync(file, "utf8").replace(pattern, `$1${version}$2`));
 }
-console.log(`\nBuilding version ${version}${withoutDemo ? " without demo mode" : ""}...\n`);
+console.log(`\nBuilding version ${version}...\n`);
 
-const { status } = spawnSync(`pnpm exec tauri build${isTestBuild ? " --debug" : ""}`, {
-  cwd: root,
-  stdio: "inherit",
-  shell: true,
-  env: {
-    ...process.env,
-    ...(withoutDemo && { DENTAL_NO_DEMO: "1" }),
-    DENTAL_SERVER_URL: serverUrl,
-    CARGO_TARGET_DIR: targetDir,
-    TAURI_SIGNING_PRIVATE_KEY: signingKey,
-    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
-  },
+build(isTestBuild ? "--debug" : "", {
+  DENTAL_SERVER_URL: serverUrl,
+  CARGO_TARGET_DIR: targetDir,
+  TAURI_SIGNING_PRIVATE_KEY: signingKey,
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
 });
-if (status !== 0) fail("Build failed.", status ?? 1);
-
-const installers = findInstallers(version);
-if (installers.length === 0) fail(`No installers found for version ${version} in ${bundleDir}.`);
+const installers = findInstallers(bundleDir, productName, version);
 // The updater installs the NSIS setup (.exe), signed next to it as .exe.sig.
 const updateInstaller = installers.find((file) => file.endsWith(".exe") && existsSync(`${file}.sig`));
 if (!updateInstaller) fail(`No signed NSIS installer (.exe + .exe.sig) found for version ${version}.`);
+
+console.log("\nBuilding the demo...\n");
+build(`--config "${demoConfig}"`, {
+  DENTAL_DEMO: "1",
+  DENTAL_SERVER_URL: `http://localhost:${DEFAULT_SERVER_PORT}`,
+  DENTAL_REGISTRY_PATH: DEMO_REGISTRY_PATH,
+  CARGO_TARGET_DIR: releaseDir,
+});
+const demoInstallers = findInstallers(demoBundleDir, demoName, version);
 
 // A test build leaves the last release for the updater alone.
 if (!isTestBuild) rmSync(outputDir, { recursive: true, force: true });
 mkdirSync(outputDir, { recursive: true });
 
 console.log("");
-for (const installer of installers) {
-  const destination = path.join(outputDir, `${productName}${path.extname(installer)}`);
-  copyFileSync(installer, destination);
-  console.log(`Installer: ${destination}`);
-}
+copyInstallers(installers, productName);
+copyInstallers(demoInstallers, demoName);
 
 if (!isTestBuild) {
   mkdirSync(updateDir);

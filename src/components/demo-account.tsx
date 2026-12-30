@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useDemo } from "@/auth/demo";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
-/** The ready-made account demo mode is tried with. */
+/** The ready-made account the demo is tried with. */
 export function DemoAccount() {
   const { t } = useTranslation();
   const { username, password } = useDemo();

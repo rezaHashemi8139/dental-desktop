@@ -2358,46 +2358,22 @@ async fn login(app: AppHandle, state: State<'_, AuthState>, username: String, pa
 
 // --- Demo mode (demo.rs) ----------------------------------------------------
 
-/// Whether the app has demo mode and is in it, and the account it is tried with.
+/// Whether the app is the demo, and the account it is tried with.
 #[tauri::command]
 fn demo_status(state: State<'_, AuthState>) -> demo::DemoStatus {
     demo::DemoStatus::new(state.ctx.in_demo())
 }
 
-/// Starts demo mode with an invented clinic around today; only while nobody is logged in.
+/// Makes the demo's invented clinic around today; only in the demo, while nobody is logged in.
 #[tauri::command]
-async fn enter_demo(app: AppHandle, state: State<'_, AuthState>, sample: demo_sample::Sample) -> Result<(), Message> {
+async fn enter_demo(state: State<'_, AuthState>, sample: demo_sample::Sample) -> Result<(), Message> {
     let Ok(_busy) = state.busy.try_lock() else {
         return Err(Message::new("auth.errors.busy"));
     };
-    if state.session.lock().unwrap().is_some() || state.billing.lock().unwrap().is_some() {
+    if !state.ctx.in_demo() || state.session.lock().unwrap().is_some() {
         return Err(Message::new(demo::NOT_AVAILABLE));
     }
-    state.demo.start(&sample, clock::now_millis())?;
-    switch_demo(&app, &state, true).await;
-    Ok(())
-}
-
-/// Ends demo mode: its clinic is gone, and the app works with the server and its own database again.
-#[tauri::command]
-async fn leave_demo(app: AppHandle, state: State<'_, AuthState>) -> Result<(), Message> {
-    let Ok(_busy) = state.busy.try_lock() else {
-        return Err(Message::new("auth.errors.busy"));
-    };
-    if !state.ctx.in_demo() {
-        return Ok(());
-    }
-    end_sessions(&state).await;
-    state.demo.end();
-    switch_demo(&app, &state, false).await;
-    Ok(())
-}
-
-/// Everyone sees at once whether the server is within reach, and which speech model is on offer.
-async fn switch_demo(app: &AppHandle, state: &AuthState, in_demo: bool) {
-    state.ctx.api.set_in_demo(in_demo);
-    state.watcher.refresh().await;
-    let _ = app.emit(speech_model::EVENT, state.speech_model.status(in_demo));
+    state.demo.start(&sample, clock::now_millis())
 }
 
 /// For what would reach beyond the demo: the server, a backup file, the clinic's own data.
@@ -4037,6 +4013,7 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let api = api::Api::new(settings::server_url(&data_dir));
+            api.set_in_demo(demo::IS_DEMO_BUILD);
             let watcher = Watcher::new(api.clone());
             let assistant_server = assistant_server::Link::new(assistant_server::server(&api));
             let ctx = Context::new(data_dir.clone(), api);
@@ -4102,7 +4079,6 @@ pub fn run() {
             sign_up,
             demo_status,
             enter_demo,
-            leave_demo,
             change_password,
             login,
             login_lockout_status,

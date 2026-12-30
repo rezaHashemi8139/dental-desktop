@@ -89,14 +89,12 @@ function useLiveMode(): ConnectionMode {
  * decoration behind the cards shows through them, as through every card.
  */
 export function AuthLayout() {
-  const demo = useDemo();
   return (
     // Its own stacking context, so the backdrop (z -10) stays above the page background.
     <div className="relative isolate flex min-w-0 flex-1">
       <AuthBackdrop />
       <PageArea>
-        {/* Entering or leaving demo mode starts it again: nothing typed or picked for the other goes on. */}
-        <AuthScreen key={String(demo.active)} />
+        <AuthScreen />
       </PageArea>
       <IntroDialog />
     </div>
