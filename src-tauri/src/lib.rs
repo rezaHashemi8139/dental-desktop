@@ -2215,6 +2215,12 @@ async fn network_time(state: State<'_, AuthState>) -> Result<Option<network_time
     Ok(correct_time(&state).await)
 }
 
+/// The country of the internet connection, for the warning about a wrong time zone; None without internet.
+#[tauri::command]
+async fn network_country() -> Option<String> {
+    network_time::country().await
+}
+
 async fn correct_time(state: &AuthState) -> Option<network_time::NetworkTime> {
     let from_internet = network_time::fetch().await;
     from_internet.or_else(|| state.watcher.server_now().map(network_time::NetworkTime::from_server))
@@ -4084,6 +4090,7 @@ pub fn run() {
             check_connectivity,
             caps_lock_state,
             network_time,
+            network_country,
             fix_system_clock,
             calendar_events,
             connection_status,

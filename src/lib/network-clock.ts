@@ -6,8 +6,8 @@ import { getConnectivity, subscribeConnectivity } from "@/auth/connectivity";
  * The correct time for the clocks in the header and on the home page. With
  * internet, it is the network time (NTP, see src-tauri/src/network_time.rs)
  * shown in the system's time zone; without it, our server's time, else the system
- * clock. Also tells whether the system clock is wrong, to warn about it and set it
- * right (src/components/system-clock-warning.tsx).
+ * clock. Also tells whether the system clock or its time zone is wrong, to warn about
+ * it (src/components/system-clock-warning.tsx).
  *
  * Display only: records keep using the system clock (Date.now() and Rust).
  * One ticker for the whole app; components read it with `useClock()`.
@@ -28,6 +28,8 @@ export interface Clock {
   systemNow: number;
   /** The latest network answer; null without internet and server. */
   network: NetworkTime | null;
+  /** The internet connection is in Iran, but the time zone of the system is another one. */
+  wrongTimeZone: boolean;
 }
 
 /** A system clock off by more than this is wrong (the header clock shows minutes). */
@@ -37,8 +39,13 @@ const CHECK_INTERVAL_MS = 15 * 60_000;
 const RETRY_INTERVAL_MS = 60_000;
 /** Between two ticks the system clock moved this much more (or less) than real time: someone changed it. */
 const JUMP_MS = 5_000;
+const IRAN = "IR";
+/** As getTimezoneOffset() gives it: UTC+03:30, all year. */
+const IRAN_OFFSET_MINUTES = -210;
 
 let network: NetworkTime | null = null;
+/** Where the internet connection is; only asked for in another time zone than Iran's. */
+let country: string | null = null;
 let snapshot: Clock = read();
 const listeners = new Set<() => void>();
 
@@ -49,7 +56,16 @@ let lastMonotonic = performance.now();
 
 function read(): Clock {
   const systemNow = Date.now();
-  return { now: systemNow + (network?.offsetMs ?? 0), systemNow, network };
+  return {
+    now: systemNow + (network?.offsetMs ?? 0),
+    systemNow,
+    network,
+    wrongTimeZone: country === IRAN && !isIranTimeZone(),
+  };
+}
+
+function isIranTimeZone(): boolean {
+  return new Date().getTimezoneOffset() === IRAN_OFFSET_MINUTES;
 }
 
 function publish() {
@@ -73,6 +89,8 @@ function check(): Promise<void> {
       console.warn("Could not get the network time:", e);
       network = null;
     }
+    // A VPN gives its own country, so the time zone is only judged without one.
+    country = isIranTimeZone() ? null : await invoke<string | null>("network_country").catch(() => null);
     publish();
     checkTimer = setTimeout(check, network ? CHECK_INTERVAL_MS : RETRY_INTERVAL_MS);
   })().finally(() => {

@@ -5,7 +5,8 @@
 //! Public NTP servers are asked first (SNTP, RFC 4330): NTP is the global time
 //! standard, and unlike HTTPS it still works when the system clock is so far off
 //! that TLS certificates look expired or not yet valid. If no NTP server answers
-//! (UDP blocked), Cloudflare's HTTPS trace endpoint is the fallback.
+//! (UDP blocked), Cloudflare's HTTPS trace endpoint is the fallback. The same endpoint
+//! tells the country of the internet connection, for the warning about a wrong time zone.
 //!
 //! The result is an offset (network time minus system time), so the frontend can
 //! keep a ticking clock without asking again every second.
@@ -25,7 +26,7 @@ const NTP_TIMEOUT: Duration = Duration::from_secs(2);
 /// Seconds from the NTP epoch (1900) to the Unix epoch (1970).
 const NTP_UNIX_OFFSET: i64 = 2_208_988_800;
 
-/// Plain text with a `ts=<unix seconds with fraction>` line.
+/// Plain text with a `ts=<unix seconds with fraction>` and a `loc=<country code>` line.
 const HTTPS_SOURCE: &str = "https://www.cloudflare.com/cdn-cgi/trace";
 const HTTPS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -143,19 +144,33 @@ fn from_ntp(bytes: &[u8]) -> Option<i64> {
     Some((seconds - NTP_UNIX_OFFSET) * 1000 + ((fraction * 1000 + (1 << 31)) >> 32))
 }
 
-/// The offset from Cloudflare's trace endpoint, measured like NTP from the middle of the round trip.
-async fn https_offset() -> Result<i64, String> {
+/// The country (ISO 3166 code) the internet connection comes from: with a VPN, the VPN's. None without internet.
+pub async fn country() -> Option<String> {
+    match trace().await {
+        Ok(body) => trace_value(&body, "loc=").map(str::to_string),
+        Err(e) => {
+            eprintln!("Country of the connection: {HTTPS_SOURCE} did not answer: {e}");
+            None
+        }
+    }
+}
+
+async fn trace() -> Result<String, String> {
     let http = reqwest::Client::builder().timeout(HTTPS_TIMEOUT).build().map_err(|e| e.to_string())?;
-    let sent = clock::now_millis();
-    let body = http
-        .get(HTTPS_SOURCE)
+    http.get(HTTPS_SOURCE)
         .send()
         .await
         .and_then(|response| response.error_for_status())
         .map_err(|e| e.to_string())?
         .text()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+/// The offset from Cloudflare's trace endpoint, measured like NTP from the middle of the round trip.
+async fn https_offset() -> Result<i64, String> {
+    let sent = clock::now_millis();
+    let body = trace().await?;
     let received = clock::now_millis();
     let server = parse_trace_time(&body).ok_or("no time in the answer")?;
     Ok(server - (sent + received) / 2)
@@ -163,8 +178,12 @@ async fn https_offset() -> Result<i64, String> {
 
 /// The `ts=` line of a Cloudflare trace, as unix milliseconds.
 fn parse_trace_time(body: &str) -> Option<i64> {
-    let seconds: f64 = body.lines().find_map(|line| line.strip_prefix("ts="))?.trim().parse().ok()?;
+    let seconds: f64 = trace_value(body, "ts=")?.parse().ok()?;
     Some((seconds * 1000.0).round() as i64)
+}
+
+fn trace_value<'a>(body: &'a str, prefix: &str) -> Option<&'a str> {
+    body.lines().find_map(|line| line.strip_prefix(prefix)).map(str::trim)
 }
 
 #[cfg(test)]
@@ -222,8 +241,9 @@ mod tests {
 
     #[test]
     fn trace_time() {
-        let body = "fl=123\nh=www.cloudflare.com\nts=1732800000.456\nvisit_scheme=https\n";
+        let body = "fl=123\nh=www.cloudflare.com\nts=1732800000.456\nvisit_scheme=https\nloc=IR\n";
         assert_eq!(parse_trace_time(body), Some(1_732_800_000_456));
+        assert_eq!(trace_value(body, "loc="), Some("IR"));
         assert_eq!(parse_trace_time("h=x\n"), None);
     }
 }
