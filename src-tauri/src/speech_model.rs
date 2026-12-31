@@ -26,21 +26,21 @@ use crate::update::Version;
 pub const EVENT: &str = "speech-model";
 const DIR: &str = "speech";
 const INSTALLED_FILE: &str = "installed.json";
-const MODEL_FILE: &str = "model.onnx";
-const TOKENS_FILE: &str = "tokens.txt";
+const MODEL_FILE: &str = "model.tzf";
+const VAD_FILE: &str = "silero_vad.onnx";
 const LICENSE_FILE: &str = "LICENSE";
 const PART_EXTENSION: &str = "part";
 const HTTP_PARTIAL_CONTENT: u16 = 206;
 
-/// The same model, compressed further, on a public site; the address names one revision, which never changes.
+/// The same model on a public site; the address names one revision, which never changes.
 const DEMO_URL: &str =
-    "https://huggingface.co/blackorbs/shenava-koochik-sherpa-onnx-int8/resolve/2d0936ec41bb776fe1f0e551c7cc1207d87bd3ef";
+    "https://huggingface.co/BuilderHelm/TinyASR/resolve/b73846bfcbb509ad92d6c74fa229a488ffd1896b";
 /// Below the server's versions: after the demo, the server's model is still offered.
-const DEMO_VERSION: &str = "0.1.0";
+const DEMO_VERSION: &str = "0.2.0";
 /// The name here, the name there, the size and the hash.
 const DEMO_FILES: [(&str, &str, u64, &str); 3] = [
-    (MODEL_FILE, "model.int8.onnx", 131_954_245, "e5332172fb0ab1540575bc670b1f769dbc2d1fa527ab2a5543f816c7a913a424"),
-    (TOKENS_FILE, TOKENS_FILE, 12_236, "8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954"),
+    (MODEL_FILE, "fa.tzf", 40_114_515, "a80a02ad9ebf8d07b44ab748f7117a76406dab060b4db24d919095e4aab18d8e"),
+    (VAD_FILE, VAD_FILE, 2_204_103, "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"),
     (LICENSE_FILE, LICENSE_FILE, 11_358, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
 ];
 
@@ -78,9 +78,9 @@ impl Description {
         let has = |name| self.files.iter().any(|file| file.name == name);
         self.engine == ENGINE
             && Version::parse(&self.version).is_some()
-            && self.files.iter().all(|file| [MODEL_FILE, TOKENS_FILE, LICENSE_FILE].contains(&file.name.as_str()))
+            && self.files.iter().all(|file| [MODEL_FILE, VAD_FILE, LICENSE_FILE].contains(&file.name.as_str()))
             && has(MODEL_FILE)
-            && has(TOKENS_FILE)
+            && has(VAD_FILE)
     }
 
     fn size(&self) -> u64 {
@@ -136,8 +136,8 @@ impl SpeechModel {
 
     fn files_of(&self, version: &str) -> Option<ModelFiles> {
         let dir = self.dir.join(version);
-        let files = ModelFiles { model: dir.join(MODEL_FILE), tokens: dir.join(TOKENS_FILE) };
-        (files.model.is_file() && files.tokens.is_file()).then_some(files)
+        let files = ModelFiles { model: dir.join(MODEL_FILE), vad: dir.join(VAD_FILE) };
+        (files.model.is_file() && files.vad.is_file()).then_some(files)
     }
 
     /// The model to use, if there is one.
@@ -314,7 +314,7 @@ mod tests {
     use super::*;
 
     const MODEL: &[u8] = b"the speech model";
-    const TOKENS: &[u8] = b"tokens";
+    const VAD: &[u8] = b"voice activity";
 
     /// dental-server's internal/releases: what each path answers, and how many bytes before the line breaks.
     #[derive(Default)]
@@ -353,14 +353,14 @@ mod tests {
 
         fn offer(&self, key: &SigningKey, version: &str, engine: &str, sha256: &str) {
             let file = |name: &str, content: &[u8], sha256: &str| json!({ "name": name, "file": name, "size": content.len(), "sha256": sha256 });
-            let files = [file(MODEL_FILE, MODEL, sha256), file(TOKENS_FILE, TOKENS, &hex::encode(Sha256::digest(TOKENS)))];
+            let files = [file(MODEL_FILE, MODEL, sha256), file(VAD_FILE, VAD, &hex::encode(Sha256::digest(VAD)))];
             let description = json!({ "version": version, "engine": engine, "files": files }).to_string();
             let signature = key.sign(&[secure::SPEECH_MODEL_SIGNATURE_CONTEXT, description.as_bytes()].concat());
             let answer = json!({ "description": STANDARD.encode(description), "signature": STANDARD.encode(signature.to_bytes()) });
             let mut answers = self.answers.lock().unwrap();
             answers.insert("/updates/speech".into(), answer.to_string().into_bytes());
             answers.insert(format!("/updates/files/{MODEL_FILE}"), MODEL.to_vec());
-            answers.insert(format!("/updates/files/{TOKENS_FILE}"), TOKENS.to_vec());
+            answers.insert(format!("/updates/files/{VAD_FILE}"), VAD.to_vec());
         }
     }
 
@@ -389,13 +389,13 @@ mod tests {
 
         server.offer(&key, "1.0.0", ENGINE, &right);
         assert_eq!(check(&model, &api, &key).as_deref(), Some("1.0.0"));
-        assert_eq!(model.status(false).offer.unwrap().size, (MODEL.len() + TOKENS.len()) as u64);
+        assert_eq!(model.status(false).offer.unwrap().size, (MODEL.len() + VAD.len()) as u64);
 
         // The line breaks: half a model is never used, and the rest comes the next time.
         *server.breaks_after.lock().unwrap() = Some(5);
         assert_eq!(install(&model, &api), Err("speechModel.errors.failed".into()));
         assert!(model.files().is_none());
-        assert_eq!(std::fs::read(model.dir.join("1.0.0/model.onnx.part")).unwrap(), &MODEL[..5]);
+        assert_eq!(std::fs::read(model.dir.join("1.0.0/model.tzf.part")).unwrap(), &MODEL[..5]);
         assert_eq!(install(&model, &api), Ok(()));
         assert_eq!(std::fs::read(model.files().unwrap().model).unwrap(), MODEL);
         let done = SpeechStatus { installed_version: Some("1.0.0".into()), offer: None, downloading: None };
@@ -424,7 +424,7 @@ mod tests {
             let dir = model.dir.join(version);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(MODEL_FILE), MODEL).unwrap();
-            std::fs::write(dir.join(TOKENS_FILE), TOKENS).unwrap();
+            std::fs::write(dir.join(VAD_FILE), VAD).unwrap();
             std::fs::write(model.dir.join(INSTALLED_FILE), json!({ "version": version }).to_string()).unwrap();
         };
         install_files(DEMO_VERSION);
@@ -452,7 +452,7 @@ mod tests {
         server.offer(&key, "1.0.0", ENGINE, "00");
         assert!(check(&model, &api, &key).is_some());
         assert_eq!(install(&model, &api), Err("speechModel.errors.failed".into()), "another file than announced");
-        assert!(model.files().is_none() && !model.dir.join("1.0.0/model.onnx.part").exists());
+        assert!(model.files().is_none() && !model.dir.join("1.0.0/model.tzf.part").exists());
         std::fs::remove_dir_all(model.dir.parent().unwrap()).unwrap();
     }
 }
