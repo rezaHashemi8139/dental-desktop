@@ -8,7 +8,7 @@
 // Settings come from the environment or <root>/.env (see .env.example). The app talks to
 // the server in DENTAL_SERVER_URL, by default the one on the same computer. Release builds
 // refuse plain http to another computer (src-tauri/src/settings.rs), so for such a server
-// this makes a debug build for testing, without an update to publish.
+// this makes a debug build for testing: its update is only for the panel of that server.
 //
 // It also writes <root>/build/update: the signed release for the app's built-in
 // updater. Copy that folder's files to the server's UPDATES_DIR to publish it
@@ -19,7 +19,8 @@
 // apps accept only updates signed with it.
 //
 // To publish from the admin panel instead, choose the one file in <root>/build/upload:
-// the same installer with its release.json attached (see attachRelease).
+// the same installer with its release.json attached (see attachRelease). The one of a test
+// build starts with "test-": never upload it to the server of real clinics.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -223,25 +224,28 @@ console.log("");
 copyInstallers(installers, productName);
 copyInstallers(demoInstallers, demoName);
 
+const updateFile = path.basename(updateInstaller);
+const platform = `windows-${UPDATER_ARCH[process.arch] ?? process.arch}`;
+const release = {
+  version,
+  minimumVersion,
+  notes,
+  pubDate: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+  platforms: { [platform]: { file: updateFile, signature: readFileSync(`${updateInstaller}.sig`, "utf8").trim() } },
+};
+const description = JSON.stringify(release, null, 2) + "\n";
+
+rmSync(uploadDir, { recursive: true, force: true });
+mkdirSync(uploadDir);
+const uploadFile = path.join(uploadDir, `${isTestBuild ? "test-" : ""}${updateFile}`);
+writeFileSync(uploadFile, attachRelease(readFileSync(updateInstaller), description));
+console.log(`Panel:     ${uploadFile} (the one file to choose in the admin panel)`);
+
 if (!isTestBuild) {
   mkdirSync(updateDir);
-  const updateFile = path.basename(updateInstaller);
   copyFileSync(updateInstaller, path.join(updateDir, updateFile));
-  const platform = `windows-${UPDATER_ARCH[process.arch] ?? process.arch}`;
-  const release = {
-    version,
-    minimumVersion,
-    notes,
-    pubDate: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-    platforms: { [platform]: { file: updateFile, signature: readFileSync(`${updateInstaller}.sig`, "utf8").trim() } },
-  };
-  const description = JSON.stringify(release, null, 2) + "\n";
   writeFileSync(releaseFile, description);
-  mkdirSync(uploadDir);
-  const uploadFile = path.join(uploadDir, updateFile);
-  writeFileSync(uploadFile, attachRelease(readFileSync(updateInstaller), description));
   console.log(`Update:    ${updateDir} (copy its files to the server's UPDATES_DIR to publish)`);
-  console.log(`Panel:     ${uploadFile} (the one file to choose in the admin panel)`);
   console.log(
     minimumVersion
       ? `Forced:    versions older than ${minimumVersion} must update before they keep working.`
