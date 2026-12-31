@@ -71,6 +71,7 @@ const SHARED: &[Shared] = &[
     // Who recorded what the server stores is the server's to say (sync.rs).
     shared("treatments", ID, &["recorded_by", "recorded_installation_id", "recorded_installation_name"]),
     shared("medical_alerts", ID, &["recorded_by"]),
+    shared("patient_teeth", ID, &[]),
     shared("appointments", ID, &["recorded_by"]),
     shared("treatment_fees", &["treatment_id"], &[]),
     shared("patient_payments", ID, &[]),

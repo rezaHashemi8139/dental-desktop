@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useCallback, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import {
   CalendarIcon,
@@ -45,6 +45,7 @@ import {
   defaultDoctor,
   defaultPerformer,
   DisclosureChevron,
+  LoadingLine,
   PatientBackLink,
   PatientPageStatus,
   usePatientData,
@@ -63,6 +64,10 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+/** Loaded when its tab is opened: it brings the 3D library. */
+const PatientTeeth = lazy(() => import("@/components/patient-teeth").then((module) => ({ default: module.PatientTeeth })));
 
 const patientRoute = getRouteApi("/app/patients/$patientId");
 
@@ -77,16 +82,19 @@ type Open =
   | { kind: "alert"; alert?: MedicalAlert }
   | { kind: "removeAlert"; alert: MedicalAlert };
 
+type PatientTab = "record" | "teeth";
+
 /** What the user opened and paged on a patient's page. */
 interface PatientView {
+  tab: PatientTab;
   detailsOpen: boolean;
   alertsOpen: boolean;
   treatmentsPage: number;
   financePage: number;
 }
 
-/** Every patient page opens with both disclosures closed, on the first page of each list (D-025, D-027). */
-const INITIAL_VIEW: PatientView = { detailsOpen: false, alertsOpen: false, treatmentsPage: 1, financePage: 1 };
+/** Every patient page opens on the record with both disclosures closed, on the first page of each list (D-025, D-027). */
+const INITIAL_VIEW: PatientView = { tab: "record", detailsOpen: false, alertsOpen: false, treatmentsPage: 1, financePage: 1 };
 
 /**
  * The view of the patient shown (`patientId`, undefined while none is): kept while their page stays open
@@ -249,6 +257,7 @@ export function PatientPage() {
   };
   // The sections are rendered in the order they are seen, so Tab and screen readers follow the screen (AC-34).
   const columns = workColumns(access, wide);
+  const canSeeTeeth = can(session, "patients.teeth");
 
   return (
     // Keyed by patient: another patient's page starts fresh, with no motion from the previous one (AC-106).
@@ -266,38 +275,55 @@ export function PatientPage() {
         }
       />
 
-      <PatientMedicalCard
-        alerts={alerts}
-        notes={patient.medicalNotes}
-        bloodType={patient.bloodType ? BLOOD_TYPE_SYMBOLS[patient.bloodType] : null}
-        wide={wide}
-        open={view.alertsOpen}
-        canChange={can(session, "patients.alerts")}
-        onToggle={() => update({ alertsOpen: !view.alertsOpen })}
-        onAdd={() => setOpen({ kind: "alert" })}
-        onEdit={(alert) => setOpen({ kind: "alert", alert })}
-        onRemove={(alert) => setOpen({ kind: "removeAlert", alert })}
-      />
+      <Tabs value={canSeeTeeth ? view.tab : "record"} onValueChange={(tab) => update({ tab: tab as PatientTab })} className="gap-3">
+        {canSeeTeeth && (
+          <TabsList>
+            <TabsTrigger value="record">{t("patients.tabs.record")}</TabsTrigger>
+            <TabsTrigger value="teeth">{t("patients.tabs.teeth")}</TabsTrigger>
+          </TabsList>
+        )}
+        <TabsContent value="record" className="flex flex-col gap-3">
+          <PatientMedicalCard
+            alerts={alerts}
+            notes={patient.medicalNotes}
+            bloodType={patient.bloodType ? BLOOD_TYPE_SYMBOLS[patient.bloodType] : null}
+            wide={wide}
+            open={view.alertsOpen}
+            canChange={can(session, "patients.alerts")}
+            onToggle={() => update({ alertsOpen: !view.alertsOpen })}
+            onAdd={() => setOpen({ kind: "alert" })}
+            onEdit={(alert) => setOpen({ kind: "alert", alert })}
+            onRemove={(alert) => setOpen({ kind: "removeAlert", alert })}
+          />
 
-      {columns.length > 0 &&
-        (wide ? (
-          // Two equal columns, aligned at the top, never stretched to each other (AC-80).
-          <div className="grid grid-cols-2 items-start gap-3">
-            {columns.map((column) => (
-              <div key={column.join()} className={cn("flex min-w-0 flex-col gap-3", columns.length === 1 && "col-span-2")}>
-                {column.map((section) => (
+          {columns.length > 0 &&
+            (wide ? (
+              // Two equal columns, aligned at the top, never stretched to each other (AC-80).
+              <div className="grid grid-cols-2 items-start gap-3">
+                {columns.map((column) => (
+                  <div key={column.join()} className={cn("flex min-w-0 flex-col gap-3", columns.length === 1 && "col-span-2")}>
+                    {column.map((section) => (
+                      <Fragment key={section}>{sections[section]}</Fragment>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {columns[0].map((section) => (
                   <Fragment key={section}>{sections[section]}</Fragment>
                 ))}
               </div>
             ))}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {columns[0].map((section) => (
-              <Fragment key={section}>{sections[section]}</Fragment>
-            ))}
-          </div>
-        ))}
+        </TabsContent>
+        {canSeeTeeth && (
+          <TabsContent value="teeth">
+            <Suspense fallback={<LoadingLine />}>
+              <PatientTeeth patientId={patient.id} wide={wide} readOnly={!can(session, "patients.teethEdit")} />
+            </Suspense>
+          </TabsContent>
+        )}
+      </Tabs>
 
       <PatientDialog
         open={open?.kind === "edit"}

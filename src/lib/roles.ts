@@ -17,6 +17,8 @@ export type Permission =
   | "patients.create"
   | "patients.edit"
   | "patients.alerts"
+  | "patients.teeth"
+  | "patients.teethEdit"
   | "patients.history"
   | "treatments.view"
   | "treatments.create"

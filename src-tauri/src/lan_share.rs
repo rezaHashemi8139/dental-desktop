@@ -347,6 +347,10 @@ fn about(db: &Connection, conflict: &Conflict) -> rusqlite::Result<String> {
         table @ ("treatments" | "medical_alerts" | "appointments" | "patient_payments") => by_id(&format!(
             "SELECT p.first_name || ' ' || p.last_name FROM {table} r JOIN patients p ON p.id = r.patient_id WHERE r.id = ?1"
         )),
+        "patient_teeth" => by_id(
+            "SELECT p.first_name || ' ' || p.last_name || ' - ' || r.number FROM patient_teeth r
+             JOIN patients p ON p.id = r.patient_id WHERE r.id = ?1",
+        ),
         table @ ("colleague_payments" | "work_hours" | "reminders") => {
             by_id(&format!("SELECT u.full_name FROM {table} r JOIN users u ON u.id = r.user_id WHERE r.id = ?1"))
         }

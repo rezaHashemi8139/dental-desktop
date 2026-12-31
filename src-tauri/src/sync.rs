@@ -27,7 +27,7 @@ use crate::api::{Api, ApiError};
 use crate::auth::{self, Session};
 use crate::localdb::{SYNC_CHANGED, SYNC_NEW, SYNC_REJECTED, SYNC_SYNCED};
 use crate::message::Message;
-use crate::{appointments, clock, medical_alerts, member_queue, members, patients, proto, suppliers};
+use crate::{appointments, clock, medical_alerts, member_queue, members, patients, proto, suppliers, teeth};
 
 /// The event the frontend listens to; its payload is a `SyncStatus`.
 pub const EVENT: &str = "sync";
@@ -100,6 +100,26 @@ fn severity_to_proto(severity: &str) -> proto::MedicalAlertSeverity {
         "warning" => proto::MedicalAlertSeverity::Warning,
         "critical" => proto::MedicalAlertSeverity::Critical,
         _ => proto::MedicalAlertSeverity::Unspecified,
+    }
+}
+
+fn tooth_status_to_proto(status: &str) -> proto::ToothStatus {
+    match status {
+        teeth::STATUS_PRESENT => proto::ToothStatus::Present,
+        teeth::STATUS_IMPLANT => proto::ToothStatus::Implant,
+        teeth::STATUS_MISSING => proto::ToothStatus::Missing,
+        teeth::STATUS_ABSENT => proto::ToothStatus::Absent,
+        _ => proto::ToothStatus::Unspecified,
+    }
+}
+
+fn tooth_status_from_proto(value: i32) -> Option<&'static str> {
+    match proto::ToothStatus::try_from(value) {
+        Ok(proto::ToothStatus::Present) => Some(teeth::STATUS_PRESENT),
+        Ok(proto::ToothStatus::Implant) => Some(teeth::STATUS_IMPLANT),
+        Ok(proto::ToothStatus::Missing) => Some(teeth::STATUS_MISSING),
+        Ok(proto::ToothStatus::Absent) => Some(teeth::STATUS_ABSENT),
+        _ => None,
     }
 }
 
@@ -221,6 +241,26 @@ fn alert_to_proto(row: &Row) -> rusqlite::Result<(proto::MedicalAlert, i64)> {
     Ok((alert, recorded_at))
 }
 
+fn tooth_to_proto(row: &Row) -> rusqlite::Result<(proto::PatientTooth, i64)> {
+    let updated_at: i64 = row.get(12)?;
+    let tooth = proto::PatientTooth {
+        id: row.get(0)?,
+        patient_id: row.get(1)?,
+        number: row.get(2)?,
+        status: tooth_status_to_proto(&row.get::<_, String>(3)?) as i32,
+        caries: row.get(4)?,
+        filled: row.get(5)?,
+        root_canal: row.get(6)?,
+        crown: row.get(7)?,
+        mesial_tilt: row.get(8)?,
+        buccal_tilt: row.get(9)?,
+        depth: row.get(10)?,
+        notes: row.get(11)?,
+        updated_at: Some(timestamp(updated_at)),
+    };
+    Ok((tooth, updated_at))
+}
+
 fn supplier_to_proto(row: &Row) -> rusqlite::Result<(proto::Supplier, i64)> {
     let updated_at: i64 = row.get(7)?;
     let deleted_at: Option<i64> = row.get(8)?;
@@ -238,8 +278,8 @@ fn supplier_to_proto(row: &Row) -> rusqlite::Result<(proto::Supplier, i64)> {
     Ok((supplier, updated_at))
 }
 
-/// The next records waiting to be sent, patients first: a treatment's, medical alert's or
-/// appointment's patient must be on the server before it, so they wait until every
+/// The next records waiting to be sent, patients first: a treatment's, medical alert's, tooth's
+/// or appointment's patient must be on the server before it, so they wait until every
 /// patient has gone. Versions of an alert go in the order they were recorded.
 pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
     let mut request = proto::PushRequest::default();
@@ -279,6 +319,19 @@ pub fn outbox(db: &Connection) -> rusqlite::Result<Outbox> {
             let (alert, updated_at) = row?;
             sent.push(Sent { table: "medical_alerts", id: alert.id.clone(), updated_at });
             request.medical_alerts.push(alert);
+        }
+    }
+
+    if sent.len() < BATCH {
+        let mut statement = db.prepare(&format!(
+            "SELECT id, patient_id, number, status, caries, filled, root_canal, crown, mesial_tilt, buccal_tilt, depth,
+                notes, updated_at
+             FROM patient_teeth WHERE {WAITING} ORDER BY updated_at LIMIT ?1"
+        ))?;
+        for row in statement.query_map([(BATCH - sent.len()) as i64], tooth_to_proto)? {
+            let (tooth, updated_at) = row?;
+            sent.push(Sent { table: "patient_teeth", id: tooth.id.clone(), updated_at });
+            request.teeth.push(tooth);
         }
     }
 
@@ -342,10 +395,10 @@ pub fn after_push(db: &Connection, outbox: &Outbox, response: &proto::PushRespon
                 params![sent.id, sent.updated_at, refusal.map_or("", |refusal| refusal.reason.as_str())],
             )?;
         }
-        // Treatments, alerts and appointments refused because their patient was not
+        // Treatments, alerts, teeth and appointments refused because their patient was not
         // on the server yet go again now that it is.
         if sent.table == "patients" && state == SYNC_SYNCED {
-            for table in ["treatments", "medical_alerts", "appointments"] {
+            for table in ["treatments", "medical_alerts", "patient_teeth", "appointments"] {
                 tx.execute(
                     &format!("UPDATE {table} SET sync_state = 'changed' WHERE patient_id = ?1 AND sync_state = 'rejected'"),
                     [&sent.id],
@@ -497,6 +550,41 @@ pub fn apply_pull(db: &Connection, response: &proto::PullResponse, now: i64) -> 
         // Older versions the server has go; a removed alert goes altogether. A
         // newer version recorded here and not sent yet stays the current one.
         medical_alerts::prune(&tx, &alert.entry_id)?;
+    }
+    for tooth in &response.teeth {
+        let Some(status) = tooth_status_from_proto(tooth.status) else {
+            eprintln!("Sync: skipping tooth {} of an unknown status", hex::encode(&tooth.id));
+            continue;
+        };
+        tx.execute(
+            &format!(
+                "INSERT INTO patient_teeth (id, patient_id, number, status, caries, filled, root_canal, crown,
+                    mesial_tilt, buccal_tilt, depth, notes, updated_at, created_at, sync_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'synced')
+                 ON CONFLICT (id) DO UPDATE SET
+                    status = excluded.status, caries = excluded.caries, filled = excluded.filled,
+                    root_canal = excluded.root_canal, crown = excluded.crown, mesial_tilt = excluded.mesial_tilt,
+                    buccal_tilt = excluded.buccal_tilt, depth = excluded.depth, notes = excluded.notes,
+                    updated_at = excluded.updated_at, sync_state = 'synced'
+                 WHERE NOT (patient_teeth.{WAITING} AND patient_teeth.updated_at > excluded.updated_at)"
+            ),
+            params![
+                tooth.id,
+                tooth.patient_id,
+                tooth.number,
+                status,
+                tooth.caries,
+                tooth.filled,
+                tooth.root_canal,
+                tooth.crown,
+                tooth.mesial_tilt,
+                tooth.buccal_tilt,
+                tooth.depth,
+                tooth.notes,
+                millis(&tooth.updated_at).unwrap_or(0),
+                now,
+            ],
+        )?;
     }
     // Who booked each appointment is the server's from now on (it keeps the first value it received).
     for appointment in &response.appointments {
@@ -1084,6 +1172,7 @@ mod tests {
             appointments: vec![],
             suppliers: vec![],
             treatment_types: vec![],
+            teeth: vec![],
         };
         let first_name = |db: &Connection| -> String {
             db.query_row("SELECT first_name FROM patients", [], |row| row.get(0)).unwrap()
@@ -1143,7 +1232,7 @@ mod tests {
             ..Default::default()
         };
         let with_treatment =
-            proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false, appointments: vec![], suppliers: vec![], treatment_types: vec![] };
+            proto::PullResponse { patients: vec![], treatments: vec![treatment], medical_alerts: vec![], revision: 10, has_more: false, appointments: vec![], suppliers: vec![], treatment_types: vec![], teeth: vec![] };
         apply_pull(&db, &with_treatment, 5).unwrap();
         assert!(patients::list_treatments(&db, &id).unwrap().is_empty());
 
@@ -1190,6 +1279,7 @@ mod tests {
             appointments: vec![],
             suppliers: vec![],
             treatment_types: vec![],
+            teeth: vec![],
         };
         apply_pull(&db, &response, 5).unwrap();
 
@@ -1387,6 +1477,60 @@ mod tests {
         // The alert can still be changed.
         medical_alerts::save(&db, &doctor(), Some(&penicillin.entry_id), &alert_input(&right.id, "Penicillin, severe"), 3000).unwrap();
         assert_eq!(titles(&right.id), ["Penicillin, severe"]);
+    }
+
+    /// A tooth goes with every field, comes back changed elsewhere, and the latest change stays.
+    #[test]
+    fn teeth_go_and_come() {
+        let db = database("teeth");
+        let saved = patients::save_patient(&db, None, &patient("Sara"), 1000).unwrap();
+        let wisdom = teeth::ToothState {
+            caries: true,
+            crown: true,
+            mesial_tilt: -35,
+            buccal_tilt: 5,
+            depth: 95,
+            notes: "Near the nerve".into(),
+            ..teeth::test_tooth(38)
+        };
+        teeth::save(&db, &saved.id, &wisdom, 1000).unwrap();
+
+        let sent = outbox(&db).unwrap();
+        let tooth = sent.request.teeth[0].clone();
+        assert_eq!((tooth.number, tooth.status, tooth.mesial_tilt, tooth.depth), (38, proto::ToothStatus::Present as i32, -35, 95));
+        // Its patient is refused, and the tooth with it: it goes again once the server has the patient.
+        let refused = |id: &[u8]| proto::RejectedRecord { id: id.to_vec(), reason: "unknown_patient".into(), existing_id: vec![] };
+        after_push(&db, &sent, &proto::PushResponse { accepted: 1, rejected: vec![refused(&tooth.id)] }).unwrap();
+        assert_eq!(state(&db, "patient_teeth"), SYNC_REJECTED);
+        patients::save_patient(&db, Some(&saved.id), &patient("Sara"), 2000).unwrap();
+        for _ in 0..2 {
+            let sent = outbox(&db).unwrap();
+            after_push(&db, &sent, &accepted(&sent)).unwrap();
+        }
+        assert_eq!(counts(&db).unwrap(), (0, 0));
+
+        let pulled = |status: proto::ToothStatus, updated_at: i64| proto::PullResponse {
+            teeth: vec![proto::PatientTooth { status: status as i32, updated_at: Some(timestamp(updated_at)), ..tooth.clone() }],
+            ..Default::default()
+        };
+        let status = || teeth::list(&db, &saved.id).unwrap()[0].state.status.clone();
+        apply_pull(&db, &pulled(proto::ToothStatus::Missing, 3000), 5).unwrap();
+        assert_eq!(teeth::list(&db, &saved.id).unwrap()[0].state, teeth::ToothState { status: teeth::STATUS_MISSING.into(), ..wisdom.clone() });
+        apply_pull(&db, &pulled(proto::ToothStatus::Unspecified, 4000), 6).unwrap();
+        assert_eq!(status(), teeth::STATUS_MISSING, "a status of a later version is skipped");
+
+        teeth::save(&db, &saved.id, &teeth::ToothState { status: teeth::STATUS_IMPLANT.into(), ..wisdom }, 6000).unwrap();
+        apply_pull(&db, &pulled(proto::ToothStatus::Present, 5000), 7).unwrap();
+        assert_eq!(status(), teeth::STATUS_IMPLANT, "a newer change not sent yet stays");
+    }
+
+    #[test]
+    fn tooth_status_maps_both_ways() {
+        for status in teeth::STATUSES {
+            let value = tooth_status_to_proto(status) as i32;
+            assert_ne!(value, proto::ToothStatus::Unspecified as i32, "{status}");
+            assert_eq!(tooth_status_from_proto(value), Some(*status));
+        }
     }
 
     #[test]

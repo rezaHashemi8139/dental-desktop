@@ -18,6 +18,7 @@ const TABLES: Record<string, ParseKeys> = {
   treatments: "lanShare.records.treatment",
   treatment_fees: "lanShare.records.treatmentFee",
   medical_alerts: "lanShare.records.medicalAlert",
+  patient_teeth: "lanShare.records.tooth",
   appointments: "lanShare.records.appointment",
   patient_payments: "lanShare.records.patientPayment",
   expense_categories: "lanShare.records.expenseCategory",
@@ -82,7 +83,16 @@ const FIELDS: Record<string, ParseKeys> = {
   description: "roles.fields.description",
   permissions: "roles.fields.permissions",
   city_id: "lanShare.fields.city",
+  caries: "patients.teeth.findings.caries",
+  filled: "patients.teeth.findings.filled",
+  root_canal: "patients.teeth.findings.rootCanal",
+  crown: "patients.teeth.findings.crown",
+  mesial_tilt: "patients.teeth.position.mesialTilt",
+  buccal_tilt: "patients.teeth.position.buccalTilt",
+  depth: "lanShare.fields.toothDepth",
 };
+
+const YES_NO: Record<string, ParseKeys> = { "0": "lanShare.no", "1": "lanShare.yes" };
 
 /** The stored codes that have names, by column or "table.column". */
 const CODES: Record<string, Record<string, ParseKeys>> = {
@@ -98,7 +108,17 @@ const CODES: Record<string, Record<string, ParseKeys>> = {
     cheque: "payments.methods.cheque",
     other: "payments.methods.other",
   },
-  private: { "0": "lanShare.no", "1": "lanShare.yes" },
+  private: YES_NO,
+  "patient_teeth.status": {
+    present: "patients.teeth.status.present",
+    implant: "patients.teeth.status.implant",
+    missing: "patients.teeth.status.missing",
+    absent: "patients.teeth.status.absent",
+  },
+  caries: YES_NO,
+  filled: YES_NO,
+  root_canal: YES_NO,
+  crown: YES_NO,
   "patient_payments.kind": { payment: "payments.kinds.payment", refund: "payments.kinds.refund" },
   "colleague_payments.kind": {
     salary: "colleaguePayments.kinds.salary",

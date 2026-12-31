@@ -693,6 +693,28 @@ const MIGRATIONS: &[Migration] = &[
     ) WITHOUT ROWID;"),
     // 47: messages and files between colleagues on the local network (lan_chat.rs). Local only.
     Migration::Code(lan_messages_table),
+    // 48: the state of each of a patient's teeth, synced (teeth.rs). Every pull starts from the beginning once: an
+    // older version of the app dropped the teeth it received.
+    Migration::Sql("CREATE TABLE IF NOT EXISTS patient_teeth (
+        id          BLOB PRIMARY KEY,     -- teeth::tooth_id: the same for this tooth of this patient everywhere
+        patient_id  BLOB NOT NULL,        -- patients.id
+        number      INTEGER NOT NULL,     -- FDI, e.g. 36
+        status      TEXT NOT NULL,        -- one of teeth::STATUSES
+        caries      INTEGER NOT NULL,     -- 0 or 1, as the next three
+        filled      INTEGER NOT NULL,
+        root_canal  INTEGER NOT NULL,
+        crown       INTEGER NOT NULL,
+        mesial_tilt INTEGER NOT NULL,     -- degrees, positive towards the midline
+        buccal_tilt INTEGER NOT NULL,     -- degrees, positive towards the cheek or lip
+        depth       INTEGER NOT NULL,     -- in the bone, tenths of a millimetre
+        notes       TEXT NOT NULL,
+        updated_at  INTEGER NOT NULL,     -- unix milliseconds
+        created_at  INTEGER NOT NULL,     -- unix milliseconds
+        sync_state  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS patient_teeth_patient ON patient_teeth (patient_id);
+    CREATE INDEX IF NOT EXISTS patient_teeth_waiting ON patient_teeth (updated_at) WHERE sync_state IN ('new', 'changed');
+    DELETE FROM sync_cursors;"),
 ];
 
 /// Migration 47: the table, and staff may send files as they may message.
@@ -869,7 +891,7 @@ pub const SYNC_SYNCED: &str = "synced";
 pub const SYNC_REJECTED: &str = "rejected";
 
 /// Tables whose rows are sent to the server (sync.rs). Each has `updated_at` and `sync_state`.
-pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts", "appointments", "suppliers"];
+pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts", "patient_teeth", "appointments", "suppliers"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
 /// sync bookkeeping, users added offline, working hours, reminders, colleagues' messages, and **every financial table** (fees,

@@ -80,6 +80,7 @@ mod speech_model;
 mod suppliers;
 mod sync;
 mod system_clock;
+mod teeth;
 mod treatment_fees;
 mod treatment_types;
 mod treatments_report;
@@ -2159,6 +2160,31 @@ fn remove_medical_alert(app: AppHandle, state: State<'_, AuthState>, entry_id: S
     })?;
     request_sync(&app);
     Ok(())
+}
+
+/// The state of each tooth recorded for a patient.
+#[tauri::command]
+fn list_patient_teeth(state: State<'_, AuthState>, patient_id: String) -> Result<Vec<teeth::ToothRecord>, Message> {
+    with_permission(&state, roles::PATIENTS_TEETH, |session| teeth::list(&session.db, &patient_id))
+}
+
+/// Stores the state of one of a patient's teeth and syncs it.
+#[tauri::command]
+fn save_patient_tooth(app: AppHandle, state: State<'_, AuthState>, patient_id: String, tooth: teeth::ToothState) -> Result<(), Message> {
+    with_permission(&state, roles::PATIENTS_TEETH_EDIT, |session| {
+        teeth::save(&session.db, &patient_id, &tooth, clock::now_millis())
+    })?;
+    request_sync(&app);
+    Ok(())
+}
+
+/// Saves a picture of a patient's 3D teeth as `path`, which the user chose in a Save dialog. `picture` is a JPEG, in base64.
+#[tauri::command]
+async fn save_teeth_picture(state: State<'_, AuthState>, path: PathBuf, picture: String) -> Result<(), Message> {
+    use base64::Engine as _;
+    with_permission(&state, roles::PATIENTS_TEETH, |_| Ok(()))?;
+    let picture = base64::engine::general_purpose::STANDARD.decode(picture).map_err(|e| Message::error("errors.unknown", e))?;
+    std::fs::write(path, picture).map_err(|e| Message::error("errors.fileSystem", e))
 }
 
 /// A patient's history in every clinic, from the server (online only). The server
@@ -4351,6 +4377,9 @@ pub fn run() {
             list_medical_alerts,
             save_medical_alert,
             remove_medical_alert,
+            list_patient_teeth,
+            save_patient_tooth,
+            save_teeth_picture,
             patient_history,
             list_local_users,
             refresh_member_details,

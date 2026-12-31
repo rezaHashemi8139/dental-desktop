@@ -17,10 +17,15 @@ export const MAX_WRONG_PASSWORDS = 3;
 /** File extension of backup files, without the dot. */
 export const BACKUP_EXTENSION = "dbk";
 
+/** A day for use in a file name, e.g. "2026-11-24". */
+export function fileDate(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 /** A suggested file name, e.g. "dental-backup-2026-11-24.dbk". */
 export function defaultBackupFileName(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `dental-backup-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}.${BACKUP_EXTENSION}`;
+  return `dental-backup-${fileDate(date)}.${BACKUP_EXTENSION}`;
 }
 
 /** Saves a backup to `path` (from a Save dialog). Returns the recovery key, shown to the user once. */

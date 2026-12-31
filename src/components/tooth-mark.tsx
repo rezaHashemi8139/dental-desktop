@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { isPatientRight, isUpper, parseTeeth, type Quadrant, type Tooth } from "@/lib/teeth";
 import { Badge } from "@/components/ui/badge";
 
-const QUADRANT_KEYS = {
+export const QUADRANT_KEYS = {
   1: "treatments.teeth.upperRight",
   2: "treatments.teeth.upperLeft",
   3: "treatments.teeth.lowerLeft",

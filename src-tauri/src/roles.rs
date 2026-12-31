@@ -29,6 +29,9 @@ pub const PATIENTS_CREATE: &str = "patients.create";
 pub const PATIENTS_EDIT: &str = "patients.edit";
 pub const PATIENTS_HISTORY: &str = "patients.history";
 pub const PATIENTS_ALERTS: &str = "patients.alerts";
+/// Seeing the 3D model of a patient's mouth and the state of each tooth (teeth.rs).
+pub const PATIENTS_TEETH: &str = "patients.teeth";
+pub const PATIENTS_TEETH_EDIT: &str = "patients.teethEdit";
 pub const TREATMENTS_VIEW: &str = "treatments.view";
 pub const TREATMENTS_CREATE: &str = "treatments.create";
 pub const TREATMENTS_EDIT: &str = "treatments.edit";
@@ -127,6 +130,8 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(PATIENTS_CREATE, &[PATIENTS_VIEW]),
     permission(PATIENTS_EDIT, &[PATIENTS_VIEW]),
     permission(PATIENTS_ALERTS, &[PATIENTS_VIEW]),
+    permission(PATIENTS_TEETH, &[PATIENTS_VIEW]),
+    permission(PATIENTS_TEETH_EDIT, &[PATIENTS_TEETH]),
     permission(PATIENTS_HISTORY, &[PATIENTS_VIEW]),
     permission(TREATMENTS_VIEW, &[PATIENTS_VIEW]),
     permission(TREATMENTS_CREATE, &[TREATMENTS_VIEW]),
@@ -197,6 +202,8 @@ const STAFF_PERMISSIONS: &[&str] = &[
     PATIENTS_CREATE,
     PATIENTS_EDIT,
     PATIENTS_ALERTS,
+    PATIENTS_TEETH,
+    PATIENTS_TEETH_EDIT,
     PATIENTS_HISTORY,
     TREATMENTS_VIEW,
     TREATMENTS_CREATE,
@@ -225,6 +232,8 @@ pub const TEMPLATES: &[Template] = &[
             PATIENTS_CREATE,
             PATIENTS_EDIT,
             PATIENTS_ALERTS,
+            PATIENTS_TEETH,
+            PATIENTS_TEETH_EDIT,
             PATIENTS_HISTORY,
             TREATMENTS_VIEW,
             TREATMENTS_CREATE,
@@ -245,6 +254,8 @@ pub const TEMPLATES: &[Template] = &[
         permissions: &[
             PATIENTS_VIEW,
             PATIENTS_ALERTS,
+            PATIENTS_TEETH,
+            PATIENTS_TEETH_EDIT,
             TREATMENTS_VIEW,
             TREATMENTS_CREATE,
             APPOINTMENTS_VIEW,
@@ -259,6 +270,7 @@ pub const TEMPLATES: &[Template] = &[
             PATIENTS_VIEW,
             PATIENTS_CREATE,
             PATIENTS_EDIT,
+            PATIENTS_TEETH,
             TREATMENTS_VIEW,
             TREATMENTS_CREATE,
             APPOINTMENTS_VIEW,
@@ -639,6 +651,19 @@ mod tests {
         for template in TEMPLATES {
             assert_eq!(with_requirements(template.permissions), strings(template.permissions), "template {}", template.key);
         }
+    }
+
+    /// The 3D teeth: without their permissions both commands refuse, and seeing them does not allow changing them.
+    #[test]
+    fn teeth_need_their_permissions() {
+        let without = session(2, "front-desk", strings(&[PATIENTS_VIEW]));
+        for permission in [PATIENTS_TEETH, PATIENTS_TEETH_EDIT] {
+            assert_eq!(require(&without, permission).unwrap_err().key, "roles.errors.denied", "{permission}");
+            require(&manager(1), permission).unwrap();
+        }
+        let viewer = session(3, "front-desk", with_requirements(&[PATIENTS_TEETH]));
+        require(&viewer, PATIENTS_TEETH).unwrap();
+        assert_eq!(require(&viewer, PATIENTS_TEETH_EDIT).unwrap_err().key, "roles.errors.denied");
     }
 
     /// Expenses and suppliers are new: no role but the manager's (and the accountant

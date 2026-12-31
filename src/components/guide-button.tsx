@@ -46,15 +46,21 @@ export function GuideButton() {
   return <GuideIconButton variant="outline" onClick={() => void start()} />;
 }
 
+/** Starts a guide through the parts of what the button is in: the closest element that matches `selector`. */
+function useGuideWithin(selector: string) {
+  const startGuide = useGuide();
+  return ({ currentTarget }: MouseEvent<HTMLButtonElement>) =>
+    startGuide([...(currentTarget.closest(selector)?.querySelectorAll<HTMLElement>("[data-guide]") ?? [])]);
+}
+
 /** Beside a dialog's close button: explains the parts of that dialog. The dialog needs `GUIDED_DIALOG_PROPS`. */
 export function DialogGuideButton() {
-  const startGuide = useGuide();
+  return <GuideIconButton variant="ghost" className="absolute end-10 top-2" onClick={useGuideWithin("[role=dialog]")} />;
+}
 
-  function start({ currentTarget }: MouseEvent<HTMLButtonElement>) {
-    startGuide([...(currentTarget.closest("[role=dialog]")?.querySelectorAll<HTMLElement>("[data-guide]") ?? [])]);
-  }
-
-  return <GuideIconButton variant="ghost" className="absolute end-10 top-2" onClick={start} />;
+/** Explains the parts of the tab it is in. */
+export function TabGuideButton() {
+  return <GuideIconButton variant="ghost" onClick={useGuideWithin("[role=tabpanel]")} />;
 }
 
 /** Using the guide, which is outside the dialog, does not close the dialog; Escape ends the guide first. */

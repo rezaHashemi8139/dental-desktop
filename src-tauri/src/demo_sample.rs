@@ -14,6 +14,7 @@ use crate::expenses::{self, ExpenseInput};
 use crate::invoices::{self, InvoiceInput, ItemInput};
 use crate::localdb::{self, MemberDetails};
 use crate::medical_alerts::{self, AlertInput, CATEGORIES, SEVERITIES};
+use crate::teeth::{self, ToothState, STATUS_ABSENT, STATUS_IMPLANT, STATUS_MISSING, STATUS_PRESENT};
 use crate::message::Message;
 use crate::patients::{self, PatientInput, Recorder, TreatmentInput};
 use crate::payments::{self, PaymentInput, KIND_PAYMENT, METHODS};
@@ -44,6 +45,28 @@ const SALARY: f64 = 150.0;
 const ITEM_PRICES: [f64; 6] = [2.0, 1.0, 0.5, 6.0, 3.0, 4.0];
 /// The days from today that have a reminder.
 const REMINDER_DAYS: [i64; 3] = [0, 1, 4];
+
+/// The recorded teeth of a patient: number, status, findings (c: caries, f: filled, r: root canal, w: crown),
+/// mesial tilt and depth (as in `ToothState`).
+type Mouth = &'static [(u8, &'static str, &'static str, i32, i32)];
+const MOUTHS: [Mouth; 3] = [
+    &[
+        (16, STATUS_PRESENT, "c", 0, 0),
+        (18, STATUS_PRESENT, "", -35, 36),
+        (28, STATUS_ABSENT, "", 0, 0),
+        (36, STATUS_PRESENT, "f", 0, 0),
+        (38, STATUS_PRESENT, "", 88, 95),
+        (46, STATUS_PRESENT, "rw", 0, 0),
+        (48, STATUS_PRESENT, "", 45, 90),
+    ],
+    &[
+        (25, STATUS_PRESENT, "w", 0, 0),
+        (38, STATUS_MISSING, "", 0, 0),
+        (46, STATUS_IMPLANT, "", 0, 0),
+        (48, STATUS_MISSING, "", 0, 0),
+    ],
+    &[(11, STATUS_PRESENT, "f", 0, 0), (26, STATUS_PRESENT, "c", 0, 0)],
+];
 
 /// The texts, in the user's language (`demo.sample` in the locale files).
 #[derive(Debug, Deserialize)]
@@ -252,7 +275,29 @@ impl Filling<'_> {
             };
             medical_alerts::save(self.db, self.info, None, &alert, created)?;
         }
+        self.teeth(index, &patient, created)?;
         Ok(patient)
+    }
+
+    /// The state of a few teeth, in one of the ways of `MOUTHS`; none for every fourth patient.
+    fn teeth(&self, index: usize, patient: &str, created: i64) -> Result<(), Message> {
+        let Some(mouth) = MOUTHS.get(index % (MOUTHS.len() + 1)) else { return Ok(()) };
+        for &(number, status, findings, mesial_tilt, depth) in *mouth {
+            let tooth = ToothState {
+                number,
+                status: status.into(),
+                caries: findings.contains('c'),
+                filled: findings.contains('f'),
+                root_canal: findings.contains('r'),
+                crown: findings.contains('w'),
+                mesial_tilt,
+                buccal_tilt: 0,
+                depth,
+                notes: String::new(),
+            };
+            teeth::save(self.db, patient, &tooth, created)?;
+        }
+        Ok(())
     }
 
     /// An appointment, and once its time is over what was done and paid; now and then nobody came.
@@ -490,6 +535,7 @@ pub mod tests {
             }
             assert_eq!(count(db, "reminders"), REMINDER_DAYS.len() as i64);
             assert!(count(db, "medical_alerts") > 5);
+            assert!(count(db, "patient_teeth") > 5);
         }
     }
 

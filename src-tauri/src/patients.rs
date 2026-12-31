@@ -22,6 +22,7 @@ use crate::paging;
 use crate::person::{self, latin_digits};
 use crate::proto;
 use crate::secure;
+use crate::teeth;
 use crate::treatment_types;
 
 const MAX_NAME_CHARS: usize = 100;
@@ -154,12 +155,12 @@ fn parse_id(hex_id: &str, not_found: &str) -> Result<[u8; 16], Message> {
 
 /// The next `updated_at` of a record: now, but always later than its previous one,
 /// so the change wins over what it replaces and an edit during a sync is noticed.
-fn next_update(previous: Option<i64>, now: i64) -> i64 {
+pub(crate) fn next_update(previous: Option<i64>, now: i64) -> i64 {
     previous.map_or(now, |previous| now.max(previous + 1))
 }
 
 /// `sync_state` after a local change: a record the server never stored stays new.
-const CHANGED_STATE: &str = "CASE sync_state WHEN 'new' THEN 'new' ELSE 'changed' END";
+pub(crate) const CHANGED_STATE: &str = "CASE sync_state WHEN 'new' THEN 'new' ELSE 'changed' END";
 
 // ---------------------------------------------------------------------------
 // Patients
@@ -379,8 +380,8 @@ pub fn is_new_patient(db: &Connection, id: Option<&str>, input: &PatientInput) -
 ///   already here, updates them (the same person is never stored twice).
 /// - With `id` (hex): updates that patient. Their identity may change only while
 ///   the server has never stored them (a typo caught early); the patient then gets
-///   the id of the new identity, and their treatments, medical alerts, appointments and
-///   payments follow.
+///   the id of the new identity, and their treatments, medical alerts, teeth, appointments
+///   and payments follow.
 pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now: i64) -> Result<PatientRecord, Message> {
     let patient = check_patient(input)?;
     let tx = db.unchecked_transaction().map_err(internal)?;
@@ -428,6 +429,7 @@ pub fn save_patient(db: &Connection, id: Option<&str>, input: &PatientInput, now
                     params![current, patient.id],
                 )
                 .map_err(internal)?;
+                teeth::move_to_patient(&tx, &current, &patient.id).map_err(internal)?;
                 // Local only (payments.rs): nothing to sync.
                 tx.execute("UPDATE patient_payments SET patient_id = ?2 WHERE patient_id = ?1", params![current, patient.id])
                     .map_err(internal)?;
@@ -1264,7 +1266,7 @@ mod tests {
             .collect();
         assert_eq!(
             tables,
-            ["ai_actions", "ai_messages", "appointments", "medical_alerts", "patient_payments", "treatments"],
+            ["ai_actions", "ai_messages", "appointments", "medical_alerts", "patient_payments", "patient_teeth", "treatments"],
             "a new table with a patient: move its rows in save_patient, then add it here"
         );
         for table in &tables {

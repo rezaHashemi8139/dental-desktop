@@ -82,13 +82,13 @@ const ARCH_QUADRANTS: [right: Quadrant, left: Quadrant][] = [
   [1, 2],
   [4, 3],
 ];
-const ARCHES: Tooth[][] = ARCH_QUADRANTS.map(([right, left]) => [
+export const ARCHES: Tooth[][] = ARCH_QUADRANTS.map(([right, left]) => [
   ...UPPER_RIGHT_SHAPES.map((_, index) => ({ quadrant: right, position: UPPER_RIGHT_SHAPES.length - index })),
   ...UPPER_RIGHT_SHAPES.map((_, index) => ({ quadrant: left, position: index + 1 })),
 ]);
 
 /** The tooth an arrow key, Home or End moves to from `tooth`, along the arches as seen; null for other keys. */
-function moveFrom(tooth: Tooth, key: string): Tooth | null {
+export function moveFrom(tooth: Tooth, key: string): Tooth | null {
   const arch = ARCHES.findIndex((teeth) => teeth.some((other) => toothCode(other) === toothCode(tooth)));
   const index = ARCHES[arch].findIndex((other) => toothCode(other) === toothCode(tooth));
   const last = ARCHES[arch].length - 1;
