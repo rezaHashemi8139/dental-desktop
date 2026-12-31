@@ -148,7 +148,7 @@ const COUNT: &str = "SELECT count(*) FROM patient_payments";
 fn every_table_is_decided() {
     const NOT_SHARED: &[&str] = &[
         "sync_cursors", "pending_members", "cities", "ai_conversations", "ai_messages", "ai_actions", "phone_keys",
-        "lan_shares", "lan_base", "lan_conflicts",
+        "lan_shares", "lan_base", "lan_conflicts", "lan_messages",
     ];
     let parts = SHARED.iter().filter_map(|shared| shared.parts).map(|(table, ..)| table);
     let mut decided: Vec<&str> = SHARED.iter().map(|shared| shared.name).chain(parts).chain(NOT_SHARED.iter().copied()).collect();

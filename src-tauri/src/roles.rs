@@ -58,8 +58,10 @@ pub const REPORTS_TREATMENTS: &str = "reports.treatments";
 pub const WORK_HOURS_OWN: &str = "workHours.own";
 pub const WORK_HOURS_VIEW_ALL: &str = "workHours.viewAll";
 pub const WORK_HOURS_MANAGE_ALL: &str = "workHours.manageAll";
-/// Seeing which colleagues are online on the local network, to message them (lan.rs).
+/// Seeing which colleagues are online on the local network and messaging them (lan.rs, lan_chat.rs).
 pub const MESSAGES_USE: &str = "messages.use";
+/// Sending files to them (lan_chat.rs); `messages.use` is enough to receive files.
+pub const MESSAGES_FILES: &str = "messages.files";
 /// Opening the assistant «دندان هوشمند» (assistant.rs) and its history; also enough to undo
 /// one's own assistant booking for a few minutes.
 pub const AI_USE: &str = "ai.use";
@@ -151,6 +153,7 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     permission(WORK_HOURS_VIEW_ALL, &[]),
     permission(WORK_HOURS_MANAGE_ALL, &[WORK_HOURS_VIEW_ALL]),
     permission(MESSAGES_USE, &[]),
+    permission(MESSAGES_FILES, &[MESSAGES_USE]),
     // The assistant's keys require only other assistant keys, never an app permission: ticking
     // one must not grant what the role cannot already do (SEC-F-022). Each tool needs its app
     // permission as well, re-read at run time (assistant_tools.rs).
@@ -208,6 +211,7 @@ const STAFF_PERMISSIONS: &[&str] = &[
     WORK_HOURS_OWN,
     WORK_HOURS_VIEW_ALL,
     MESSAGES_USE,
+    MESSAGES_FILES,
     EMPLOYEES_VIEW,
     EMPLOYEES_ADD,
     EMPLOYEES_EDIT,
@@ -233,6 +237,7 @@ pub const TEMPLATES: &[Template] = &[
             FINANCE_VIEW,
             WORK_HOURS_OWN,
             MESSAGES_USE,
+            MESSAGES_FILES,
         ],
     },
     Template {
@@ -245,6 +250,7 @@ pub const TEMPLATES: &[Template] = &[
             APPOINTMENTS_VIEW,
             WORK_HOURS_OWN,
             MESSAGES_USE,
+            MESSAGES_FILES,
         ],
     },
     Template {
@@ -263,6 +269,7 @@ pub const TEMPLATES: &[Template] = &[
             FINANCE_RECORD,
             WORK_HOURS_OWN,
             MESSAGES_USE,
+            MESSAGES_FILES,
         ],
     },
     Template {
@@ -285,6 +292,7 @@ pub const TEMPLATES: &[Template] = &[
             WORK_HOURS_OWN,
             WORK_HOURS_VIEW_ALL,
             MESSAGES_USE,
+            MESSAGES_FILES,
         ],
     },
     Template { key: "staff", permissions: STAFF_PERMISSIONS },
@@ -694,6 +702,9 @@ mod tests {
         let without = session(2, "front-desk", strings(&[PATIENTS_VIEW]));
         assert_eq!(require(&without, MESSAGES_USE).unwrap_err().key, "roles.errors.denied");
         require(&session(3, ROLE_STAFF, test_permissions(ROLE_STAFF)), MESSAGES_USE).unwrap();
+        let texts_only = session(2, "front-desk", strings(&[MESSAGES_USE]));
+        assert_eq!(require(&texts_only, MESSAGES_FILES).unwrap_err().key, "roles.errors.denied");
+        require(&session(3, ROLE_STAFF, test_permissions(ROLE_STAFF)), MESSAGES_FILES).unwrap();
         require(&manager(1), MESSAGES_USE).unwrap();
         assert!(receptionist.permissions.contains(&MESSAGES_USE));
     }

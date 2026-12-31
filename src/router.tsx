@@ -54,7 +54,7 @@ import { WorkHoursReportPage } from "@/pages/work-hours-report-page";
  * /patients/$patientId/close-visit │ closing a visit in one save: treatments, payment, next appointment, done mark
  * /work-hours  │ recording hours worked (local only), and adding a user to the clinic
  * /work-hours/report │ hours worked per month, of one user or everyone, with each day's details
- * /messages   │ colleagues online on the clinic's local network
+ * /messages    │ messages and files between the user and colleagues online on the clinic's local network
  * /assistant  │ «دندان هوشمند»: the colleague's own conversations with the AI assistant, and its action log
  * /reports     │ the financial summary (this computer only): income, expenses, profit, activity, by month or year
  * /reports/treatments │ the treatments of a period (this computer only): patients, fees and what was received

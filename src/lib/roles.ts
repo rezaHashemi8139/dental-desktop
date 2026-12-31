@@ -43,6 +43,7 @@ export type Permission =
   | "workHours.viewAll"
   | "workHours.manageAll"
   | "messages.use"
+  | "messages.files"
   | "ai.use"
   | "ai.patients.search"
   | "ai.appointments.view"

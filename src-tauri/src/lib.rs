@@ -31,6 +31,8 @@ mod expenses;
 mod invoices;
 mod lan;
 mod lan_channel;
+mod lan_chat;
+mod lan_files;
 mod lan_setting;
 mod lan_share;
 mod lan_sync;
@@ -3000,11 +3002,16 @@ fn watch_lan(app: AppHandle) {
 /// The colleagues online on the local network now; later changes come as `lan::EVENT`.
 #[tauri::command]
 fn lan_colleagues(state: State<'_, AuthState>) -> Result<Vec<lan::Colleague>, Message> {
-    with_permission(&state, roles::MESSAGES_USE, |session| {
+    with_messaging(&state, roles::MESSAGES_USE, |_| Ok(state.lan.colleagues()))
+}
+
+/// `with_permission`, if the user takes part in messaging on the local network (lan_setting.rs).
+fn with_messaging<T>(state: &AuthState, permission: &str, work: impl FnOnce(&Session) -> Result<T, Message>) -> Result<T, Message> {
+    with_permission(state, permission, |session| {
         if !lan_setting::enabled(&session.db, &session.info)? {
             return Err(Message::new("messages.errors.turnedOff"));
         }
-        Ok(state.lan.colleagues())
+        work(session)
     })
 }
 
@@ -3020,6 +3027,167 @@ fn set_lan_enabled(state: State<'_, AuthState>, enabled: bool) -> Result<(), Mes
     with_session(&state, |session| lan_setting::set_enabled(&session.db, &session.info, enabled))?;
     refresh_lan(&state);
     Ok(())
+}
+
+// --- Messages between colleagues on the local network (lan_chat.rs) ----------
+
+/// Runs `work` on the open session while it is `owner`'s, locked or not: messages also arrive behind the lock screen.
+fn with_owner<T>(state: &AuthState, owner: &[u8], work: impl FnOnce(&Session) -> Result<T, Message>) -> Result<T, Message> {
+    let guard = state.session.lock().unwrap();
+    let session = guard.as_ref().filter(|session| session.info.user_id == hex::encode(owner));
+    work(session.ok_or_else(|| Message::new("errors.notLoggedIn"))?)
+}
+
+/// What messages and files from the local network need from the app.
+struct ChatHost(AppHandle);
+
+impl lan_chat::Host for ChatHost {
+    fn received(&self, owner: &[u8], from: &proto::PeerCertificate, message: lan_chat::Sent) -> bool {
+        let stored = with_owner(&self.0.state::<AuthState>(), owner, |session| {
+            lan_chat::store_received(&session.db, owner, from, message, clock::now_millis())?;
+            Ok(session.info.locked)
+        });
+        match stored {
+            Ok(locked) => {
+                let _ = self.0.emit(lan_chat::EVENT, ());
+                // The lock screen says nothing about messages.
+                if !locked {
+                    flash_unfocused_window(&self.0);
+                }
+                true
+            }
+            Err(e) => {
+                eprintln!("LAN message not stored: {}", e.key);
+                false
+            }
+        }
+    }
+
+    fn file_to_send(&self, owner: &[u8], to: &proto::PeerCertificate, message: &str) -> Option<(std::fs::File, u64)> {
+        let sent = with_owner(&self.0.state::<AuthState>(), owner, |session| {
+            roles::require(&session.info, roles::MESSAGES_FILES)?;
+            lan_chat::sent_file(&session.db, owner, &to.user_id, message)
+        });
+        let (path, size) = sent.ok()??;
+        let file = std::fs::File::open(path).ok()?;
+        // Changed since: not what was sent.
+        (file.metadata().ok()?.len() == size).then_some((file, size))
+    }
+
+    fn file_saved(&self, owner: &[u8], message: &str, path: &std::path::Path) {
+        let noted = with_owner(&self.0.state::<AuthState>(), owner, |session| lan_chat::note_saved(&session.db, owner, message, path));
+        if let Err(e) = noted {
+            eprintln!("LAN file saved but not noted: {}", e.key);
+        }
+        let _ = self.0.emit(lan_chat::EVENT, ());
+    }
+
+    fn show_file(&self, file: lan_files::FileView) {
+        let _ = self.0.emit(lan_chat::FILE_EVENT, file);
+    }
+}
+
+/// The taskbar button flashes while the colleague works in another program.
+fn flash_unfocused_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main").filter(|window| !window.is_focused().unwrap_or(false)) {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+}
+
+/// The logged-in user's conversations with colleagues, on this computer; also while messaging is turned off.
+#[tauri::command]
+fn lan_conversations(state: State<'_, AuthState>) -> Result<Vec<lan_chat::Conversation>, Message> {
+    with_permission(&state, roles::MESSAGES_USE, |session| lan_chat::conversations(&session.db, &lan_chat::id_bytes(&session.info.user_id)?))
+}
+
+/// The latest `limit` messages with a colleague.
+#[tauri::command]
+fn lan_messages(state: State<'_, AuthState>, colleague: String, limit: u32) -> Result<lan_chat::ChatPage, Message> {
+    with_permission(&state, roles::MESSAGES_USE, |session| {
+        lan_chat::messages(&session.db, &lan_chat::id_bytes(&session.info.user_id)?, &lan_chat::id_bytes(&colleague)?, limit)
+    })
+}
+
+#[tauri::command]
+fn read_lan_messages(app: AppHandle, state: State<'_, AuthState>, colleague: String) -> Result<(), Message> {
+    let read = with_permission(&state, roles::MESSAGES_USE, |session| {
+        lan_chat::mark_read(&session.db, &lan_chat::id_bytes(&session.info.user_id)?, &lan_chat::id_bytes(&colleague)?)
+    })?;
+    if read {
+        let _ = app.emit(lan_chat::EVENT, ());
+    }
+    Ok(())
+}
+
+/// Deletes the user's own copy of a conversation.
+#[tauri::command]
+fn delete_lan_conversation(app: AppHandle, state: State<'_, AuthState>, colleague: String) -> Result<(), Message> {
+    with_permission(&state, roles::MESSAGES_USE, |session| {
+        lan_chat::delete_conversation(&session.db, &lan_chat::id_bytes(&session.info.user_id)?, &lan_chat::id_bytes(&colleague)?)
+    })?;
+    let _ = app.emit(lan_chat::EVENT, ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_lan_message(app: AppHandle, colleague: String, text: String) -> Result<(), Message> {
+    let message = lan_chat::Sent::text(&text)?;
+    send_on_lan(app, roles::MESSAGES_USE, colleague, message, None).await
+}
+
+/// Offers a colleague the file at `path`, which the user chose in an Open dialog.
+#[tauri::command]
+async fn send_lan_file(app: AppHandle, colleague: String, path: PathBuf) -> Result<(), Message> {
+    let message = lan_chat::Sent::file(&path)?;
+    send_on_lan(app, roles::MESSAGES_FILES, colleague, message, Some(path)).await
+}
+
+/// Sends `message` and keeps it in the user's own history once the colleague's computer has it.
+async fn send_on_lan(
+    app: AppHandle,
+    permission: &'static str,
+    colleague: String,
+    message: lan_chat::Sent,
+    path: Option<PathBuf>,
+) -> Result<(), Message> {
+    // Waits for the other computer, without the session's lock.
+    let sending = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AuthState>();
+        let owner = with_messaging(&state, permission, |session| lan_chat::id_bytes(&session.info.user_id))?;
+        let peer = state.lan.send_message(&lan_chat::id_bytes(&colleague)?, &message)?;
+        with_owner(&state, &owner, |session| {
+            lan_chat::store_sent(&session.db, &owner, &peer, &message, path.as_deref(), clock::now_millis())
+        })?;
+        let _ = app.emit(lan_chat::EVENT, ());
+        Ok(())
+    });
+    sending.await.map_err(|e| Message::error("errors.unknown", e))?
+}
+
+/// Fetches the file of a received message and saves it as `path`, which the user chose in a Save dialog.
+#[tauri::command]
+async fn save_lan_file(state: State<'_, AuthState>, id: String, path: PathBuf) -> Result<(), Message> {
+    let file = with_messaging(&state, roles::MESSAGES_USE, |session| {
+        lan_chat::offered_file(&session.db, &lan_chat::id_bytes(&session.info.user_id)?, &id)
+    })?;
+    state.lan.take_file(&file, path)
+}
+
+/// Stops fetching a file. Nothing left to stop is fine: it may just have finished.
+#[tauri::command]
+async fn stop_lan_file(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    with_session(&state, |_| Ok(()))?;
+    state.lan.stop_file(&id);
+    Ok(())
+}
+
+/// Shows the file of a message in its folder.
+#[tauri::command]
+async fn show_lan_file(state: State<'_, AuthState>, id: String) -> Result<(), Message> {
+    let path = with_permission(&state, roles::MESSAGES_USE, |session| {
+        lan_chat::file_path(&session.db, &lan_chat::id_bytes(&session.info.user_id)?, &id)
+    })?;
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|_| Message::new("messages.errors.fileMoved"))
 }
 
 // --- Sharing the database on the local network (lan_share.rs, lan_sync.rs) ---
@@ -4037,13 +4205,13 @@ pub fn run() {
             let watcher = Watcher::new(api.clone());
             let assistant_server = assistant_server::Link::new(assistant_server::server(&api));
             let ctx = Context::new(data_dir.clone(), api);
-            let (handle, answering) = (app.handle().clone(), app.handle().clone());
+            let (handle, answering, chat) = (app.handle().clone(), app.handle().clone(), ChatHost(app.handle().clone()));
             let notify = move |colleagues| {
                 let _ = handle.emit(lan::EVENT, colleagues);
                 let _ = handle.emit(lan_share::EVENT, false);
             };
             let answer = move |peer: &[u8], request| answer_lan(&answering, peer, request);
-            let lan = lan::Lan::new(data_dir.clone(), ctx.signing_public_key, notify, answer);
+            let lan = lan::Lan::new(data_dir.clone(), ctx.signing_public_key, notify, answer, chat);
             app.manage(AuthState {
                 updates: update::Updates::new(&data_dir),
                 ctx,
@@ -4170,6 +4338,15 @@ pub fn run() {
             mobile_file_send,
             mobile_file_save,
             mobile_file_end,
+            lan_conversations,
+            lan_messages,
+            read_lan_messages,
+            delete_lan_conversation,
+            send_lan_message,
+            send_lan_file,
+            save_lan_file,
+            stop_lan_file,
+            show_lan_file,
             assistant_actions,
             list_medical_alerts,
             save_medical_alert,

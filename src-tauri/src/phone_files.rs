@@ -147,16 +147,16 @@ impl<T> Transfer<T> {
 }
 
 /// The file being received, under its temporary name: deleted when dropped before `save`.
-struct PartFile {
+pub(crate) struct PartFile {
     /// None once it is closed.
     file: Option<File>,
     path: PathBuf,
-    target: PathBuf,
+    pub(crate) target: PathBuf,
 }
 
 impl PartFile {
     /// Under the first name that is free: another file there is not ours to overwrite.
-    fn create(target: PathBuf) -> io::Result<Self> {
+    pub(crate) fn create(target: PathBuf) -> io::Result<Self> {
         let mut number = 1;
         loop {
             let mut path = target.as_os_str().to_owned();
@@ -169,16 +169,16 @@ impl PartFile {
         }
     }
 
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.file.as_mut().map_or(Ok(()), |file| file.write_all(bytes))
     }
 
     /// Everything is on the disk.
-    fn finish(&mut self) -> io::Result<()> {
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
         self.file.take().map_or(Ok(()), |file| file.sync_all())
     }
 
-    fn save(&self) -> io::Result<()> {
+    pub(crate) fn save(&self) -> io::Result<()> {
         crate::backup::rename_when_free(&self.path, &self.target)
     }
 }
@@ -191,9 +191,9 @@ impl Drop for PartFile {
     }
 }
 
-/// A file name from the phone as Windows can save it: without folders, characters it does not allow, or those that
+/// A file name from the phone or another computer as Windows can save it: without folders, characters it does not allow, or those that
 /// turn the text around and hide the real extension.
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let turns_text = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let cleaned: String = base

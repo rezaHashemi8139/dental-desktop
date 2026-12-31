@@ -14,7 +14,8 @@
 //!
 //! An announcement carries only the clinic and installation ids and a port: names are
 //! exchanged inside the channel, after both sides proved who they are. The channel also carries
-//! the shared database (lan_share.rs), for as long as this service runs. At logout
+//! messages and files between colleagues (lan_chat.rs) and the shared database (lan_share.rs), for as
+//! long as this service runs. At logout
 //! everything stops at once, so nobody can reach the user here any more.
 //!
 //! Nothing here depends on the operating system or the kind of network: plain UDP
@@ -34,8 +35,11 @@ use serde::{Deserialize, Serialize};
 use sysinfo::Networks;
 
 use crate::lan_channel::{self, Channel, Expectations, Frame, Receiver, Sender};
+use crate::lan_chat;
+use crate::lan_files::{self, Incoming, Written};
 use crate::lan_share::Hello;
 use crate::lan_sync;
+use crate::message::Message;
 use crate::peer_identity::{self, PeerIdentity};
 use crate::proto::{PeerCertificate, SignedPeerCertificate};
 
@@ -63,6 +67,8 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the other computer may take to answer a question about the shared database.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the other computer may take to store a message.
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the background threads check whether to stop.
 const POLL: Duration = Duration::from_millis(250);
 /// Of two installations that found each other, the one with the smaller id connects;
@@ -99,6 +105,8 @@ type Notify = Arc<dyn Fn(Vec<Colleague>) + Send + Sync>;
 /// Answers what the installation (its id) asks about the shared database.
 type Answer = Arc<dyn Fn(&[u8], lan_sync::Request) -> lan_sync::Reply + Send + Sync>;
 
+const NOT_ONLINE: &str = "messages.errors.notOnline";
+
 /// Another computer of the clinic with an open channel that can share its database (lan_share.rs).
 #[derive(Debug, Clone)]
 pub struct Computer {
@@ -114,6 +122,7 @@ pub struct Lan {
     signing_public_key: [u8; 32],
     notify: Notify,
     answer: Answer,
+    chat: Arc<dyn lan_chat::Host>,
     running: Mutex<Option<Running>>,
 }
 
@@ -124,14 +133,15 @@ struct Running {
 
 impl Lan {
     /// `notify` gets the colleagues whenever they change, unless the session is locked;
-    /// `answer` gets what other computers ask about the shared database.
+    /// `answer` gets what other computers ask about the shared database, `chat` the messages and files.
     pub fn new(
         data_dir: PathBuf,
         signing_public_key: [u8; 32],
         notify: impl Fn(Vec<Colleague>) + Send + Sync + 'static,
         answer: impl Fn(&[u8], lan_sync::Request) -> lan_sync::Reply + Send + Sync + 'static,
+        chat: impl lan_chat::Host + 'static,
     ) -> Self {
-        Self { data_dir, signing_public_key, notify: Arc::new(notify), answer: Arc::new(answer), running: Mutex::new(None) }
+        Self { data_dir, signing_public_key, notify: Arc::new(notify), answer: Arc::new(answer), chat: Arc::new(chat), running: Mutex::new(None) }
     }
 
     /// Starts, updates or stops the service to match the open session (None: stop).
@@ -150,7 +160,7 @@ impl Lan {
         if let Some(old) = running.take() {
             old.stop();
         }
-        match Running::start(&self.data_dir, self.signing_public_key, Arc::clone(&self.notify), Arc::clone(&self.answer), wanted) {
+        match Running::start(&self.data_dir, self.signing_public_key, Arc::clone(&self.notify), Arc::clone(&self.answer), Arc::clone(&self.chat), wanted) {
             Ok(started) => *running = Some(started),
             Err(e) => eprintln!("LAN messaging not started: {e}"),
         }
@@ -169,13 +179,40 @@ impl Lan {
     /// Asks `installation` something about the shared database and waits for the answer.
     /// One question at a time (lib.rs asks from one thread).
     pub fn ask(&self, installation: &[u8], request: lan_sync::Request) -> Result<lan_sync::Reply, lan_sync::Stop> {
-        let shared = self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.shared));
-        shared.and_then(|shared| shared.ask(installation, request)).ok_or_else(|| lan_sync::Stop::Peer("no answer".into()))
+        self.shared().and_then(|shared| shared.ask(installation, request)).ok_or_else(|| lan_sync::Stop::Peer("no answer".into()))
+    }
+
+    /// Sends `message` to the user `to` and waits until it is stored there. Returns who took it.
+    pub fn send_message(&self, to: &[u8], message: &lan_chat::Sent) -> Result<PeerCertificate, Message> {
+        self.shared().ok_or_else(|| Message::new(NOT_ONLINE))?.send_message(to, message)
+    }
+
+    /// Starts to fetch `file` into `target`; `lan_chat::Host::show_file` tells how it goes.
+    pub fn take_file(&self, file: &lan_chat::OfferedFile, target: PathBuf) -> Result<(), Message> {
+        self.shared().ok_or_else(|| Message::new(NOT_ONLINE))?.take_file(file, target)
+    }
+
+    /// Stops fetching the file of `message`, if it is on its way.
+    pub fn stop_file(&self, message: &str) {
+        if let Some(shared) = self.shared() {
+            shared.stop_file(message);
+        }
+    }
+
+    fn shared(&self) -> Option<Arc<Shared>> {
+        self.running.lock().unwrap().as_ref().map(|r| Arc::clone(&r.shared))
     }
 }
 
 impl Running {
-    fn start(data_dir: &Path, signing_public_key: [u8; 32], notify: Notify, answer: Answer, wanted: Wanted) -> std::io::Result<Self> {
+    fn start(
+        data_dir: &Path,
+        signing_public_key: [u8; 32],
+        notify: Notify,
+        answer: Answer,
+        chat: Arc<dyn lan_chat::Host>,
+        wanted: Wanted,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind(LISTEN_ON).or_else(|_| TcpListener::bind((LISTEN_ON.0, 0)))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -202,9 +239,11 @@ impl Running {
             handshakes: AtomicUsize::new(0),
             next_channel: AtomicU64::new(0),
             next_question: AtomicU64::new(0),
+            next_transfer: AtomicU64::new(0),
             remembered: Mutex::new(Remembered::load(data_dir)),
             notify,
             answer,
+            chat,
         });
 
         let mut threads = Vec::new();
@@ -246,6 +285,20 @@ struct Peer {
     share: Option<Hello>,
     /// Who waits for the answer to which question (`Shared::ask`).
     waiting: Option<(u64, mpsc::Sender<lan_sync::Reply>)>,
+    /// Whether it takes messages and files.
+    chat: bool,
+    /// Who waits for the answer to which message.
+    unanswered: HashMap<String, mpsc::Sender<bool>>,
+    /// The files fetched from it, by this side's transfer number.
+    incoming: HashMap<u64, Fetch>,
+    /// How far the files it fetches are, by its transfer number.
+    outgoing: HashMap<u64, mpsc::Sender<u64>>,
+}
+
+struct Fetch {
+    /// The message the file came as.
+    message: String,
+    file: Arc<Mutex<Incoming>>,
 }
 
 /// A connection attempt in progress.
@@ -275,9 +328,11 @@ struct Shared {
     handshakes: AtomicUsize,
     next_channel: AtomicU64,
     next_question: AtomicU64,
+    next_transfer: AtomicU64,
     remembered: Mutex<Remembered>,
     notify: Notify,
     answer: Answer,
+    chat: Arc<dyn lan_chat::Host>,
 }
 
 impl Shared {
@@ -314,7 +369,7 @@ impl Shared {
     }
 
     fn status(&self) -> Frame {
-        Frame::Status { locked: self.locked.load(Ordering::Relaxed), share: Some(self.share.read().unwrap().clone()) }
+        Frame::Status { locked: self.locked.load(Ordering::Relaxed), share: Some(self.share.read().unwrap().clone()), chat: true }
     }
 
     fn computers(&self) -> Vec<Computer> {
@@ -523,9 +578,9 @@ impl Shared {
         let me = self.me.read().unwrap().clone();
         let first = self.status();
         match lan_channel::open(stream, initiated_here, &me, &self.expectations(), &first) {
-            Ok((channel, Frame::Status { locked, share })) => {
+            Ok((channel, Frame::Status { locked, share, chat })) => {
                 self.remembered.lock().unwrap().add(address);
-                self.keep(channel, locked, share, initiated_here);
+                self.keep(channel, locked, share, chat, initiated_here);
             }
             Ok((channel, _)) => channel.sender.shutdown(),
             Err(e) => eprintln!("LAN: no channel with {address}: {e}"),
@@ -534,7 +589,7 @@ impl Shared {
 
     /// Keeps a new channel. With two channels to one installation (both sides
     /// connected at once), both sides keep the one the smaller id opened.
-    fn keep(self: &Arc<Self>, channel: Channel, locked: bool, share: Option<Hello>, initiated_here: bool) {
+    fn keep(self: &Arc<Self>, channel: Channel, locked: bool, share: Option<Hello>, chat: bool, initiated_here: bool) {
         let Channel { peer: certificate, sender, receiver } = channel;
         let installation = certificate.installation_id.clone();
         let smaller_here = self.installation_id < installation;
@@ -555,7 +610,19 @@ impl Shared {
             }
             peers.insert(
                 installation.clone(),
-                Peer { channel: id, certificate, locked, initiated_here, sender: Arc::new(Mutex::new(sender)), share, waiting: None },
+                Peer {
+                    channel: id,
+                    certificate,
+                    locked,
+                    initiated_here,
+                    sender: Arc::new(Mutex::new(sender)),
+                    share,
+                    waiting: None,
+                    chat,
+                    unanswered: HashMap::new(),
+                    incoming: HashMap::new(),
+                    outgoing: HashMap::new(),
+                },
             );
         }
         self.first_seen.lock().unwrap().remove(&installation);
@@ -565,13 +632,14 @@ impl Shared {
     }
 
     /// Handles a channel's frames until it ends, then forgets the peer.
-    fn receive_frames(&self, installation: Vec<u8>, channel: u64, mut receiver: Receiver) {
+    fn receive_frames(self: &Arc<Self>, installation: Vec<u8>, channel: u64, mut receiver: Receiver) {
         while let Ok(frame) = receiver.receive(SILENCE_LIMIT) {
             let shown = matches!(frame, Frame::Status { .. } | Frame::Certificate { .. });
             let handled = match frame {
-                Frame::Status { locked, share } => self.with_peer(&installation, channel, |peer| {
+                Frame::Status { locked, share, chat } => self.with_peer(&installation, channel, |peer| {
                     peer.locked = locked;
                     peer.share = share;
+                    peer.chat = chat;
                 }),
                 Frame::Request { id, request } => {
                     let mut sender = None;
@@ -589,6 +657,31 @@ impl Shared {
                 }),
                 Frame::Certificate { signed } => self.renew_peer(&installation, channel, &signed),
                 Frame::Ping => true,
+                Frame::Message { message } => self.message_came(&installation, channel, message),
+                Frame::MessageAnswer { id, stored } => self.with_peer(&installation, channel, |peer| {
+                    if let Some(answered) = peer.unanswered.remove(&id) {
+                        let _ = answered.send(stored);
+                    }
+                }),
+                Frame::TakeFile { transfer, message } => self.file_asked(&installation, channel, transfer, message),
+                Frame::Piece { transfer, bytes } => self.piece_came(&installation, channel, transfer, &bytes),
+                Frame::FileReceived { transfer, bytes } => self.with_peer(&installation, channel, |peer| {
+                    if let Some(received) = peer.outgoing.get(&transfer) {
+                        // Fails when its thread is ending the transfer already.
+                        let _ = received.send(bytes);
+                    }
+                }),
+                Frame::StopFile { transfer } => self.with_peer(&installation, channel, |peer| {
+                    peer.outgoing.remove(&transfer);
+                }),
+                Frame::FileUnavailable { transfer } => {
+                    let mut gone = None;
+                    let current = self.with_peer(&installation, channel, |peer| gone = peer.incoming.remove(&transfer));
+                    if let Some(fetch) = gone {
+                        fetch.file.lock().unwrap().fail("messages.errors.fileUnavailable");
+                    }
+                    current
+                }
             };
             if !handled {
                 break;
@@ -608,6 +701,127 @@ impl Shared {
             peer.sender.lock().unwrap().shutdown();
             self.changed();
         }
+    }
+
+    // --- Messages and files (lan_chat.rs, lan_files.rs) ----------------------
+
+    /// To every computer the user `to` is logged in on; one that stored it is enough.
+    fn send_message(&self, to: &[u8], message: &lan_chat::Sent) -> Result<PeerCertificate, Message> {
+        let mut waiting = Vec::new();
+        let mut online = false;
+        for peer in self.peers.lock().unwrap().values_mut().filter(|peer| peer.certificate.user_id == to) {
+            online = true;
+            if peer.chat {
+                let (answered, answer) = mpsc::channel();
+                peer.unanswered.insert(message.id.clone(), answered);
+                waiting.push((peer.certificate.clone(), Arc::clone(&peer.sender), answer));
+            }
+        }
+        if waiting.is_empty() {
+            return Err(Message::new(if online { "messages.errors.oldVersion" } else { NOT_ONLINE }));
+        }
+        for (_, sender, _) in &waiting {
+            self.send(sender, &Frame::Message { message: message.clone() });
+        }
+        let until = Instant::now() + MESSAGE_TIMEOUT;
+        waiting
+            .into_iter()
+            // The channel's end drops the peer and with it `answered`, which ends the wait too.
+            .find(|(_, _, answer)| answer.recv_timeout(until.saturating_duration_since(Instant::now())) == Ok(true))
+            .map(|(certificate, ..)| certificate)
+            .ok_or_else(|| Message::new("messages.errors.notDelivered"))
+    }
+
+    fn message_came(&self, installation: &[u8], channel: u64, message: lan_chat::Sent) -> bool {
+        let Some((certificate, sender)) = self.peer(installation, channel) else { return false };
+        let id = message.id.clone();
+        let stored = !self.stopped() && self.chat.received(&self.user_id, &certificate, message);
+        self.send(&sender, &Frame::MessageAnswer { id, stored });
+        true
+    }
+
+    fn take_file(&self, file: &lan_chat::OfferedFile, target: PathBuf) -> Result<(), Message> {
+        let connected = |peer: &&mut Peer| peer.chat && peer.certificate.user_id == file.colleague_id;
+        let away = || Message::new("messages.errors.fileAway");
+        self.peers.lock().unwrap().get_mut(&file.installation_id).filter(connected).ok_or_else(away)?;
+        let mut incoming = Incoming::start(Arc::clone(&self.chat), file.message.clone(), file.size, target)?;
+        // An empty file is complete already.
+        if let Written::Saved(path) = incoming.write(&[]) {
+            self.chat.file_saved(&self.user_id, &file.message, &path);
+            return Ok(());
+        }
+        let transfer = self.next_transfer.fetch_add(1, Ordering::Relaxed);
+        let fetch = Fetch { message: file.message.clone(), file: Arc::new(Mutex::new(incoming)) };
+        let sender = {
+            let mut peers = self.peers.lock().unwrap();
+            let peer = peers.get_mut(&file.installation_id).filter(connected).ok_or_else(away)?;
+            peer.incoming.insert(transfer, fetch);
+            Arc::clone(&peer.sender)
+        };
+        self.send(&sender, &Frame::TakeFile { transfer, message: file.message.clone() });
+        Ok(())
+    }
+
+    fn stop_file(&self, message: &str) {
+        let mut stopped = Vec::new();
+        for peer in self.peers.lock().unwrap().values_mut() {
+            for (transfer, fetch) in peer.incoming.extract_if(|_, fetch| fetch.message == message) {
+                stopped.push((Arc::clone(&peer.sender), transfer, fetch));
+            }
+        }
+        for (sender, transfer, fetch) in stopped {
+            fetch.file.lock().unwrap().stop();
+            self.send(&sender, &Frame::StopFile { transfer });
+        }
+    }
+
+    /// The peer fetches the file it got as `message`: a thread of its own sends it.
+    fn file_asked(self: &Arc<Self>, installation: &[u8], channel: u64, transfer: u64, message: String) -> bool {
+        let Some((certificate, sender)) = self.peer(installation, channel) else { return false };
+        let Some((source, size)) = self.chat.file_to_send(&self.user_id, &certificate, &message) else {
+            self.send(&sender, &Frame::FileUnavailable { transfer });
+            return true;
+        };
+        let (progress, received) = mpsc::channel();
+        if !self.with_peer(installation, channel, |peer| drop(peer.outgoing.insert(transfer, progress))) {
+            return false;
+        }
+        let (shared, installation) = (Arc::clone(self), installation.to_vec());
+        thread::spawn(move || {
+            let sent = lan_files::send(source, size, &received, |bytes| shared.send(&sender, &Frame::Piece { transfer, bytes }));
+            if sent.is_err() {
+                shared.send(&sender, &Frame::FileUnavailable { transfer });
+            }
+            shared.with_peer(&installation, channel, |peer| drop(peer.outgoing.remove(&transfer)));
+        });
+        true
+    }
+
+    fn piece_came(&self, installation: &[u8], channel: u64, transfer: u64, bytes: &[u8]) -> bool {
+        let Some((_, sender)) = self.peer(installation, channel) else { return false };
+        let mut fetched = None;
+        self.with_peer(installation, channel, |peer| {
+            fetched = peer.incoming.get(&transfer).map(|fetch| (fetch.message.clone(), Arc::clone(&fetch.file)));
+        });
+        // The pieces still on their way after a transfer ended are ignored.
+        let Some((message, file)) = fetched else { return true };
+        let written = file.lock().unwrap().write(bytes);
+        let (answer, over) = match written {
+            Written::More(bytes) => (Frame::FileReceived { transfer, bytes }, false),
+            Written::Saved(path) => {
+                self.chat.file_saved(&self.user_id, &message, &path);
+                (Frame::StopFile { transfer }, true)
+            }
+            Written::Over => (Frame::StopFile { transfer }, true),
+        };
+        self.send(&sender, &answer);
+        !over || self.with_peer(installation, channel, |peer| drop(peer.incoming.remove(&transfer)))
+    }
+
+    /// Who is at the other end of `channel`, and how to send there, while it is the peer's channel.
+    fn peer(&self, installation: &[u8], channel: u64) -> Option<(PeerCertificate, Arc<Mutex<Sender>>)> {
+        let peers = self.peers.lock().unwrap();
+        peers.get(installation).filter(|peer| peer.channel == channel).map(|peer| (peer.certificate.clone(), Arc::clone(&peer.sender)))
     }
 
     /// Runs `change` on the peer if `channel` is still its channel.
@@ -795,6 +1009,35 @@ mod tests {
         Arc::new(|_, _| lan_sync::Reply::Refused)
     }
 
+    /// A colleague's computer, as far as messages and files go.
+    #[derive(Default)]
+    struct Desk {
+        received: Mutex<Vec<(Vec<u8>, lan_chat::Sent)>>,
+        /// The file it gives for any message.
+        source: Option<PathBuf>,
+        saved: Mutex<Vec<PathBuf>>,
+        shown: Mutex<Vec<lan_files::FileView>>,
+    }
+
+    impl lan_chat::Host for Arc<Desk> {
+        fn received(&self, owner: &[u8], from: &PeerCertificate, message: lan_chat::Sent) -> bool {
+            assert_ne!(owner, from.user_id);
+            self.received.lock().unwrap().push((from.user_id.clone(), message));
+            true
+        }
+        fn file_to_send(&self, _: &[u8], _: &PeerCertificate, _: &str) -> Option<(std::fs::File, u64)> {
+            let file = std::fs::File::open(self.source.as_ref()?).ok()?;
+            let size = file.metadata().ok()?.len();
+            Some((file, size))
+        }
+        fn file_saved(&self, _: &[u8], _: &str, path: &Path) {
+            self.saved.lock().unwrap().push(path.to_owned());
+        }
+        fn show_file(&self, file: lan_files::FileView) {
+            self.shown.lock().unwrap().push(file);
+        }
+    }
+
     fn certificate(user: u8, name: &str) -> PeerCertificate {
         PeerCertificate { user_id: vec![user; 16], full_name: name.into(), ..Default::default() }
     }
@@ -814,7 +1057,7 @@ mod tests {
         let wanted = Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, share: Hello::default(), now: 1000 };
         let dir = std::env::temp_dir().join(format!("dental-lan-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let running = Running::start(&dir, public, Arc::new(|_| {}), refusing(), wanted).unwrap();
+        let running = Running::start(&dir, public, Arc::new(|_| {}), refusing(), Arc::new(Arc::new(Desk::default())), wanted).unwrap();
         let beacon = running.shared.beacon(ANNOUNCE);
         let parsed = parse_beacon(&beacon).unwrap();
         assert_eq!((parsed.kind, parsed.clinic_id, parsed.installation_id), (ANNOUNCE, CLINIC.as_slice(), [1u8; 16].as_slice()));
@@ -831,7 +1074,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let lists = Arc::new(Mutex::new(Vec::new()));
         let notified = Arc::clone(&lists);
-        let lan = Lan::new(dir.clone(), public, move |colleagues| notified.lock().unwrap().push(colleagues), |_, _| lan_sync::Reply::Refused);
+        let lan = Lan::new(dir.clone(), public, move |colleagues| notified.lock().unwrap().push(colleagues), |_, _| lan_sync::Reply::Refused, Arc::new(Desk::default()));
         lan.apply(Some(Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, share: Hello::default(), now: 1000 }));
         assert!(lists.lock().unwrap().is_empty());
         lan.apply(None);
@@ -856,7 +1099,7 @@ mod tests {
             let own = dir.join(id.to_string());
             std::fs::create_dir_all(&own).unwrap();
             let wanted = Wanted { identity: identity(&server, CLINIC, id, id, 2000), locked: false, share: Hello::default(), now: 1000 };
-            Running::start(&own, public, Arc::new(|_| {}), answer, wanted).unwrap()
+            Running::start(&own, public, Arc::new(|_| {}), answer, Arc::new(Arc::new(Desk::default())), wanted).unwrap()
         };
         let (here, there) = (lan_sync::tests::Side::new("channel-a", [2; 16]), lan_sync::tests::Side::new("channel-b", [1; 16]));
         (1..=3).for_each(|id| here.payment(id, 1000.5));
@@ -887,6 +1130,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A message and a file of several pieces go from one computer to the other over a real, encrypted channel.
+    #[test]
+    fn messages_and_files_reach_a_colleague() {
+        let (server, public) = server_key();
+        let dir = std::env::temp_dir().join(format!("dental-lan-chat-pair-{}", std::process::id()));
+        let start = |id: u8, desk: &Arc<Desk>| {
+            let own = dir.join(id.to_string());
+            std::fs::create_dir_all(&own).unwrap();
+            let wanted = Wanted { identity: identity(&server, CLINIC, id, id * 10, 2000), locked: false, share: Hello::default(), now: 1000 };
+            Running::start(&own, public, Arc::new(|_| {}), refusing(), Arc::new(Arc::clone(desk)), wanted).unwrap()
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.bin");
+        let content: Vec<u8> = (0..3 * phone_protocol::media::PIECE_BYTES + 5).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&source, &content).unwrap();
+        let (ali, sara) = (Arc::new(Desk { source: Some(source.clone()), ..Default::default() }), Arc::new(Desk::default()));
+        let (a, b) = (start(1, &ali), start(2, &sara));
+        let wait_for = |check: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !check() {
+                assert!(Instant::now() < until, "timed out");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        let hello = lan_chat::Sent::text("hello").unwrap();
+        assert_eq!(a.shared.send_message(&[20; 16], &hello).unwrap_err().key, NOT_ONLINE);
+        let address = SocketAddr::from(([127, 0, 0, 1], b.shared.port));
+        a.shared.connect(Attempt::Address(address), address);
+        wait_for(&|| !a.shared.colleagues().is_empty() && !b.shared.colleagues().is_empty());
+        assert_eq!(a.shared.send_message(&[20; 16], &hello).unwrap().installation_id, [2; 16]);
+        assert_eq!(*sara.received.lock().unwrap(), [(vec![10; 16], hello)]);
+
+        let last_state = |desk: &Desk| desk.shown.lock().unwrap().last().map(|view| view.state);
+        let offered = |size| lan_chat::OfferedFile { message: "01".into(), colleague_id: vec![10; 16], installation_id: vec![1; 16], size };
+        let target = dir.join("target.bin");
+        b.shared.take_file(&offered(content.len() as u64), target.clone()).unwrap();
+        wait_for(&|| !sara.saved.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&target).unwrap(), content);
+        assert_eq!(last_state(&sara), Some(lan_files::FileState::Saved));
+
+        // Larger than announced: nothing is left of it. Not the colleague who sent it: not even asked.
+        let refused = dir.join("refused.bin");
+        b.shared.take_file(&offered(10), refused.clone()).unwrap();
+        wait_for(&|| last_state(&sara) == Some(lan_files::FileState::Failed));
+        wait_for(&|| std::fs::read_dir(&dir).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().starts_with("refused")));
+        let of_another = lan_chat::OfferedFile { colleague_id: vec![30; 16], ..offered(10) };
+        assert_eq!(b.shared.take_file(&of_another, refused.clone()).unwrap_err().key, "messages.errors.fileAway");
+        // The other side has no file to give.
+        a.shared.take_file(&lan_chat::OfferedFile { colleague_id: vec![20; 16], installation_id: vec![2; 16], ..offered(10) }, refused).unwrap();
+        wait_for(&|| last_state(&ali) == Some(lan_files::FileState::Failed));
+
+        a.stop();
+        b.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Two installations of the clinic, both on this computer, find each other over
     /// loopback through remembered addresses, see each other's lock, and forget each
     /// other once one stops.
@@ -897,8 +1197,8 @@ mod tests {
         let (dir_a, dir_b) = (dir.join("a"), dir.join("b"));
         std::fs::create_dir_all(&dir_a).unwrap();
         std::fs::create_dir_all(&dir_b).unwrap();
-        let a = Running::start(&dir_a, public, Arc::new(|_| {}), refusing(), Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, share: Hello::default(), now: 1000 }).unwrap();
-        let b = Running::start(&dir_b, public, Arc::new(|_| {}), refusing(), Wanted { identity: identity(&server, CLINIC, 2, 20, 2000), locked: true, share: Hello::default(), now: 1000 }).unwrap();
+        let a = Running::start(&dir_a, public, Arc::new(|_| {}), refusing(), Arc::new(Arc::new(Desk::default())), Wanted { identity: identity(&server, CLINIC, 1, 10, 2000), locked: false, share: Hello::default(), now: 1000 }).unwrap();
+        let b = Running::start(&dir_b, public, Arc::new(|_| {}), refusing(), Arc::new(Arc::new(Desk::default())), Wanted { identity: identity(&server, CLINIC, 2, 20, 2000), locked: true, share: Hello::default(), now: 1000 }).unwrap();
         a.shared.connect(Attempt::Address(SocketAddr::from(([127, 0, 0, 1], b.shared.port))), SocketAddr::from(([127, 0, 0, 1], b.shared.port)));
 
         let wait_for = |check: &dyn Fn() -> bool| {

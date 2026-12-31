@@ -691,7 +691,32 @@ const MIGRATIONS: &[Migration] = &[
         keep_mine       INTEGER,            -- what a colleague chose; NULL until then
         PRIMARY KEY (installation_id, table_name, row_key, field)
     ) WITHOUT ROWID;"),
+    // 47: messages and files between colleagues on the local network (lan_chat.rs). Local only.
+    Migration::Code(lan_messages_table),
 ];
+
+/// Migration 47: the table, and staff may send files as they may message.
+fn lan_messages_table(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS lan_messages (
+            owner_id        BLOB NOT NULL,      -- server user id (users.id) of the colleague whose copy it is
+            id              BLOB NOT NULL,      -- random, 16 bytes; the same in the other colleague's copy
+            colleague_id    BLOB NOT NULL,      -- server user id of the other colleague
+            colleague_name  TEXT NOT NULL,      -- as it was then: they may not be in users here
+            installation_id BLOB NOT NULL,      -- the computer they were logged in on; a received file is fetched from it
+            outgoing        INTEGER NOT NULL,   -- 1: sent by the owner
+            unread          INTEGER NOT NULL,   -- 1: received and not seen yet
+            text            TEXT NOT NULL,      -- '' for a file
+            file_name       TEXT,               -- NULL for a text
+            file_size       INTEGER,            -- bytes
+            file_path       TEXT,               -- where it was sent from, or saved here; NULL until saved
+            at              INTEGER NOT NULL,   -- unix milliseconds, by this computer's clock
+            PRIMARY KEY (owner_id, id)          -- both copies may meet in one database (merge_contents)
+        );
+        CREATE INDEX IF NOT EXISTS lan_messages_conversation ON lan_messages (owner_id, colleague_id, at);",
+    )?;
+    crate::roles::grant_staff(db, crate::roles::MESSAGES_FILES)
+}
 
 fn phone_about_columns(db: &Connection) -> rusqlite::Result<()> {
     add_missing_columns(
@@ -847,7 +872,7 @@ pub const SYNC_REJECTED: &str = "rejected";
 pub const SYNCED_TABLES: &[&str] = &["patients", "treatments", "medical_alerts", "appointments", "suppliers"];
 
 /// Tables that never leave this computer: who may log in here and their roles,
-/// sync bookkeeping, users added offline, working hours, reminders, and **every financial table** (fees,
+/// sync bookkeeping, users added offline, working hours, reminders, colleagues' messages, and **every financial table** (fees,
 /// payments, balances, debts...). Financial data must never reach the server, so
 /// a financial table always goes here, never in SYNCED_TABLES.
 ///
@@ -880,6 +905,7 @@ pub const LOCAL_ONLY_TABLES: &[&str] = &[
     "lan_shares",
     "lan_base",
     "lan_conflicts",
+    "lan_messages",
 ];
 
 /// The schema version this app writes: how many migrations it has.

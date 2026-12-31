@@ -21,12 +21,15 @@ use std::io;
 use std::net::{Shutdown, TcpStream};
 use std::time::Duration;
 
+use phone_protocol::media::{piece_frame, Piece};
 use prost::Message as _;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 /// Shared with the phone app: the frames and their errors.
 pub use phone_protocol::frames::{read_frame, write_frame, ChannelError, Result, MAX_FRAME};
 
+use crate::lan_chat;
 use crate::lan_share::Hello;
 use crate::lan_sync;
 use crate::peer_identity::{self, PeerIdentity};
@@ -53,6 +56,9 @@ pub enum Frame {
         /// About sharing the database (lan_share.rs); none from a version that cannot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         share: Option<Hello>,
+        /// Whether it takes the frames about messages and files (lan_chat.rs): an older version closes the channel.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        chat: bool,
     },
     /// The sender's renewed certificate (SignedPeerCertificate, protobuf).
     Certificate { signed: Vec<u8> },
@@ -62,6 +68,21 @@ pub enum Frame {
     Request { id: u64, request: lan_sync::Request },
     /// The answer to the request with this id.
     Reply { id: u64, reply: lan_sync::Reply },
+    /// A message to the colleague logged in there (lan_chat.rs).
+    Message { message: lan_chat::Sent },
+    /// Whether the message with this id was stored.
+    MessageAnswer { id: String, stored: bool },
+    /// Asks for the file sent as this message. `transfer`: the asking side's number for it.
+    TakeFile { transfer: u64, message: String },
+    /// The next bytes of a file. Goes as raw bytes (phone_protocol::media), not JSON.
+    #[serde(skip)]
+    Piece { transfer: u64, bytes: Vec<u8> },
+    /// How many bytes of it are written so far.
+    FileReceived { transfer: u64, bytes: u64 },
+    /// From the side that sends it: it is not there any more, or not all of it.
+    FileUnavailable { transfer: u64 },
+    /// From the side that asked for it: no more of it.
+    StopFile { transfer: u64 },
 }
 
 /// What a peer's certificate must match: this clinic, another installation, not expired.
@@ -116,7 +137,10 @@ pub struct Sender {
 
 impl Sender {
     pub fn send(&mut self, frame: &Frame) -> io::Result<()> {
-        let plain = serde_json::to_vec(frame).map_err(io::Error::other)?;
+        let plain = match frame {
+            Frame::Piece { transfer, bytes } => piece_frame(*transfer, bytes),
+            frame => Zeroizing::new(serde_json::to_vec(frame).map_err(io::Error::other)?),
+        };
         let sealed = self.cipher.seal(&plain);
         write_frame(&mut self.stream, &sealed)
     }
@@ -138,8 +162,10 @@ impl Receiver {
     pub fn receive(&mut self, timeout: Duration) -> Result<Frame> {
         self.stream.set_read_timeout(Some(timeout))?;
         let sealed = read_frame(&mut self.stream, MAX_FRAME)?;
-        let plain = self.cipher.open(&sealed)?;
-        serde_json::from_slice(&plain).map_err(|_| ChannelError::Refused("invalid frame"))
+        match Piece::open(self.cipher.open(&sealed)?) {
+            Ok(piece) => Ok(Frame::Piece { transfer: piece.request, bytes: piece.bytes().to_vec() }),
+            Err(plain) => serde_json::from_slice(&plain).map_err(|_| ChannelError::Refused("invalid frame")),
+        }
     }
 }
 
@@ -199,7 +225,7 @@ pub fn open(
     } else {
         (ephemeral.agree(&peer_static)?, my_static.agree(&peer_ephemeral)?)
     };
-    let shared = zeroize::Zeroizing::new([ee.as_slice(), se.as_slice(), es.as_slice()].concat());
+    let shared = Zeroizing::new([ee.as_slice(), se.as_slice(), es.as_slice()].concat());
     let (initiator_ephemeral, responder_ephemeral) =
         if initiator { (ephemeral.public, peer_ephemeral) } else { (peer_ephemeral, ephemeral.public) };
     let (initiator_signed, responder_signed) =
@@ -282,10 +308,10 @@ pub mod tests {
         let address = listener.local_addr().unwrap();
         let responder = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            open(stream, false, &b, &expectations(&public, &b), &Frame::Status { locked: true, share: None })
+            open(stream, false, &b, &expectations(&public, &b), &Frame::Status { locked: true, share: None, chat: false })
         });
         let stream = TcpStream::connect(address).unwrap();
-        let initiated = open(stream, true, &a, &expectations(&public, &a), &Frame::Status { locked: false, share: None });
+        let initiated = open(stream, true, &a, &expectations(&public, &a), &Frame::Status { locked: false, share: None, chat: false });
         (initiated, responder.join().unwrap())
     }
 
@@ -296,15 +322,15 @@ pub mod tests {
         let (initiated, accepted) = connect(public, a, b);
         let (mut initiated, first_from_b) = initiated.unwrap();
         let (mut accepted, first_from_a) = accepted.unwrap();
-        assert_eq!(first_from_b, Frame::Status { locked: true, share: None });
-        assert_eq!(first_from_a, Frame::Status { locked: false, share: None });
+        assert_eq!(first_from_b, Frame::Status { locked: true, share: None, chat: false });
+        assert_eq!(first_from_a, Frame::Status { locked: false, share: None, chat: false });
         assert_eq!(initiated.peer.user_id, vec![20; 16]);
         assert_eq!(accepted.peer.full_name, "User 10");
 
         initiated.sender.send(&Frame::Ping).unwrap();
         assert_eq!(accepted.receiver.receive(HANDSHAKE_TIMEOUT).unwrap(), Frame::Ping);
-        accepted.sender.send(&Frame::Status { locked: false, share: None }).unwrap();
-        assert_eq!(initiated.receiver.receive(HANDSHAKE_TIMEOUT).unwrap(), Frame::Status { locked: false, share: None });
+        accepted.sender.send(&Frame::Status { locked: false, share: None, chat: false }).unwrap();
+        assert_eq!(initiated.receiver.receive(HANDSHAKE_TIMEOUT).unwrap(), Frame::Status { locked: false, share: None, chat: false });
     }
 
     #[test]

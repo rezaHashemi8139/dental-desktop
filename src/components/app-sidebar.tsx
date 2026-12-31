@@ -21,9 +21,11 @@ import {
 import { useTranslation } from "react-i18next";
 import { can, canAny, useSession } from "@/auth/store";
 import { useOnlineColleagues } from "@/lib/lan";
+import { useConversations } from "@/lib/lan-chat";
 import { DATABASE_PERMISSIONS, EXPENSES_SECTION_PERMISSIONS, WORK_HOURS_PERMISSIONS } from "@/lib/roles";
 import { useSidebar } from "@/lib/sidebar";
 import { usePhones } from "@/lib/use-phones";
+import { UnreadBadge } from "@/components/lan-chat-list";
 import { UserMenu } from "@/components/user-menu";
 import { Button } from "@/components/ui/button";
 
@@ -36,6 +38,8 @@ type NavItem = {
   label: string;
   /** What the guide says about the page (src/components/guide-button.tsx). */
   guide: string;
+  /** Messages the user has not read. */
+  unread?: number;
 };
 
 type NavGroup = {
@@ -52,7 +56,7 @@ type NavGroup = {
  * `exact`). Each page shows only if the user's role opens it (the router checks the same); a group with no page
  * shown is left out. Every group but the first one shown starts with its small label and line. The clinic owner
  * also has the subscription page; a restricted login has nothing else. Messages also needs a colleague online on the
- * local network, and Phones a phone the user connected before. The logged-in user and their menu stay at the bottom while the list scrolls.
+ * local network or an earlier conversation, and Phones a phone the user connected before. The logged-in user and their menu stay at the bottom while the list scrolls.
  *
  * While it is not open beside the page (src/lib/sidebar.ts), only its icons take room there: hovering them, or
  * reaching them by keyboard, opens the whole sidebar over the page, whose width stays the same (the `rail` variant,
@@ -62,6 +66,7 @@ export function AppSidebar() {
   const { t } = useTranslation();
   const session = useSession();
   const { colleagues } = useOnlineColleagues();
+  const { conversations } = useConversations();
   const { phones } = usePhones();
   const { open } = useSidebar();
   const restricted = !!session?.billing;
@@ -79,11 +84,12 @@ export function AppSidebar() {
           guide: t("guide.sections.patients"),
         },
         {
-          isVisible: can(session, "messages.use") && !!colleagues?.length,
+          isVisible: can(session, "messages.use") && !!(colleagues?.length || conversations?.length),
           to: "/messages",
           icon: MessagesSquareIcon,
           label: t("nav.messages"),
           guide: t("guide.sections.messages"),
+          unread: conversations?.reduce((sum, { unread }) => sum + unread, 0),
         },
         {
           isVisible: can(session, "ai.use"),
@@ -250,6 +256,7 @@ function NavItems({ items }: { items: NavItem[] }) {
           icon={item.icon}
           label={item.label}
           guide={item.guide}
+          unread={item.unread}
         />
       ))}
     </div>
@@ -269,12 +276,14 @@ const ACTIVE_ITEM_CLASSES = [
   "data-[status=active]:focus-visible:ring-offset-background",
 ].join(" ");
 
-function SidebarLink({ to, exact, icon: Icon, label, guide }: Omit<NavItem, "isVisible">) {
+function SidebarLink({ to, exact, icon: Icon, label, guide, unread = 0 }: Omit<NavItem, "isVisible">) {
   return (
-    <Button asChild variant="ghost" className={`w-full justify-start ${ACTIVE_ITEM_CLASSES}`}>
+    <Button asChild variant="ghost" className={`relative w-full justify-start ${ACTIVE_ITEM_CLASSES}`}>
       <Link to={to} activeOptions={{ exact }} data-guide={guide}>
         <Icon data-icon="inline-start" />
         <span className="truncate rail:opacity-0">{label}</span>
+        <UnreadBadge count={unread} className="ms-auto rail:hidden" />
+        {unread > 0 && <span aria-hidden className="absolute start-6 top-1 hidden size-2 rounded-full bg-destructive rail:block" />}
       </Link>
     </Button>
   );
