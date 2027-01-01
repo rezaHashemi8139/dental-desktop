@@ -6,10 +6,12 @@ import { useTranslation } from "react-i18next";
 import { version } from "../../package.json";
 import { useConnectivity } from "@/auth/connectivity";
 import { can, useSession } from "@/auth/store";
-import { translateMessage } from "@/i18n/message";
+import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanEnabled } from "@/lib/lan";
+import { useWebsiteListing } from "@/lib/website-listing";
 import { useFont } from "@/theme/font";
 import { CalendarSwitcher } from "@/components/calendar-switcher";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CurrencySwitcher } from "@/components/currency-switcher";
 import { DeactivateInstallationDialog } from "@/components/deactivate-installation-dialog";
 import { FontSwitcher } from "@/components/font-switcher";
@@ -89,6 +91,8 @@ export function SettingsDialog() {
         )}
 
         <LanSection />
+
+        <WebsiteSection />
 
         <DeviceSection />
 
@@ -182,6 +186,69 @@ function LanSection() {
           onCheckedChange={change}
         />
       </SettingsRow>
+    </SettingsSection>
+  );
+}
+
+/**
+ * The owner's consent to show the clinic on the public website, asked for with what becomes public;
+ * withdrawing it asks nothing. Also in a restricted login, so that it can be withdrawn without a
+ * subscription. Checked again in src-tauri/src/lib.rs.
+ */
+function WebsiteSection() {
+  const { t } = useTranslation();
+  const session = useSession();
+  const serverReachable = useConnectivity().status.state === "online";
+  const shown = !!session?.isOwner && !session.locked && (!!session.billing || can(session, "settings.clinic"));
+  const usable = shown && serverReachable && session.online;
+  const { listed, error: readError, change } = useWebsiteListing(usable);
+  const [asking, setAsking] = useState(false);
+  const [turnOffError, setTurnOffError] = useState<RustMessage | null>(null);
+  if (!shown) return null;
+
+  const error = turnOffError ?? readError;
+  const hint = !usable
+    ? t("settings.website.errors.needsServer")
+    : error
+      ? translateMessage(error)
+      : t(listed ? "settings.website.onHint" : "settings.website.offHint");
+
+  function toggle(next: boolean) {
+    setTurnOffError(null);
+    if (next) setAsking(true);
+    else change(false).catch((e) => setTurnOffError(toRustMessage(e)));
+  }
+
+  return (
+    <SettingsSection title={t("settings.website.title")}>
+      <SettingsRow label={t("settings.website.listed")} hint={hint} guide={t("guide.settingsRows.website")}>
+        <Switch
+          aria-label={t("settings.website.listed")}
+          checked={listed ?? false}
+          disabled={!usable || listed === null}
+          onCheckedChange={toggle}
+        />
+      </SettingsRow>
+      <ConfirmDialog
+        request={
+          asking
+            ? {
+                title: t("settings.website.consent.title"),
+                description: (
+                  <>
+                    {t("settings.website.consent.public")}
+                    <span className="mt-2 block">{t("settings.website.consent.withdraw")}</span>
+                  </>
+                ),
+                confirm: t("settings.website.consent.agree"),
+                harmless: true,
+                action: () => change(true),
+              }
+            : null
+        }
+        onClose={() => setAsking(false)}
+        onDone={() => setAsking(false)}
+      />
     </SettingsSection>
   );
 }

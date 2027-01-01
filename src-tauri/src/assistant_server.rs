@@ -604,7 +604,8 @@ pub mod loopback {
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        let service = |path| ["/dental.v1.AssistantService/", "/dental.v1.BillingService/"].iter().find_map(|&name| str::strip_prefix(path, name));
+        let services = ["/dental.v1.AssistantService/", "/dental.v1.BillingService/", "/dental.v1.InstallationService/"];
+        let service = |path| services.iter().find_map(|&name| str::strip_prefix(path, name));
         let method = line.split_whitespace().nth(1).and_then(service).unwrap().to_owned();
         let (mut length, mut authorization) = (0, String::new());
         loop {

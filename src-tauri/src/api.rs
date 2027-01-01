@@ -214,6 +214,20 @@ impl Api {
         self.call("InstallationService", "Deactivate", &proto::DeactivateRequest {}, Some(token)).await
     }
 
+    /// Whether the session's clinic is shown on the public website. Clinic owner only.
+    pub async fn get_website_listing(&self, token: &str) -> Result<proto::GetWebsiteListingResponse, ApiError> {
+        self.call("InstallationService", "GetWebsiteListing", &proto::GetWebsiteListingRequest {}, Some(token)).await
+    }
+
+    /// Shows the session's clinic on the public website, or takes it off. Clinic owner only.
+    pub async fn set_website_listing(
+        &self,
+        token: &str,
+        listed: bool,
+    ) -> Result<proto::SetWebsiteListingResponse, ApiError> {
+        self.call("InstallationService", "SetWebsiteListing", &proto::SetWebsiteListingRequest { listed }, Some(token)).await
+    }
+
     /// Until when the server refuses logins on an installation after too many wrong
     /// passwords (login_lockout.rs). No session: proven with the installation secret.
     pub async fn get_login_lockout(

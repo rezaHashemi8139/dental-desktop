@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { LoaderCircleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
@@ -9,15 +9,17 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 /** What to ask, and what to do once confirmed. */
 export interface ConfirmRequest {
   title: string;
-  description: string;
+  description: ReactNode;
   confirm: string;
+  /** The action is an agreement, not a loss. */
+  harmless?: boolean;
   /** Throws a RustMessage on failure. */
   action: () => Promise<unknown>;
 }
 
 /**
  * Asks before an action that cannot be undone, such as deleting or canceling
- * something, and shows why it failed. Open while `request` is set.
+ * something, or that needs the user's agreement, and shows why it failed. Open while `request` is set.
  */
 export function ConfirmDialog({
   request,
@@ -72,7 +74,7 @@ export function ConfirmDialog({
           <Button variant="outline" onClick={close} disabled={working}>
             {t("patients.dialog.cancel")}
           </Button>
-          <Button variant="destructive" onClick={confirm} disabled={working}>
+          <Button variant={request?.harmless ? "default" : "destructive"} onClick={confirm} disabled={working}>
             {working && <LoaderCircleIcon className="animate-spin" />}
             {request?.confirm}
           </Button>

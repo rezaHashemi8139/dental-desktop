@@ -86,6 +86,7 @@ mod treatment_types;
 mod treatments_report;
 mod update;
 mod vault;
+mod website_listing;
 mod work_hours;
 
 use std::path::PathBuf;
@@ -4081,6 +4082,39 @@ async fn deactivate_installation(app: AppHandle, state: State<'_, AuthState>, ac
     setup::forget(&state.ctx.data_dir)
 }
 
+/// The token for a call about showing the clinic on the public website: the clinic owner's, whose
+/// role may change the clinic's settings. The server checks the owner again.
+fn website_owner_token(session: &Session) -> Result<Zeroizing<String>, Message> {
+    roles::require(&session.info, roles::SETTINGS_CLINIC)?;
+    if !session.info.is_owner {
+        return Err(Message::new(website_listing::OWNER_ONLY));
+    }
+    session_token(Some(session)).ok_or_else(|| Message::new(website_listing::NEEDS_SERVER))
+}
+
+/// As `website_owner_token`, or the restricted session's, which is always an owner's: the consent
+/// can be withdrawn without a subscription too.
+fn website_listing_token(state: &AuthState) -> Result<Zeroizing<String>, Message> {
+    if let Some(billing) = state.billing.lock().unwrap().as_ref() {
+        return Ok(Zeroizing::new(billing.token().to_owned()));
+    }
+    with_session(state, website_owner_token)
+}
+
+/// Whether the owner has agreed to show the clinic on the public website.
+#[tauri::command]
+async fn website_listed(app: AppHandle, state: State<'_, AuthState>) -> Result<bool, Message> {
+    let token = website_listing_token(&state)?;
+    website_listing::get(&state.ctx, &token).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
+/// Records the owner's consent to show the clinic on the public website, or withdraws it.
+#[tauri::command]
+async fn set_website_listed(app: AppHandle, state: State<'_, AuthState>, listed: bool) -> Result<(), Message> {
+    let token = website_listing_token(&state)?;
+    website_listing::set(&state.ctx, &token, listed).await.inspect_err(|e| check_server_error(&app, &state, &token, e))
+}
+
 /// Runs after every connectivity check: tells the frontend about changes and,
 /// while the server is reachable, lets an offline session reconnect.
 fn on_connectivity(app: &AppHandle, status: ConnectivityStatus, changed: bool) {
@@ -4360,6 +4394,8 @@ pub fn run() {
             restore_database,
             clear_database,
             deactivate_installation,
+            website_listed,
+            set_website_listed,
             open_devtools,
             update_status,
             check_for_update,
@@ -4573,6 +4609,23 @@ mod tests {
         for owner_only in [false, true] {
             assert_eq!(key(&session, owner_only), Err("roles.errors.denied".into()));
         }
+    }
+
+    #[test]
+    fn showing_the_clinic_on_the_website_needs_the_owner_online_with_the_clinics_settings() {
+        let mut session = Session::for_tests(manager([11; 16]), rusqlite::Connection::open_in_memory().unwrap());
+        let key = |session: &Session| website_owner_token(session).map(|token| token.to_string()).map_err(|e| e.key);
+
+        session.set_token("invented");
+        assert_eq!(key(&session), Err(website_listing::OWNER_ONLY.into()));
+        session.info.is_owner = true;
+        assert_eq!(key(&session), Ok("invented".into()));
+        session.info.permissions.retain(|permission| permission != roles::SETTINGS_CLINIC);
+        assert_eq!(key(&session), Err("roles.errors.denied".into()));
+
+        let mut offline = Session::for_tests(manager([11; 16]), rusqlite::Connection::open_in_memory().unwrap());
+        offline.info.is_owner = true;
+        assert_eq!(key(&offline), Err(website_listing::NEEDS_SERVER.into()));
     }
 
     /// The bridge's host as `BridgeHost`, on a session without the app around it.
