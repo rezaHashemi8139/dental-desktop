@@ -13,8 +13,8 @@ import { QUADRANT_KEYS, useToothName } from "@/components/tooth-mark";
 import { RangeField } from "@/components/range-field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 
 /** In percent. */
 const SOLID_GUM = 100;
@@ -159,7 +159,7 @@ export function MouthStage({
         </span>
       </div>
       <div
-        className="grid items-end gap-x-6 gap-y-3 sm:grid-cols-3"
+        className="grid items-center gap-x-8 gap-y-3 rounded-lg bg-muted/50 px-4 py-3 ring-1 ring-foreground/10 sm:grid-cols-3"
         data-guide={t("guide.teeth.display")}
         data-guide-title={t("patients.teeth.display.label")}
       >
@@ -179,9 +179,9 @@ export function MouthStage({
           max={MAX_OPENING}
           onChange={setOpening}
         />
-        <div className="flex h-5 items-center gap-2">
-          <Checkbox id="teeth-soft-tissue" checked={softTissue} onCheckedChange={(checked) => setSoftTissue(checked === true)} />
+        <div className="flex items-center justify-between gap-2">
           <Label htmlFor="teeth-soft-tissue">{t("patients.teeth.display.softTissue")}</Label>
+          <Switch id="teeth-soft-tissue" checked={softTissue} onCheckedChange={setSoftTissue} />
         </div>
       </div>
     </div>
