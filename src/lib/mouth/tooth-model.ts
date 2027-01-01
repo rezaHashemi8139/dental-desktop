@@ -1,5 +1,4 @@
 import {
-  DoubleSide,
   Euler,
   Group,
   MathUtils,
@@ -8,12 +7,10 @@ import {
   MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
-  Raycaster,
-  SphereGeometry,
   Vector3,
 } from "three";
 import { toothPlace } from "@/lib/mouth/arch";
-import { implantGeometry, toothGeometry, type ToothGeometry } from "@/lib/mouth/tooth-geometry";
+import { implantGeometry, toothGeometry, toothSurface, type Surface, type ToothGeometry } from "@/lib/mouth/tooth-geometry";
 import { JAWS, TOOTH_SIZES, type Jaw, type ToothSize } from "@/lib/mouth/tooth-sizes";
 import { isPatientRight, isUpper, QUADRANTS } from "@/lib/teeth";
 import { depthInMillimetres, healthyTooth, isGone, toothNumber, toothOfNumber, type ToothState } from "@/lib/tooth-state";
@@ -47,7 +44,7 @@ const MATERIALS = {
   noRoot: new MeshBasicMaterial({ visible: false }),
   implant: new MeshStandardMaterial({ color: "#a9b8c0", metalness: 0.9, roughness: 0.32 }),
   decay: new MeshStandardMaterial({ vertexColors: true, roughness: 0.85, envMapIntensity: 0.5 }),
-  filled: new MeshStandardMaterial({ color: "#7f97a3", metalness: 0.6, roughness: 0.4 }),
+  filling: new MeshStandardMaterial({ vertexColors: true, metalness: 0.6, roughness: 0.38 }),
   /** The place of a tooth that is gone, while it is selected. */
   ghost: new MeshStandardMaterial({ color: "#0e8c93", transparent: true, opacity: 0.22, depthWrite: false }),
 };
@@ -56,35 +53,28 @@ const MATERIALS = {
 export function disposeTeeth() {
   const { crown, selectedCrown, ...others } = MATERIALS;
   for (const material of [crown, selectedCrown, others].flatMap(Object.values)) material.dispose();
-  for (const { geometry } of parts.values()) {
-    for (const { normal, mirrored } of Object.values(geometry)) [normal, mirrored].forEach((shape) => shape.dispose());
+  for (const { geometries } of parts.values()) {
+    for (const { normal, mirrored } of geometries.values()) [normal, mirrored].forEach((shape) => shape.dispose());
   }
 }
 
-/** Where a filling shows on a kind of tooth. */
-interface Spot {
-  point: Vector3;
-  /** On the biting surface, as for back teeth, rather than on the front. */
-  onTop: boolean;
-  radius: number;
-}
-
+/** A kind of tooth, with its geometry for each combination of findings seen so far. */
 interface ToothPart {
-  geometry: ReturnType<typeof toothGeometry>;
-  spot: Spot;
+  size: ToothSize;
+  surface: Surface;
+  geometries: Map<string, ToothGeometry>;
 }
 
 const parts = new Map<string, ToothPart>();
 const partKey = (jaw: Jaw, position: number) => `${jaw}${position}`;
 
-function findSpot(geometry: ToothGeometry, size: ToothSize, position: number): Spot {
-  const onTop = position > 3;
-  const ray = new Raycaster();
-  if (onTop) ray.set(new Vector3(0, 30, -0.3), new Vector3(0, -1, 0));
-  else ray.set(new Vector3(size.width * 0.12, size.height * 0.5, 30), new Vector3(0, 0, -1));
-  const surface = new MeshBasicMaterial({ side: DoubleSide });
-  const [hit] = ray.intersectObject(new Mesh(geometry.normal, [surface, surface]));
-  return { point: hit.point, onTop, radius: size.width * (onTop ? 0.2 : 0.17) };
+function geometryOf({ size, surface, geometries }: ToothPart, caries: boolean, filled: boolean): ToothGeometry {
+  const key = `${caries} ${filled}`;
+  const known = geometries.get(key);
+  if (known) return known;
+  const geometry = toothGeometry(surface, size, { caries, filled });
+  geometries.set(key, geometry);
+  return geometry;
 }
 
 /**
@@ -96,8 +86,9 @@ export async function prepareTeeth(): Promise<void> {
     for (const [index, size] of TOOTH_SIZES[jaw].entries()) {
       const key = partKey(jaw, index + 1);
       if (parts.has(key)) continue;
-      const geometry = toothGeometry(size, jaw);
-      parts.set(key, { geometry, spot: findSpot(geometry.healthy, size, index + 1) });
+      const part = { size, surface: toothSurface(size, jaw), geometries: new Map() };
+      geometryOf(part, false, false);
+      parts.set(key, part);
       await new Promise((resolve) => setTimeout(resolve));
     }
   }
@@ -130,8 +121,7 @@ export class ToothModel {
   /** Tilted and sunk into the bone. */
   private readonly body = new Group();
   private readonly implant: Mesh;
-  private readonly geometry: ToothPart["geometry"];
-  private readonly filling: Mesh;
+  private readonly part: ToothPart;
   private pose: Pose = poseOf(healthyTooth(0));
   private target: Pose = this.pose;
 
@@ -141,15 +131,13 @@ export class ToothModel {
     this.side = isPatientRight(quadrant) ? -1 : 1;
     this.size = TOOTH_SIZES[this.jaw][position - 1];
     this.mirrored = (this.jaw === "upper") === this.side > 0;
-    const { geometry, spot } = parts.get(partKey(this.jaw, position))!;
-    this.geometry = geometry;
+    this.part = parts.get(partKey(this.jaw, position))!;
     this.mesh = new Mesh();
     this.implant = new Mesh(
       implantGeometry(Math.min(this.size.rootLength, 11.5), Math.min(this.size.width * 0.27, 2.1)),
       MATERIALS.implant,
     );
-    this.filling = this.fillingMesh(spot);
-    this.body.add(this.mesh, this.implant, this.filling);
+    this.body.add(this.mesh, this.implant);
     this.root.add(this.body);
     this.show(healthyTooth(number), false);
     this.stand(position);
@@ -163,14 +151,6 @@ export class ToothModel {
   /** Whether the tooth, or its ghost, can be seen. */
   get visible() {
     return this.body.visible;
-  }
-
-  private fillingMesh({ point, onTop, radius }: Spot): Mesh {
-    const mesh = new Mesh(new SphereGeometry(1, 20, 14), MATERIALS.filled);
-    mesh.position.set(this.mirror * (point.x + (onTop ? 1.035 : 0.81)), point.y + (onTop ? 0.12 : 0), point.z);
-    if (onTop) mesh.scale.set(radius * 0.85, 0.62, radius);
-    else mesh.scale.set(radius, radius * 1.15, 0.5);
-    return mesh;
   }
 
   private stand(position: number) {
@@ -193,15 +173,15 @@ export class ToothModel {
     this.body.visible = !gone || selected;
     this.implant.visible = isImplant;
     const showsFindings = tooth.status === "present" && !tooth.crown;
-    this.filling.visible = showsFindings && tooth.filled;
-    this.mesh.geometry = this.geometry[showsFindings && tooth.caries ? "decayed" : "healthy"][this.mirrored ? "mirrored" : "normal"];
+    const { normal, mirrored } = geometryOf(this.part, showsFindings && tooth.caries, showsFindings && tooth.filled);
+    this.mesh.geometry = this.mirrored ? mirrored : normal;
     if (gone) {
       this.mesh.material = MATERIALS.ghost;
       return;
     }
     const crown = selected ? MATERIALS.selectedCrown : MATERIALS.crown;
     const root = tooth.rootCanal ? MATERIALS.rootCanal : MATERIALS.root;
-    this.mesh.material = [tooth.crown ? crown.gold : crown.enamel, isImplant ? MATERIALS.noRoot : root, MATERIALS.decay];
+    this.mesh.material = [tooth.crown ? crown.gold : crown.enamel, isImplant ? MATERIALS.noRoot : root, MATERIALS.decay, MATERIALS.filling];
   }
 
   /** Goes a share (0 to 1) of the way to the recorded position. Returns whether the tooth moved. */

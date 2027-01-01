@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BufferGeometry } from "three";
-import { DECAY_GROUP, ROOT_GROUP, toothGeometry } from "./tooth-geometry.ts";
+import { DECAY_GROUP, FILLING_GROUP, ROOT_GROUP, toothGeometry, toothSurface } from "./tooth-geometry.ts";
 import { toothShape } from "./tooth-shape.ts";
 import { JAWS, TOOTH_SIZES } from "./tooth-sizes.ts";
 
@@ -24,24 +23,29 @@ test("every tooth is solid from its crown to near the tip of a root, and ends wh
   }
 });
 
-test("a cavity sinks into every tooth and leaves its outline, its roots and the healthy tooth as they are", () => {
+test("decay and fillings change the crown of every tooth, and leave its outline and its roots as they are", () => {
   for (const jaw of JAWS) {
     for (const [index, size] of TOOTH_SIZES[jaw].entries()) {
-      const name = `${jaw} ${index + 1}`;
-      const { healthy, decayed } = toothGeometry(size, jaw);
-      const groupSize = (geometry: BufferGeometry, group: number) => geometry.groups[group].count;
-      assert.equal(groupSize(healthy.normal, DECAY_GROUP), 0, name);
-      assert.ok(groupSize(decayed.normal, DECAY_GROUP) > 0, name);
-      assert.equal(groupSize(decayed.normal, ROOT_GROUP), groupSize(healthy.normal, ROOT_GROUP), name);
-
+      const surface = toothSurface(size, jaw);
       const shape = toothShape(size, jaw);
-      const { array } = decayed.normal.getAttribute("position");
-      let deepest = 0;
-      for (let i = 0; i < array.length; i += 3) deepest = Math.min(deepest, shape(array[i], array[i + 1], array[i + 2]));
-      assert.ok(deepest < -0.3, `${name}: ${deepest}`);
-      for (const geometry of [healthy, decayed]) geometry.normal.computeBoundingBox();
-      for (const side of ["min", "max"] as const) {
-        assert.ok(decayed.normal.boundingBox![side].distanceTo(healthy.normal.boundingBox![side]) < 0.2, `${name}: ${side}`);
+      const geometryWith = (caries: boolean, filled: boolean) => {
+        const { normal } = toothGeometry(surface, size, { caries, filled });
+        normal.computeBoundingBox();
+        const { array } = normal.getAttribute("position");
+        let deepest = 0;
+        for (let i = 0; i < array.length; i += 3) deepest = Math.min(deepest, shape(array[i], array[i + 1], array[i + 2]));
+        return { box: normal.boundingBox!, sizes: normal.groups.map(({ count }) => count), deepest };
+      };
+      const healthy = geometryWith(false, false);
+      assert.deepEqual([healthy.sizes[DECAY_GROUP], healthy.sizes[FILLING_GROUP]], [0, 0]);
+
+      for (const [caries, filled] of [[true, false], [false, true], [true, true]]) {
+        const name = `${jaw} ${index + 1}, caries ${caries}, filled ${filled}`;
+        const { box, sizes, deepest } = geometryWith(caries, filled);
+        assert.deepEqual([sizes[DECAY_GROUP] > 0, sizes[FILLING_GROUP] > 0], [caries, filled], name);
+        assert.equal(sizes[ROOT_GROUP], healthy.sizes[ROOT_GROUP], name);
+        assert.equal(deepest < healthy.deepest - 0.3, caries, `${name}: ${deepest}`);
+        for (const side of ["min", "max"] as const) assert.ok(box[side].distanceTo(healthy.box[side]) < 0.2, `${name}: ${side}`);
       }
     }
   }
