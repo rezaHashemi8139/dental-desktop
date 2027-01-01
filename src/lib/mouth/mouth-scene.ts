@@ -19,7 +19,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { gumKey } from "@/lib/mouth/arch";
 import { palateGeometry, shapeGum, tongueGeometry } from "@/lib/mouth/soft-tissue";
-import { disposeToothMaterials, TOOTH_NUMBERS, ToothModel } from "@/lib/mouth/tooth-model";
+import { disposeTeeth, TOOTH_NUMBERS, ToothModel } from "@/lib/mouth/tooth-model";
 import { JAWS, type Jaw, type Mouth } from "@/lib/mouth/tooth-sizes";
 import { healthyTooth, isGone } from "@/lib/tooth-state";
 
@@ -181,7 +181,7 @@ export class MouthScene {
     this.scene.traverse((object) => {
       if (object instanceof Mesh) object.geometry.dispose();
     });
-    disposeToothMaterials();
+    disposeTeeth();
     this.gumMaterial.dispose();
     this.softMaterial.dispose();
     this.environment.dispose();

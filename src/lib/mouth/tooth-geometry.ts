@@ -1,10 +1,12 @@
 import { BufferAttribute, BufferGeometry, Color, Float32BufferAttribute } from "three";
 import type { Jaw, ToothSize } from "./tooth-sizes.ts";
+import { decayed } from "./tooth-decay.ts";
 import { clamp, toothShape } from "./tooth-shape.ts";
 
 /** The material groups of a tooth's geometry. */
 export const CROWN_GROUP = 0;
 export const ROOT_GROUP = 1;
+export const DECAY_GROUP = 2;
 
 /** The distance between the points at which the shape is measured, in millimetres. */
 const STEP = 0.42;
@@ -34,12 +36,14 @@ function surfaceColor(size: ToothSize, y: number, up: number): Color {
 }
 
 /** A surface as lists: three numbers per vertex, three vertices per triangle. */
-interface Surface {
+export interface Surface {
   positions: number[];
   normals: number[];
   colors: number[];
   crown: number[];
   root: number[];
+  /** The inside of a cavity. */
+  decay: number[];
 }
 
 /** The surface of a tooth's shape, found with "surface nets": one vertex in each cell of a grid that it crosses. */
@@ -62,7 +66,7 @@ function toothSurface(size: ToothSize, jaw: Jaw): Surface {
       for (let x = 0; x <= cellsX; x++)
         distances[x + alongY * y + alongZ * z] = shape(startX + x * STEP, startY + y * STEP, startZ + z * STEP);
 
-  const surface: Surface = { positions: [], normals: [], colors: [], crown: [], root: [] };
+  const surface: Surface = { positions: [], normals: [], colors: [], crown: [], root: [], decay: [] };
   const vertices = new Int32Array(distances.length).fill(-1);
 
   /** Puts a vertex in the cell, in the middle of the points where the surface crosses its edges. */
@@ -127,9 +131,10 @@ function surfaceGeometry(surface: Surface): BufferGeometry {
   geometry.setAttribute("position", new Float32BufferAttribute(surface.positions, 3));
   geometry.setAttribute("normal", new Float32BufferAttribute(surface.normals, 3));
   geometry.setAttribute("color", new Float32BufferAttribute(surface.colors, 3));
-  geometry.setIndex([...surface.crown, ...surface.root]);
+  geometry.setIndex([...surface.crown, ...surface.root, ...surface.decay]);
   geometry.addGroup(0, surface.crown.length, CROWN_GROUP);
   geometry.addGroup(surface.crown.length, surface.root.length, ROOT_GROUP);
+  geometry.addGroup(surface.crown.length + surface.root.length, surface.decay.length, DECAY_GROUP);
   geometry.computeBoundingSphere();
   return geometry;
 }
@@ -145,6 +150,7 @@ function mirrored(surface: Surface): Surface {
     colors: surface.colors,
     crown: flipTriangles(surface.crown),
     root: flipTriangles(surface.root),
+    decay: flipTriangles(surface.decay),
   };
 }
 
@@ -153,9 +159,11 @@ export interface ToothGeometry {
   mirrored: BufferGeometry;
 }
 
-export function toothGeometry(size: ToothSize, jaw: Jaw): ToothGeometry {
+/** A kind of tooth without and with a cavity. */
+export function toothGeometry(size: ToothSize, jaw: Jaw): Record<"healthy" | "decayed", ToothGeometry> {
   const surface = toothSurface(size, jaw);
-  return { normal: surfaceGeometry(surface), mirrored: surfaceGeometry(mirrored(surface)) };
+  const bothSides = (side: Surface) => ({ normal: surfaceGeometry(side), mirrored: surfaceGeometry(mirrored(side)) });
+  return { healthy: bothSides(surface), decayed: bothSides(decayed(surface, size)) };
 }
 
 /** The screw of an implant, pointing down. */

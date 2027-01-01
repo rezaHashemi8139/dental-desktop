@@ -1,5 +1,5 @@
 import { DirectionalLight, HemisphereLight, OrthographicCamera, Scene, WebGLRenderer } from "three";
-import { disposeToothMaterials, TOOTH_NUMBERS, ToothModel } from "@/lib/mouth/tooth-model";
+import { disposeTeeth, TOOTH_NUMBERS, ToothModel } from "@/lib/mouth/tooth-model";
 
 /** The pictures' size in pixels. */
 const WIDTH = 72;
@@ -37,9 +37,8 @@ function drawPictures(): ReadonlyMap<number, string> {
     renderer.render(scene, camera);
     drawn.set(number, renderer.domElement.toDataURL());
     scene.remove(mesh);
-    mesh.geometry.dispose();
   }
-  disposeToothMaterials();
+  disposeTeeth();
   renderer.dispose();
   renderer.forceContextLoss();
   return drawn;
