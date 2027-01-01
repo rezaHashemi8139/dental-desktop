@@ -99,7 +99,7 @@ export function ColleaguePaymentsPage() {
           <>
             <MonthNav month={month} onChange={setAnchor} />
             {record && (
-              <Button onClick={() => setOpen({})}>
+              <Button onClick={() => setOpen({})} data-guide={t("guide.colleaguePayments.add")}>
                 <PlusIcon data-icon="inline-start" />
                 {t("colleaguePayments.add")}
               </Button>
@@ -108,14 +108,23 @@ export function ColleaguePaymentsPage() {
         }
       />
       {viewAll && (
-        <UserSelect users={users} value={userId} onChange={setUserId} allLabel={t("colleaguePayments.allColleagues")} />
+        <UserSelect
+          users={users}
+          value={userId}
+          onChange={setUserId}
+          allLabel={t("colleaguePayments.allColleagues")}
+          guide={t("guide.colleaguePayments.colleague")}
+        />
       )}
 
       {error || !list ? (
         <ExpensePageStatus error={error} />
       ) : (
         <>
-          <MoneyTotals totals={[{ label: t("colleaguePayments.paid"), value: list.total }]} />
+          <MoneyTotals
+            guide={t("guide.colleaguePayments.total")}
+            totals={[{ label: t("colleaguePayments.paid"), value: list.total }]}
+          />
           {viewAll && userId === ALL_USERS && list.totals.length > 0 && <TotalsCard list={list} userName={userName} />}
           <PaymentsCard
             list={list}
@@ -146,7 +155,7 @@ function TotalsCard({ list, userName }: { list: ColleaguePaymentList; userName: 
   const { language } = useLanguage();
   const formatMoney = useFormatMoney();
   return (
-    <Card>
+    <Card data-guide={t("guide.colleaguePayments.byColleague")} data-guide-title={t("colleaguePayments.byColleague")}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <UsersRoundIcon className="size-4 text-muted-foreground" />
@@ -187,7 +196,7 @@ function PaymentsCard({
   const formatDate = useFormatDate();
   const formatMoney = useFormatMoney();
   return (
-    <Card>
+    <Card data-guide={t("guide.colleaguePayments.list")} data-guide-title={t("colleaguePayments.list")}>
       <CardHeader>
         <CardTitle>{t("colleaguePayments.list")}</CardTitle>
       </CardHeader>

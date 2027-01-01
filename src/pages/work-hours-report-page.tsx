@@ -136,7 +136,7 @@ export function WorkHoursReportPage() {
       <CardContent>
         <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="gap-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <TabsList>
+            <TabsList data-guide={t("guide.workHoursReport.tabs")} data-guide-title={t("guide.titles.tabs")}>
               <TabsTrigger value="days">{t("workHours.report.tabs.days")}</TabsTrigger>
               <TabsTrigger value="staff">{t("workHours.report.tabs.staff")}</TabsTrigger>
             </TabsList>
@@ -147,6 +147,7 @@ export function WorkHoursReportPage() {
                   value={userId}
                   onChange={setUserId}
                   allLabel={t("workHours.report.allUsers")}
+                  guide={t("guide.workHoursReport.colleague")}
                   className="w-56"
                 />
               )}
@@ -165,7 +166,11 @@ export function WorkHoursReportPage() {
               !error && <Loading label={t("workHours.loading")} />
             ) : (
               <>
-                <dl className="grid grid-cols-3 gap-3">
+                <dl
+                  className="grid grid-cols-3 gap-3"
+                  data-guide={t("guide.workHoursReport.totals")}
+                  data-guide-title={t("workHours.monthTotal")}
+                >
                   <Stat label={t("workHours.monthTotal")} value={duration(totalMillis)} strong />
                   <Stat label={t("workHours.days")} value={number(workedDays)} />
                   {isAll ? (
@@ -178,7 +183,11 @@ export function WorkHoursReportPage() {
                 {rows.length === 0 ? (
                   <p className="py-6 text-center text-sm text-muted-foreground">{t("workHours.empty")}</p>
                 ) : (
-                  <ul className="flex flex-col divide-y">
+                  <ul
+                    className="flex flex-col divide-y"
+                    data-guide={t("guide.workHoursReport.days")}
+                    data-guide-title={t("workHours.report.tabs.days")}
+                  >
                     {rows.map((day) => (
                       <li key={`${day.userId}/${day.day}`}>
                         <button
@@ -232,7 +241,11 @@ export function WorkHoursReportPage() {
             {summary === null ? (
               !error && <Loading label={t("workHours.loading")} />
             ) : (
-              <ul className="flex flex-col divide-y">
+              <ul
+                className="flex flex-col divide-y"
+                data-guide={t("guide.workHoursReport.staff")}
+                data-guide-title={t("workHours.report.tabs.staff")}
+              >
                 {summary.map((total) => (
                   <li key={total.userId}>
                     <button

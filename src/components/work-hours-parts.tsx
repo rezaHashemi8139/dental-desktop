@@ -69,19 +69,22 @@ export function UserSelect({
   value,
   onChange,
   allLabel,
+  guide,
   className,
 }: {
   users: LocalUser[];
   value: string;
   onChange: (value: string) => void;
   allLabel?: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
   className?: string;
 }) {
   const { t } = useTranslation();
   const session = useSession();
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger className={cn("w-full max-w-64 bg-background", className)} aria-label={t("workHours.user")}>
+      <SelectTrigger className={cn("w-full max-w-64 bg-background", className)} aria-label={t("workHours.user")} data-guide={guide}>
         <SelectValue placeholder={t("workHours.user")} />
       </SelectTrigger>
       <SelectContent>
@@ -102,7 +105,7 @@ export function MonthNav({ month, onChange }: { month: CalendarMonth; onChange: 
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   return (
-    <div className="flex items-center">
+    <div className="flex items-center" data-guide={t("guide.shared.month")} data-guide-title={t("guide.titles.month")}>
       <Button variant="ghost" size="icon-sm" aria-label={t("workHours.previousMonth")} onClick={() => onChange(month.start - 1)}>
         <ChevronRightIcon className="ltr:rotate-180" />
       </Button>

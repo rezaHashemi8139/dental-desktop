@@ -126,7 +126,7 @@ export function PatientsPage() {
             <CardDescription>{t("patients.description")}</CardDescription>
           </div>
           {can(session, "patients.create") && (
-            <Button onClick={() => setAdding(true)}>
+            <Button onClick={() => setAdding(true)} data-guide={t("guide.patients.add")}>
               <UserPlusIcon data-icon="inline-start" />
               {t("patients.add")}
             </Button>
@@ -141,6 +141,7 @@ export function PatientsPage() {
             type="search"
             placeholder={t("patients.search")}
             aria-label={t("patients.search")}
+            data-guide={t("guide.patients.search")}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -164,7 +165,11 @@ export function PatientsPage() {
         ) : (
           <>
             {list.similar && <p className="text-sm text-amber-700 dark:text-amber-400">{t("patients.similar")}</p>}
-            <div className="@container overflow-x-auto rounded-lg border">
+            <div
+              className="@container overflow-x-auto rounded-lg border"
+              data-guide={t("guide.patients.list")}
+              data-guide-title={t("patients.title")}
+            >
               {/* Never narrower than the names: a narrower window scrolls the table instead. */}
               <table className={`grid w-full min-w-min text-sm ${COLUMNS}`}>
                 <thead className="contents">
@@ -226,6 +231,7 @@ export function PatientsPage() {
                             <RowShortcut
                               icon={HandCoinsIcon}
                               label={t("payments.add")}
+                              guide={t("guide.patients.payment")}
                               onClick={() => setShortcut({ kind: "payment", patient })}
                             />
                           )}
@@ -233,6 +239,7 @@ export function PatientsPage() {
                             <RowShortcut
                               icon={CalendarPlusIcon}
                               label={t("appointments.add")}
+                              guide={t("guide.patients.appointment")}
                               onClick={() => setShortcut({ kind: "appointment", patient })}
                             />
                           )}
@@ -294,13 +301,25 @@ export function PatientsPage() {
 }
 
 /** A row's shortcut, as an icon with its label on hover. Its click does not reach the row, which opens the patient. */
-function RowShortcut({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
+function RowShortcut({
+  icon: Icon,
+  label,
+  guide,
+  onClick,
+}: {
+  icon: LucideIcon;
+  label: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
+  onClick: () => void;
+}) {
   return (
     <Button
       variant="ghost"
       size="icon-sm"
       aria-label={label}
       title={label}
+      data-guide={guide}
       onClick={(e) => {
         e.stopPropagation();
         onClick();

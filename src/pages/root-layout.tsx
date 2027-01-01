@@ -99,7 +99,7 @@ export function RootLayout() {
  */
 export function PageArea({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-1 overflow-y-auto p-6">
+    <div data-page-area className="flex min-w-0 flex-1 overflow-y-auto p-6">
       {/* Centered, unless the page asks to stay at the top (data-page-align="top") or to be exactly
           as high as this area and scroll inside itself ("fill"). */}
       <div className="m-auto flex w-full justify-center has-data-[page-align=fill]:my-0 has-data-[page-align=top]:mt-0">{children}</div>

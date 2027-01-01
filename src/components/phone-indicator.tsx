@@ -18,7 +18,7 @@ export function PhoneIndicator() {
     <Tooltip>
       <TooltipTrigger asChild>
         <Button asChild variant="ghost" size="sm">
-          <Link to="/phones" aria-label={label}>
+          <Link to="/phones" aria-label={label} data-guide={t("guide.header.phone")} data-guide-title={t("mobile.phones.title")}>
             <SmartphoneIcon className={online ? "text-primary" : "opacity-50"} />
           </Link>
         </Button>

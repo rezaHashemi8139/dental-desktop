@@ -42,7 +42,11 @@ export function MessagesPage() {
           {t("patients.loading")}
         </p>
       ) : partners.length === 0 ? (
-        <div className="flex flex-col gap-1 py-2 text-sm text-muted-foreground">
+        <div
+          className="flex flex-col gap-1 py-2 text-sm text-muted-foreground"
+          data-guide={t("guide.messages.list")}
+          data-guide-title={t("messages.list")}
+        >
           <p>{t("messages.empty")}</p>
           <p>{t("messages.emptyHint")}</p>
         </div>

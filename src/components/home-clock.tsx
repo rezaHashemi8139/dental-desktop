@@ -134,7 +134,7 @@ export function ClockCard({ home }: { home: HomeCalendar }) {
     formatCalendarDate(time, { dateStyle: "long" }, language.code, dayCalendar, t);
 
   return (
-    <Card className="w-full">
+    <Card className="w-full" data-guide={t("guide.home.calendar")} data-guide-title={t("calendar.label")}>
       {/* Dates on the start side, the clock and weekday beside them: a shorter card than stacking them. */}
       <CardHeader className="flex items-start justify-between gap-4">
         <CardDescription className="flex flex-col gap-0.5">

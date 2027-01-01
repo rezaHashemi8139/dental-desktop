@@ -111,7 +111,7 @@ export function EmployeesPage() {
             <CardDescription>{t("employees.description")}</CardDescription>
           </div>
           {can(session, "employees.add") && (
-            <Button size="sm" onClick={() => setAdding(true)}>
+            <Button size="sm" onClick={() => setAdding(true)} data-guide={t("guide.employees.add")}>
               <UserPlusIcon data-icon="inline-start" />
               {t("members.add")}
             </Button>
@@ -132,7 +132,7 @@ export function EmployeesPage() {
             </p>
           )
         ) : (
-          <div className="overflow-x-auto rounded-lg border">
+          <div className="overflow-x-auto rounded-lg border" data-guide={t("guide.employees.list")} data-guide-title={t("employees.title")}>
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
@@ -171,7 +171,7 @@ export function EmployeesPage() {
                       <td className="px-3 py-2.5">
                         <span className="flex items-center justify-end gap-1">
                           {canSetDoctor && active && registered && (
-                            <Label className="px-2 text-xs font-normal text-muted-foreground">
+                            <Label className="px-2 text-xs font-normal text-muted-foreground" data-guide={t("guide.employees.doctor")}>
                               <Switch
                                 checked={employee.isDoctor}
                                 disabled={!online || saving === employee.userId}
@@ -186,12 +186,18 @@ export function EmployeesPage() {
                               size="sm"
                               disabled={!online}
                               onClick={() => setOpen({ kind: "edit", employee })}
+                              data-guide={t("guide.employees.edit")}
                             >
                               <PencilIcon data-icon="inline-start" />
                               {t("members.edit.open")}
                             </Button>
                           )}
-                          <Button variant="ghost" size="sm" onClick={() => setOpen({ kind: "history", employee })}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setOpen({ kind: "history", employee })}
+                            data-guide={t("guide.employees.history")}
+                          >
                             <HistoryIcon data-icon="inline-start" />
                             {t("employees.actions.history")}
                           </Button>
@@ -202,6 +208,7 @@ export function EmployeesPage() {
                               className="text-destructive"
                               disabled={!online}
                               onClick={() => setOpen({ kind: "end", employee })}
+                              data-guide={t("guide.employees.end")}
                             >
                               <UserXIcon data-icon="inline-start" />
                               {t("employees.actions.end")}
@@ -213,6 +220,7 @@ export function EmployeesPage() {
                               size="sm"
                               disabled={!online}
                               onClick={() => setOpen({ kind: "restart", employee })}
+                              data-guide={t("guide.employees.restart")}
                             >
                               <UserCheckIcon data-icon="inline-start" />
                               {t("employees.actions.restart")}
@@ -280,7 +288,7 @@ function PendingMembers() {
 
   if (pending.length === 0 && !error) return null;
   return (
-    <section className="flex flex-col gap-2">
+    <section className="flex flex-col gap-2" data-guide={t("guide.employees.pending")} data-guide-title={t("members.pending.title")}>
       <h3 className="text-sm font-medium">{t("members.pending.title")}</h3>
       {error && (
         <Alert variant="destructive">

@@ -72,11 +72,11 @@ export function RunningCostsPage() {
         actions={
           can(session, "expenses.record") && (
             <>
-              <Button variant="outline" onClick={() => setOpen({ kind: "categories" })}>
+              <Button variant="outline" onClick={() => setOpen({ kind: "categories" })} data-guide={t("guide.runningCosts.categories")}>
                 <TagsIcon data-icon="inline-start" />
                 {t("expenses.categories.manage")}
               </Button>
-              <Button onClick={() => setOpen({ kind: "expense" })}>
+              <Button onClick={() => setOpen({ kind: "expense" })} data-guide={t("guide.runningCosts.add")}>
                 <PlusIcon data-icon="inline-start" />
                 {t("expenses.add")}
               </Button>

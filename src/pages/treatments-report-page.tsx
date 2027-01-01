@@ -86,7 +86,7 @@ export function TreatmentsReportPage() {
   return (
     <div data-page-align="top" className="flex w-full max-w-6xl flex-col gap-4">
       <ExpensePageHeader title={t("treatmentsReport.title")} description={t("treatmentsReport.description")} />
-      <Card>
+      <Card data-guide={t("guide.treatmentsReport.filters")} data-guide-title={t("guide.titles.filters")}>
         <CardContent className="grid gap-4 md:grid-cols-2">
           <DateField id="report-from" label={t("treatmentsReport.from")} value={from} onChange={(value) => filterBy({ from: value })} />
           <DateField
@@ -138,6 +138,7 @@ export function TreatmentsReportPage() {
               {t("treatmentsReport.count", { treatments: number(report.treatments), patients: number(report.patients) })}
             </p>
             <MoneyTotals
+              guide={t("guide.treatmentsReport.totals")}
               totals={[
                 { label: t("treatments.fields.fee"), value: report.totals.fee },
                 { label: t("treatments.fields.discount"), value: report.totals.discount },
@@ -172,7 +173,11 @@ function ReportTable({ report, users }: { report: TreatmentsReport; users: Local
   const formatMoney = useFormatMoney();
   const userName = userNameIn(users);
   return (
-    <div className="overflow-x-auto rounded-lg border">
+    <div
+      className="overflow-x-auto rounded-lg border"
+      data-guide={t("guide.treatmentsReport.list")}
+      data-guide-title={t("treatmentsReport.title")}
+    >
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b bg-muted/50 text-xs text-muted-foreground">

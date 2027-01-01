@@ -35,7 +35,7 @@ export function ListPagination({
   const Next = rtl ? ChevronLeftIcon : ChevronRightIcon;
 
   return (
-    <nav aria-label={t("pagination.label")} className="flex flex-wrap items-center justify-between gap-2">
+    <nav aria-label={t("pagination.label")} data-guide={t("guide.shared.pagination")} className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <p>{t("pagination.summary", { from: number(from), to: number(from + shown - 1), total: number(total) })}</p>
         <label className="flex items-center gap-1.5">

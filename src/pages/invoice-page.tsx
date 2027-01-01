@@ -102,7 +102,7 @@ export function InvoicePage() {
               <span className="text-base font-medium">{formatDate(invoice.issuedAt, { dateStyle: "medium" })}</span>
               <div className="flex flex-wrap justify-end gap-2">
                 {changeInvoice && can(session, "suppliers.view") && (
-                  <Button variant="outline" onClick={() => setOpen({ kind: "edit" })}>
+                  <Button variant="outline" onClick={() => setOpen({ kind: "edit" })} data-guide={t("guide.invoice.edit")}>
                     <PencilIcon data-icon="inline-start" />
                     {t("payments.edit")}
                   </Button>
@@ -110,6 +110,7 @@ export function InvoicePage() {
                 {changeInvoice && (
                   <Button
                     variant="outline"
+                    data-guide={t("guide.invoice.cancel")}
                     onClick={() =>
                       setConfirm({
                         title: t("invoices.cancelDialog.title", { number }),
@@ -127,6 +128,7 @@ export function InvoicePage() {
                 {canChange(invoice.recordedBy) && details.payments.every((payment) => canChange(payment.recordedBy)) && (
                   <Button
                     variant="destructive"
+                    data-guide={t("guide.invoice.delete")}
                     onClick={() =>
                       setConfirm({
                         title: t("invoices.deleteDialog.title", { number }),
@@ -202,6 +204,7 @@ function InvoiceTotals({ invoice }: { invoice: Invoice }) {
   return (
     <MoneyTotals
       words
+      guide={t("guide.invoice.totals")}
       totals={[
         ...(invoice.discount > 0
           ? [
@@ -224,7 +227,7 @@ function ItemsTable({ details }: { details: InvoiceDetails }) {
   const { language } = useLanguage();
   const formatMoney = useFormatMoney();
   return (
-    <div className="overflow-x-auto rounded-lg border">
+    <div className="overflow-x-auto rounded-lg border" data-guide={t("guide.invoice.items")} data-guide-title={t("guide.titles.items")}>
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b bg-muted/50 text-xs text-muted-foreground">
@@ -278,7 +281,7 @@ function PaymentsCard({
   const formatDate = useFormatDate();
   const formatMoney = useFormatMoney();
   return (
-    <Card>
+    <Card data-guide={t("guide.invoice.payments")} data-guide-title={t("invoices.payment.title")}>
       <CardHeader>
         <div className="flex flex-wrap items-center gap-3">
           <CardTitle className="flex flex-1 items-center gap-2">
@@ -286,7 +289,7 @@ function PaymentsCard({
             {t("invoices.payment.title")}
           </CardTitle>
           {canAdd && (
-            <Button onClick={onAdd}>
+            <Button onClick={onAdd} data-guide={t("guide.invoice.pay")}>
               <BanknoteIcon data-icon="inline-start" />
               {t("invoices.payment.add")}
             </Button>
@@ -361,7 +364,7 @@ function LogCard({ log, userName }: { log: InvoiceLogEntry[]; userName: (id: str
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   return (
-    <Card>
+    <Card data-guide={t("guide.invoice.log")} data-guide-title={t("invoices.log.title")}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <HistoryIcon className="size-4 text-muted-foreground" />

@@ -34,7 +34,11 @@ function HomeAppointments({ day, today, users }: { day: string; today: string; u
   const range = useMemo(() => ({ from: atLocalTime(day, "00:00"), to: atLocalTime(nextIsoDay(day), "00:00") }), [day]);
   const appointments = useAppointments(range);
   return (
-    <>
+    <div
+      className="flex flex-col gap-(--card-spacing)"
+      data-guide={t("guide.home.appointments")}
+      data-guide-title={t("appointments.title")}
+    >
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <CalendarClockIcon className="size-5 text-muted-foreground" />
@@ -51,7 +55,7 @@ function HomeAppointments({ day, today, users }: { day: string; today: string; u
           <p className="text-sm text-muted-foreground">{t("appointments.emptyDay")}</p>
         )}
       </CardContent>
-    </>
+    </div>
   );
 }
 
@@ -81,7 +85,7 @@ export function HomePage() {
         {/* The calendar first (the start side); one card beside it: the user, then the day's appointments. */}
         <ClockCard home={home} />
         <Card size="sm" className="w-full">
-          <CardHeader>
+          <CardHeader data-guide={t("guide.home.account")} data-guide-title={t("account.menu.label")}>
             <CardTitle className="flex flex-wrap items-center gap-2">
               {session.isAdmin && (
                 <BadgeCheckIcon className="size-5 fill-sky-500 text-white" aria-label={t("home.admin")}>

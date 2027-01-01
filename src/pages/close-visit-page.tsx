@@ -479,6 +479,8 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
               "min-w-0 flex-wrap gap-x-4 gap-y-0.5 text-sm @min-[40rem]:flex @min-[40rem]:min-w-[16rem] @min-[40rem]:flex-1",
               summaryOpen ? "flex basis-full" : "hidden",
             )}
+            data-guide={t("guide.closeVisit.summary")}
+            data-guide-title={t("visitCloseout.sum.toggle")}
           >
             {summary.map((line) => (
               <li
@@ -492,7 +494,11 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
             {onlyDone && <li className="text-muted-foreground">{t("visitCloseout.onlyDone")}</li>}
           </ul>
           {access.markDone && visit && (
-            <div className="flex items-center gap-2">
+            <div
+              className="flex items-center gap-2"
+              data-guide={t("guide.closeVisit.done")}
+              data-guide-title={t("visitCloseout.parts.done")}
+            >
               <Checkbox
                 id="close-visit-done"
                 checked={state.markDone}
@@ -518,7 +524,7 @@ function CloseVisitForm({ loaded, search, session }: { loaded: Loaded; search: C
             <Tooltip>
               <TooltipTrigger asChild>
                 {/* A disabled button gets no pointer events: the tooltip sits on a wrapper. */}
-                <span tabIndex={content ? -1 : 0}>
+                <span tabIndex={content ? -1 : 0} data-guide={t("guide.closeVisit.save")}>
                   <Button onClick={() => void save()} disabled={saving || !content}>
                     {saving && <LoaderCircleIcon className="animate-spin" />}
                     {saving ? t("visitCloseout.saving") : t("visitCloseout.save")}
@@ -579,7 +585,12 @@ function Band({
   const doctor = visit?.doctorId ? userNameIn(users)(visit.doctorId) : null;
   const ordered = [...alerts].sort((a, b) => severityOrder(a) - severityOrder(b));
   return (
-    <div ref={ref} className="sticky -top-6 z-10 -mx-6 -mt-6 flex flex-col gap-1.5 border-b bg-background/95 px-6 pt-6 pb-3 backdrop-blur">
+    <div
+      ref={ref}
+      className="sticky -top-6 z-10 -mx-6 -mt-6 flex flex-col gap-1.5 border-b bg-background/95 px-6 pt-6 pb-3 backdrop-blur"
+      data-guide={t("guide.closeVisit.patient")}
+      data-guide-title={`${patient.firstName} ${patient.lastName}`}
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button variant="ghost" size="sm" className="max-w-full" onClick={onBack}>
           <ArrowRightIcon data-icon="inline-start" className="ltr:rotate-180" />
@@ -630,9 +641,22 @@ function severityOrder(alert: MedicalAlert): number {
 }
 
 /** A section of the form: its title, an optional note, its fields and, from 55rem, a helper beside them. */
-function Section({ title, note, children, aside }: { title: string; note?: ReactNode; children: ReactNode; aside?: ReactNode }) {
+function Section({
+  title,
+  guide,
+  note,
+  children,
+  aside,
+}: {
+  title: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
+  note?: ReactNode;
+  children: ReactNode;
+  aside?: ReactNode;
+}) {
   return (
-    <section className="rounded-xl border bg-card p-4 text-card-foreground">
+    <section className="rounded-xl border bg-card p-4 text-card-foreground" data-guide={guide} data-guide-title={title}>
       <h2 className="text-base font-semibold">{title}</h2>
       {note && <div className="mt-0.5 text-sm text-muted-foreground">{note}</div>}
       <div className={cn("mt-3 grid gap-4", aside && "@min-[55rem]:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]")}>
@@ -658,7 +682,11 @@ function AlreadyToday({ loaded }: { loaded: Loaded }) {
   if (todays.length === 0 && paid.length === 0 && upcoming.length === 0) return null;
   const feeOf = (id: string) => fees?.fees.find((fee) => fee.treatmentId === id);
   return (
-    <section className="rounded-xl border bg-muted/40 p-4 text-sm">
+    <section
+      className="rounded-xl border bg-muted/40 p-4 text-sm"
+      data-guide={t("guide.closeVisit.today")}
+      data-guide-title={t("visitCloseout.today.title")}
+    >
       <h2 className="font-semibold">{t("visitCloseout.today.title")}</h2>
       <ul className="mt-2 flex flex-col gap-1">
         {todays.map((treatment) => {
@@ -714,7 +742,7 @@ function TreatmentsSection({
   const digits = useDigits();
   const full = rows.length >= MAX_CLOSEOUT_TREATMENTS;
   return (
-    <Section title={t("visitCloseout.treatments")}>
+    <Section title={t("visitCloseout.treatments")} guide={t("guide.closeVisit.treatments")}>
       {failure && failure.row === null && <SectionFailure text={failure.text} />}
       {rows.map((row, index) => (
         <TreatmentRowFields
@@ -731,7 +759,7 @@ function TreatmentsSection({
         />
       ))}
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={onAdd} disabled={full}>
+        <Button variant="outline" size="sm" onClick={onAdd} disabled={full} data-guide={t("guide.closeVisit.addTreatment")}>
           <PlusIcon data-icon="inline-start" />
           {t("visitCloseout.addRow")}
         </Button>
@@ -1000,6 +1028,7 @@ function PaymentSection({
   return (
     <Section
       title={t("visitCloseout.pay.title")}
+      guide={t("guide.closeVisit.payment")}
       note={t("payments.localOnly")}
       aside={
         <dl className="flex flex-col gap-1 rounded-lg border p-3 text-sm">
@@ -1246,6 +1275,7 @@ function NextAppointmentSection({
   return (
     <Section
       title={t("visitCloseout.next.title")}
+      guide={t("guide.closeVisit.next")}
       note={t("visitCloseout.next.note")}
       aside={
         <div className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
@@ -1360,7 +1390,7 @@ function NextAppointmentSection({
 export function CloseVisitLink({ patientId, primary }: { patientId: string; primary: boolean }) {
   const { t } = useTranslation();
   return (
-    <Button asChild variant={primary ? "default" : "outline"}>
+    <Button asChild variant={primary ? "default" : "outline"} data-guide={t("guide.patient.closeVisit")}>
       <Link to="/patients/$patientId/close-visit" params={{ patientId }} search={{ from: "patient" }}>
         <ClipboardCheckIcon data-icon="inline-start" />
         {t("visitCloseout.title")}

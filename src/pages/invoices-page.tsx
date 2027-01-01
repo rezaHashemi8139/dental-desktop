@@ -83,7 +83,7 @@ export function InvoicesPage() {
         description={t("invoices.description")}
         actions={
           canAdd && (
-            <Button onClick={() => setAdding(true)}>
+            <Button onClick={() => setAdding(true)} data-guide={t("guide.invoices.add")}>
               <PlusIcon data-icon="inline-start" />
               {t("invoices.add")}
             </Button>
@@ -101,6 +101,7 @@ export function InvoicesPage() {
                 type="search"
                 placeholder={t("invoices.search")}
                 aria-label={t("invoices.search")}
+                data-guide={t("guide.invoices.search")}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -108,7 +109,7 @@ export function InvoicesPage() {
                 }}
               />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2" data-guide={t("guide.invoices.openOnly")}>
               <Switch
                 id="invoices-open"
                 checked={openOnly}
@@ -170,7 +171,7 @@ function InvoiceTable({ list, onOpen }: { list: InvoicePage; onOpen: (id: string
   const formatDate = useFormatDate();
   const formatMoney = useFormatMoney();
   return (
-    <div className="overflow-x-auto rounded-lg border">
+    <div className="overflow-x-auto rounded-lg border" data-guide={t("guide.invoices.list")} data-guide-title={t("invoices.title")}>
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b bg-muted/50 text-xs text-muted-foreground">

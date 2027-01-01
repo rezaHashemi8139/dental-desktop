@@ -153,7 +153,14 @@ function CloseVisitButton({ appointment, patientName }: { appointment: Appointme
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button asChild variant="outline" size="icon-xs" aria-label={label}>
+        <Button
+          asChild
+          variant="outline"
+          size="icon-xs"
+          aria-label={label}
+          data-guide={t("guide.home.closeVisit")}
+          data-guide-title={t("visitCloseout.title")}
+        >
           <Link
             to="/patients/$patientId/close-visit"
             params={{ patientId: appointment.patientId }}

@@ -26,7 +26,13 @@ export function ThemeSwitcher() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="icon-sm" aria-label={t("theme.label")} title={t("theme.label")}>
+        <Button
+          variant="outline"
+          size="icon-sm"
+          aria-label={t("theme.label")}
+          title={t("theme.label")}
+          data-guide={t("guide.header.theme")}
+        >
           <Icon />
         </Button>
       </DropdownMenuTrigger>

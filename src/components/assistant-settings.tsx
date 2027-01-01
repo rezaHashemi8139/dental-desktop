@@ -28,7 +28,13 @@ export function AssistantSettings({ open, onOpenChange, keepFocus, phone, trigge
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
-        <Button ref={triggerRef} size="sm" variant="outline">
+        <Button
+          ref={triggerRef}
+          size="sm"
+          variant="outline"
+          data-guide={t("guide.assistant.settings")}
+          data-guide-title={t("settings.title")}
+        >
           <SettingsIcon aria-hidden />
           {t("settings.title")}
           {phone && <SmartphoneIcon className="text-primary" role="img" aria-label={t("mobile.desktop.connected")} />}

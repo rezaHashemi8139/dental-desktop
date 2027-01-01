@@ -71,6 +71,7 @@ export function LanChat({ partner, onBack }: { partner: ChatPartner; onBack?: ()
             className="ms-auto"
             aria-label={t("messages.delete")}
             title={t("messages.delete")}
+            data-guide={t("guide.messages.delete")}
             onClick={() =>
               setRequest({
                 title: t("messages.deleteDialog.title", { name: partner.fullName }),
@@ -88,6 +89,8 @@ export function LanChat({ partner, onBack }: { partner: ChatPartner; onBack?: ()
         ref={boxRef}
         className="flex min-h-20 flex-1 flex-col gap-2 overflow-y-auto rounded-lg border bg-background p-3 *:shrink-0"
         aria-live="polite"
+        data-guide={t("guide.messages.chat")}
+        data-guide-title={t("messages.title")}
         onScroll={({ currentTarget: box }) => {
           atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < AT_END_PX;
         }}
@@ -178,6 +181,8 @@ function MessageBox({ partner }: { partner: ChatPartner }) {
         onKeyDown={onKeyDown}
         placeholder={t("messages.placeholder")}
         aria-label={t("messages.placeholder")}
+        data-guide={t("guide.messages.text")}
+        data-guide-title={t("guide.titles.messageBox")}
         maxLength={MAX_TEXT_CHARS}
         rows={2}
         // The placeholder keeps the direction of the app.
@@ -191,7 +196,7 @@ function MessageBox({ partner }: { partner: ChatPartner }) {
           {t("messages.send")}
         </Button>
         {can(session, "messages.files") && (
-          <Button variant="outline" onClick={chooseFile} disabled={!online || sending}>
+          <Button variant="outline" onClick={chooseFile} disabled={!online || sending} data-guide={t("guide.messages.file")}>
             <PaperclipIcon />
             {t("messages.sendFile")}
           </Button>

@@ -68,6 +68,7 @@ export function ExpensesPage() {
       ) : (
         <>
           <MoneyTotals
+            guide={t("guide.expenses.totals")}
             totals={[
               { label: t("expenses.dashboard.paid"), value: summary.total },
               {
@@ -95,7 +96,7 @@ function SectionsCard({ summary }: { summary: ExpenseSummary }) {
   const formatMoney = useFormatMoney();
   const percent = new Intl.NumberFormat(language.code, { style: "percent", maximumFractionDigits: 0 });
   return (
-    <Card>
+    <Card data-guide={t("guide.expenses.sections")} data-guide-title={t("expenses.dashboard.bySection")}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <WalletIcon className="size-4 text-muted-foreground" />
@@ -130,7 +131,7 @@ function OwedCard({ summary }: { summary: ExpenseSummary }) {
   const { t } = useTranslation();
   const formatMoney = useFormatMoney();
   return (
-    <Card>
+    <Card data-guide={t("guide.expenses.owed")} data-guide-title={t("expenses.dashboard.owedSuppliers")}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <TruckIcon className="size-4 text-muted-foreground" />
@@ -163,7 +164,7 @@ function RecentCard({ summary }: { summary: ExpenseSummary }) {
   const formatDate = useFormatDate();
   const formatMoney = useFormatMoney();
   return (
-    <Card>
+    <Card data-guide={t("guide.expenses.recent")} data-guide-title={t("expenses.dashboard.recent")}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <ReceiptIcon className="size-4 text-muted-foreground" />

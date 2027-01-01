@@ -98,6 +98,7 @@ export function RolesPage() {
           <Button
             disabled={!data}
             onClick={() => setOpen({ kind: "edit", draft: NEW_ROLE })}
+            data-guide={t("guide.roles.add")}
           >
             <PlusIcon data-icon="inline-start" />
             {t("roles.list.add")}
@@ -123,7 +124,7 @@ export function RolesPage() {
           )
         ) : (
           <Tabs defaultValue="roles">
-            <TabsList>
+            <TabsList data-guide={t("guide.roles.tabs")} data-guide-title={t("guide.titles.tabs")}>
               <TabsTrigger value="roles">{t("roles.tabs.roles", { count: data.roles.length })}</TabsTrigger>
               <TabsTrigger value="employees">{t("roles.tabs.employees", { count: data.users.length })}</TabsTrigger>
             </TabsList>
@@ -228,7 +229,7 @@ function RoleList({
   const roleName = useRoleName();
   const total = data.catalog.permissions.length;
   return (
-    <ul className="flex flex-col divide-y rounded-lg border">
+    <ul className="flex flex-col divide-y rounded-lg border" data-guide={t("guide.roles.list")} data-guide-title={t("roles.page.title")}>
       {data.roles.map((role) => {
         const members = data.users.filter((user) => user.role === role.id);
         const changeable = canChangeRole(session, role);
@@ -263,11 +264,19 @@ function RoleList({
               )}
             </div>
             <div className="flex items-center gap-1">
-              <RoleAction icon={EyeIcon} label={t("roles.list.access")} onClick={() => onAccess(role)} />
-              {changeable && <RoleAction icon={PencilIcon} label={t("roles.list.edit")} onClick={() => onEdit(role)} />}
-              <RoleAction icon={CopyIcon} label={t("roles.list.copy")} onClick={() => onCopy(role)} />
+              <RoleAction icon={EyeIcon} label={t("roles.list.access")} guide={t("guide.roles.access")} onClick={() => onAccess(role)} />
+              {changeable && (
+                <RoleAction icon={PencilIcon} label={t("roles.list.edit")} guide={t("guide.roles.edit")} onClick={() => onEdit(role)} />
+              )}
+              <RoleAction icon={CopyIcon} label={t("roles.list.copy")} guide={t("guide.roles.copy")} onClick={() => onCopy(role)} />
               {changeable && !isBuiltIn(role) && (
-                <RoleAction icon={Trash2Icon} label={t("roles.list.delete")} destructive onClick={() => onDelete(role)} />
+                <RoleAction
+                  icon={Trash2Icon}
+                  label={t("roles.list.delete")}
+                  guide={t("guide.roles.delete")}
+                  destructive
+                  onClick={() => onDelete(role)}
+                />
               )}
             </div>
           </li>
@@ -280,11 +289,14 @@ function RoleList({
 function RoleAction({
   icon: Icon,
   label,
+  guide,
   destructive,
   onClick,
 }: {
   icon: typeof EyeIcon;
   label: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
   destructive?: boolean;
   onClick: () => void;
 }) {
@@ -295,6 +307,7 @@ function RoleAction({
       className={destructive ? "text-destructive" : undefined}
       aria-label={label}
       title={label}
+      data-guide={guide}
       onClick={onClick}
     >
       <Icon />
@@ -376,10 +389,15 @@ function EmployeeList({
           </Button>
         </div>
       )}
-      <ul className="flex flex-col divide-y rounded-lg border">
+      <ul
+        className="flex flex-col divide-y rounded-lg border"
+        data-guide={t("guide.roles.employees")}
+        data-guide-title={t("guide.titles.colleagues")}
+      >
         <li className="flex items-center gap-3 bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           <Checkbox
             aria-label={t("roles.employees.selectAll")}
+            data-guide={t("guide.roles.selectAll")}
             disabled={choosable.length === 0 || busy}
             checked={choosable.length > 0 && selected.length === choosable.length}
             onCheckedChange={(checked) => setSelected(checked === true ? choosable : [])}
@@ -410,12 +428,22 @@ function EmployeeList({
                 {!user.username && <span className="text-xs text-muted-foreground">{t("members.notRegistered")}</span>}
               </div>
               <Select value={role ? user.role : undefined} onValueChange={(roleId) => assign([user.id], roleId)} disabled={!canManage || busy}>
-                <SelectTrigger className="w-48" aria-label={t("roles.employees.roleOf", { name })}>
+                <SelectTrigger
+                  className="w-48"
+                  aria-label={t("roles.employees.roleOf", { name })}
+                  data-guide={t("guide.roles.role")}
+                  data-guide-title={t("roles.employees.role")}
+                >
                   <SelectValue placeholder={t("roles.employees.noRole")} />
                 </SelectTrigger>
                 <SelectContent>{roleOptions}</SelectContent>
               </Select>
-              <RoleAction icon={EyeIcon} label={t("roles.employees.access")} onClick={() => onAccess(user, role)} />
+              <RoleAction
+                icon={EyeIcon}
+                label={t("roles.employees.access")}
+                guide={t("guide.roles.employeeAccess")}
+                onClick={() => onAccess(user, role)}
+              />
             </li>
           );
         })}

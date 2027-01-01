@@ -47,6 +47,8 @@ export function SyncIndicator() {
           variant="ghost"
           size="sm"
           aria-label={label}
+          data-guide={t("guide.header.sync")}
+          data-guide-title={t("guide.titles.sync")}
           onClick={() => {
             if (canSync) syncNow().catch((e) => console.warn("Could not start syncing:", e));
           }}

@@ -124,7 +124,11 @@ export function PatientMedicalCard({
   const layout = wide && chipsBeside.fits ? HEADER_LAYOUT.row : HEADER_LAYOUT.stacked;
 
   return (
-    <Card className={cn("[--card-spacing:--spacing(2)]", critical && "ring-2 ring-destructive/55")}>
+    <Card
+      className={cn("[--card-spacing:--spacing(2)]", critical && "ring-2 ring-destructive/55")}
+      data-guide={t("guide.patient.alerts")}
+      data-guide-title={t("patients.alerts.title")}
+    >
       <CardContent className="flex flex-col">
         <div ref={chipsBeside.headerRef} className={cn("grid items-start gap-x-3 gap-y-2", layout.grid)}>
           {/* Title and buttons keep their own width in both layouts, so measuring them never flips the layout back. */}
@@ -174,7 +178,7 @@ export function PatientMedicalCard({
               )}
             </dl>
             {canChange && (
-              <Button variant="outline" onClick={onAdd}>
+              <Button variant="outline" onClick={onAdd} data-guide={t("guide.patient.addAlert")}>
                 <PlusIcon data-icon="inline-start" />
                 {t("patients.alerts.add")}
               </Button>

@@ -72,7 +72,7 @@ export function ExpenseList({
   }, [query, page, pageSize, version]);
 
   return (
-    <Card>
+    <Card data-guide={t("guide.runningCosts.list")} data-guide-title={t("expenses.list.title")}>
       <CardHeader>
         <div className="flex flex-wrap items-center gap-3">
           <CardTitle className="flex-1">{t("expenses.list.title")}</CardTitle>
@@ -91,6 +91,7 @@ export function ExpenseList({
             type="search"
             placeholder={t("expenses.list.search")}
             aria-label={t("expenses.list.search")}
+            data-guide={t("guide.runningCosts.search")}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

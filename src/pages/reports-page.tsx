@@ -102,7 +102,7 @@ export function ReportsPage() {
         title={t("reports.title")}
         description={t("reports.description")}
         actions={
-          <>
+          <div className="flex flex-wrap gap-2" data-guide={t("guide.reports.period")} data-guide-title={t("guide.titles.period")}>
             <Tabs value={period} onValueChange={(value) => setPeriod(value as ReportPeriod)}>
               <TabsList>
                 {PERIODS.map((value) => (
@@ -113,7 +113,7 @@ export function ReportsPage() {
               </TabsList>
             </Tabs>
             <PeriodNav period={period} range={range} onChange={setAnchor} />
-          </>
+          </div>
         }
       />
       {error || !report ? (
@@ -178,9 +178,20 @@ interface Stat {
   hint?: string;
 }
 
-function StatGrid({ stats, period }: { stats: Stat[]; period: ReportPeriod }) {
+function StatGrid({
+  title,
+  guide,
+  stats,
+  period,
+}: {
+  title: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
+  stats: Stat[];
+  period: ReportPeriod;
+}) {
   return (
-    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4" data-guide={guide} data-guide-title={title}>
       {stats.map((stat) => (
         <StatCard key={stat.label} stat={stat} period={period} />
       ))}
@@ -234,6 +245,8 @@ function MoneyStats({ report, period }: { report: FinancialReport; period: Repor
   const net = profit(totals);
   return (
     <StatGrid
+      title={t("reports.title")}
+      guide={t("guide.reports.money")}
       period={period}
       stats={[
         {
@@ -278,6 +291,8 @@ function ActivityStats({ report, period }: { report: FinancialReport; period: Re
   const { totals, previous } = report;
   return (
     <StatGrid
+      title={t("guide.titles.activity")}
+      guide={t("guide.reports.activity")}
       period={period}
       stats={[
         {
@@ -366,7 +381,7 @@ function CashFlowChart({ report, period, range }: { report: FinancialReport; per
   const compact = new Intl.NumberFormat(language.code, { notation: "compact", maximumFractionDigits: 1 });
   const data = report.buckets.map((bucket, index) => ({ ...labels[index], income: income(bucket), expenses: bucket.expenses }));
   return (
-    <ChartCard icon={WalletIcon} title={t("reports.cashFlow")} period={period}>
+    <ChartCard icon={WalletIcon} title={t("reports.cashFlow")} guide={t("guide.reports.cashFlow")} period={period}>
       <ChartContainer config={config} className={CHART_CLASS}>
         <BarChart data={data} barGap={2}>
           {grid}
@@ -410,7 +425,7 @@ function ActivityChart({ report, period, range }: { report: FinancialReport; per
     />
   );
   return (
-    <ChartCard icon={ActivityIcon} title={t("reports.activity")} period={period}>
+    <ChartCard icon={ActivityIcon} title={t("reports.activity")} guide={t("guide.reports.activityChart")} period={period}>
       <ChartContainer config={config} className={CHART_CLASS}>
         <AreaChart data={data}>
           {grid}
@@ -426,10 +441,23 @@ function ActivityChart({ report, period, range }: { report: FinancialReport; per
   );
 }
 
-function ChartCard({ icon: Icon, title, period, children }: { icon: LucideIcon; title: string; period: ReportPeriod; children: ReactNode }) {
+function ChartCard({
+  icon: Icon,
+  title,
+  guide,
+  period,
+  children,
+}: {
+  icon: LucideIcon;
+  title: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
+  period: ReportPeriod;
+  children: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
-    <Card>
+    <Card data-guide={guide} data-guide-title={title}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Icon className="size-4 text-muted-foreground" />
@@ -472,9 +500,22 @@ function RankedBars({ rows }: { rows: Ranked[] }) {
   );
 }
 
-function ListCard({ icon: Icon, title, description, children }: { icon: LucideIcon; title: string; description: string; children: ReactNode }) {
+function ListCard({
+  icon: Icon,
+  title,
+  guide,
+  description,
+  children,
+}: {
+  icon: LucideIcon;
+  title: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
+  description: string;
+  children: ReactNode;
+}) {
   return (
-    <Card>
+    <Card data-guide={guide} data-guide-title={title}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Icon className="size-4 text-muted-foreground" />
@@ -493,7 +534,12 @@ function ProceduresCard({ report }: { report: FinancialReport }) {
   const { language } = useLanguage();
   const formatMoney = useFormatMoney();
   return (
-    <ListCard icon={ClipboardListIcon} title={t("reports.procedures.title")} description={t("reports.procedures.description")}>
+    <ListCard
+      icon={ClipboardListIcon}
+      title={t("reports.procedures.title")}
+      guide={t("guide.reports.procedures")}
+      description={t("reports.procedures.description")}
+    >
       {report.procedures.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("reports.procedures.none")}</p>
       ) : (
@@ -519,7 +565,12 @@ function MethodsCard({ report }: { report: FinancialReport }) {
   const percent = new Intl.NumberFormat(language.code, { style: "percent", maximumFractionDigits: 0 });
   const received = report.totals.received;
   return (
-    <ListCard icon={CreditCardIcon} title={t("reports.methods.title")} description={t("reports.methods.description")}>
+    <ListCard
+      icon={CreditCardIcon}
+      title={t("reports.methods.title")}
+      guide={t("guide.reports.methods")}
+      description={t("reports.methods.description")}
+    >
       {report.methods.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("reports.methods.none")}</p>
       ) : (

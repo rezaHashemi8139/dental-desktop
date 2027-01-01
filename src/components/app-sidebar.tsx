@@ -279,7 +279,7 @@ const ACTIVE_ITEM_CLASSES = [
 function SidebarLink({ to, exact, icon: Icon, label, guide, unread = 0 }: Omit<NavItem, "isVisible">) {
   return (
     <Button asChild variant="ghost" className={`relative w-full justify-start ${ACTIVE_ITEM_CLASSES}`}>
-      <Link to={to} activeOptions={{ exact }} data-guide={guide}>
+      <Link to={to} activeOptions={{ exact }} data-guide={guide} data-guide-title={label}>
         <Icon data-icon="inline-start" />
         <span className="truncate rail:opacity-0">{label}</span>
         <UnreadBadge count={unread} className="ms-auto rail:hidden" />

@@ -29,6 +29,8 @@ export function ConnectivityIndicator() {
           role="status"
           tabIndex={0}
           aria-label={label}
+          data-guide={t("guide.header.connectivity")}
+          data-guide-title={t("guide.titles.connectivity")}
           className="inline-flex size-5 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span className={cn("size-2 rounded-full transition-colors", DOT[state])} />

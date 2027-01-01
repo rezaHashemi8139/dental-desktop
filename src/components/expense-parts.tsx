@@ -46,7 +46,11 @@ function ExpensesNav() {
   const { t } = useTranslation();
   const session = useSession();
   return (
-    <nav aria-label={t("expenses.nav.label")} className="flex flex-wrap gap-1 rounded-lg border bg-muted/30 p-1">
+    <nav
+      aria-label={t("expenses.nav.label")}
+      className="flex flex-wrap gap-1 rounded-lg border bg-muted/30 p-1"
+      data-guide={t("guide.expenses.nav")}
+    >
       {PAGES.filter((page) => canAny(session, page.permissions)).map((page) => (
         <Button
           key={page.label}
@@ -84,12 +88,24 @@ export interface MoneyTotal {
 }
 
 /** Amounts side by side, e.g. invoiced, paid and remaining; with `words`, each also in words. */
-export function MoneyTotals({ totals, words }: { totals: MoneyTotal[]; words?: boolean }) {
+export function MoneyTotals({
+  totals,
+  guide,
+  words,
+}: {
+  totals: MoneyTotal[];
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
+  words?: boolean;
+}) {
+  const { t } = useTranslation();
   const formatMoney = useFormatMoney();
   return (
     <dl
       className="grid divide-x rounded-lg border bg-muted/30 rtl:divide-x-reverse"
       style={{ gridTemplateColumns: `repeat(${totals.length}, minmax(0, 1fr))` }}
+      data-guide={guide}
+      data-guide-title={t("guide.titles.totals")}
     >
       {totals.map((total) => (
         <div key={total.label} className="flex min-w-0 flex-col gap-1 p-3">

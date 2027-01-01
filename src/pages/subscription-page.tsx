@@ -177,7 +177,7 @@ export function SubscriptionPage() {
             <CardTitle>{t("billing.title")}</CardTitle>
             <CardDescription>{t("billing.description")}</CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+          <Button variant="outline" size="sm" onClick={load} disabled={loading} data-guide={t("guide.subscription.refresh")}>
             <RefreshCwIcon className={loading ? "animate-spin" : undefined} />
             {t("billing.refresh")}
           </Button>
@@ -212,7 +212,7 @@ export function SubscriptionPage() {
       {pendingTopUp && <PendingPayment payment={pendingTopUp} onChanged={load} />}
 
       {data && (
-        <Card>
+        <Card data-guide={t("guide.subscription.plans")} data-guide-title={t("billing.plans.title")}>
           <CardHeader>
             <CardTitle>{t("billing.plans.title")}</CardTitle>
             <CardDescription>
@@ -325,7 +325,7 @@ function AiBalanceCard({ balances, pending, onTopUp }: AiBalanceCardProps) {
   const { t } = useTranslation();
   const formatRials = useFormatRials();
   return (
-    <Card>
+    <Card data-guide={t("guide.subscription.aiBalance")} data-guide-title={t("billing.aiBalance.title")}>
       <CardHeader>
         <CardTitle>{t("billing.aiBalance.title")}</CardTitle>
         <CardDescription>{t(pending ? "billing.aiBalance.pendingFirst" : "billing.aiBalance.description")}</CardDescription>
@@ -343,7 +343,7 @@ function AiBalanceCard({ balances, pending, onTopUp }: AiBalanceCardProps) {
             </div>
           ))}
         </dl>
-        <Button className="self-start" onClick={onTopUp} disabled={pending}>
+        <Button className="self-start" onClick={onTopUp} disabled={pending} data-guide={t("guide.subscription.topUp")}>
           {t("billing.aiBalance.topUp")}
         </Button>
       </CardContent>
@@ -373,7 +373,7 @@ function CurrentSubscription({ status }: { status: BillingStatus }) {
   const { t } = useTranslation();
   const formatDate = useFormatDate();
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex flex-col gap-3" data-guide={t("guide.subscription.current")} data-guide-title={t("billing.current.title")}>
       <h3 className="text-sm font-semibold">{t("billing.current.title")}</h3>
       {status.current ? (
         <SubscriptionLine subscription={status.current} />
@@ -399,7 +399,7 @@ function ClinicsUsage({ status }: { status: BillingStatus }) {
   const { t } = useTranslation();
   if (status.clinics.length === 0) return null;
   return (
-    <section className="flex flex-col gap-2">
+    <section className="flex flex-col gap-2" data-guide={t("guide.subscription.clinics")} data-guide-title={t("billing.clinics.title")}>
       <h3 className="text-sm font-semibold">{t("billing.clinics.title")}</h3>
       <ul className="flex flex-col divide-y rounded-lg border">
         {status.clinics.map((clinic) => (
@@ -489,7 +489,7 @@ function PendingPayment({ payment, onChanged }: { payment: Payment; onChanged: (
   }
 
   return (
-    <Card>
+    <Card data-guide={t("guide.subscription.pending")} data-guide-title={t("billing.pending.title")}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <ClockIcon className="size-5" />
@@ -536,7 +536,7 @@ function PaymentHistory({ payments }: { payments: Payment[] }) {
   const formatPrice = useFormatPrice();
   const formatDate = useFormatDate();
   return (
-    <Card>
+    <Card data-guide={t("guide.subscription.history")} data-guide-title={t("billing.history.title")}>
       <CardHeader>
         <CardTitle>{t("billing.history.title")}</CardTitle>
       </CardHeader>

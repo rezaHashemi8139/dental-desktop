@@ -70,7 +70,7 @@ export function MonthEvents({
   }, [days, birthdays, reminders, events]);
 
   return (
-    <Card className="w-full">
+    <Card className="w-full" data-guide={t("guide.home.events")} data-guide-title={t("calendarEvents.title", { month, year })}>
       <CardHeader>
         <CardTitle>{t("calendarEvents.title", { month, year })}</CardTitle>
       </CardHeader>

@@ -51,7 +51,11 @@ export function LanChatList({ partners, current, onOpen }: LanChatListProps) {
   const { t } = useTranslation();
   return (
     // The margin and padding leave room for the focus ring, which scrolling areas cut off.
-    <ul aria-label={t("messages.list")} className="-m-1 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1">
+    <ul
+      aria-label={t("messages.list")}
+      className="-m-1 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1"
+      data-guide={t("guide.messages.list")}
+    >
       {partners.map((partner) => (
         <li key={partner.userId}>
           <Button

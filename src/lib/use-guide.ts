@@ -8,6 +8,15 @@ function escapeHtml(text: string): string {
   return new Option(text).innerHTML;
 }
 
+/** The elements on the screen, each explanation once: of the rows of a list, the first one is explained. */
+function guidedElements(elements: HTMLElement[]): HTMLElement[] {
+  const shown = new Map<string | undefined, HTMLElement>();
+  for (const element of elements) {
+    if (element.checkVisibility() && !shown.has(element.dataset.guide)) shown.set(element.dataset.guide, element);
+  }
+  return [...shown.values()];
+}
+
 /** Gives driver.js's own buttons the look of the app's. */
 function styleButtons({ previousButton, nextButton, closeButton }: PopoverDOM) {
   previousButton.classList.add(...buttonVariants({ variant: "outline", size: "sm" }).split(" "), "text-foreground");
@@ -25,9 +34,12 @@ export function useGuide() {
 
   useEffect(() => () => guide.current?.destroy(), []);
 
-  return (elements: HTMLElement[], hooks?: Pick<Config, "onHighlightStarted" | "onDestroyed">) => {
+  return (candidates: HTMLElement[], hooks?: Pick<Config, "onHighlightStarted" | "onDestroyed">) => {
     // A dialog keeps the focus on the button that started the guide, so Enter presses it again.
     if (guide.current?.isActive()) return guide.current.moveNext();
+
+    const elements = guidedElements(candidates);
+    if (elements.length === 0) return;
 
     const besideSidebar = i18n.dir() === "rtl" ? "left" : "right";
     const steps = elements.map(
@@ -36,7 +48,7 @@ export function useGuide() {
         popover: {
           title: escapeHtml(element.dataset.guideTitle ?? element.ariaLabel ?? element.textContent ?? ""),
           description: escapeHtml(element.dataset.guide ?? ""),
-          side: element.closest("aside") ? besideSidebar : "bottom",
+          side: element.closest("[data-sidebar]") ? besideSidebar : "bottom",
           progressText: t("intro.progress", { step: index + 1, total: elements.length }),
         },
       }),

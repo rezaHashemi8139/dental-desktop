@@ -58,6 +58,7 @@ export function UserMenu({ session }: { session: Session }) {
             variant="ghost"
             className="h-auto w-full justify-start gap-2.5 px-2 py-2 text-start data-[state=open]:bg-muted rail:px-0"
             aria-label={t("account.menu.label")}
+            data-guide={t("guide.header.account")}
           >
             <UserAvatar session={session} birthday={birthday} />
             {/* items-start lines both up on the UI's side, whatever each line's own direction. */}

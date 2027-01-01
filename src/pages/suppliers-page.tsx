@@ -107,7 +107,7 @@ export function SuppliersPage() {
             <CardDescription>{t("suppliers.description")}</CardDescription>
           </div>
           {manage && (
-            <Button onClick={() => setOpen({ kind: "edit" })}>
+            <Button onClick={() => setOpen({ kind: "edit" })} data-guide={t("guide.suppliers.add")}>
               <PlusIcon data-icon="inline-start" />
               {t("suppliers.add")}
             </Button>
@@ -122,6 +122,7 @@ export function SuppliersPage() {
             type="search"
             placeholder={t("suppliers.filter")}
             aria-label={t("suppliers.filter")}
+            data-guide={t("guide.suppliers.search")}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -143,7 +144,11 @@ export function SuppliersPage() {
           <p className="py-2 text-sm text-muted-foreground">{query.trim() ? t("patients.noResults") : t("suppliers.empty")}</p>
         ) : (
           <>
-            <ul className="flex flex-col divide-y rounded-lg border">
+            <ul
+              className="flex flex-col divide-y rounded-lg border"
+              data-guide={t("guide.suppliers.list")}
+              data-guide-title={t("suppliers.title")}
+            >
               {list.suppliers.map((supplier) => (
                 <SupplierRow
                   key={supplier.id}

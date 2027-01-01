@@ -65,6 +65,7 @@ export function DatabasePage() {
             icon={DatabaseBackupIcon}
             title={t("backup.export.title")}
             summary={t("backup.export.summary")}
+            guide={t("guide.database.backup")}
             disabled={!allowed.export}
             onClick={() => setDialog("export")}
           />
@@ -72,6 +73,7 @@ export function DatabasePage() {
             icon={ArchiveRestoreIcon}
             title={t("backup.restore.title")}
             summary={t("backup.restore.summary")}
+            guide={t("guide.database.restore")}
             disabled={!allowed.restore}
             onClick={() => setDialog("restore")}
           />
@@ -79,6 +81,7 @@ export function DatabasePage() {
             icon={NetworkIcon}
             title={t("lanShare.title")}
             summary={t("lanShare.summary")}
+            guide={t("guide.database.share")}
             disabled={!allowed.share}
             onClick={() => setDialog("share")}
           />
@@ -86,6 +89,7 @@ export function DatabasePage() {
             icon={GitCompareArrowsIcon}
             title={t("lanShare.conflicts.title")}
             summary={t("lanShare.conflicts.summary")}
+            guide={t("guide.database.conflicts")}
             disabled={!allowed.conflicts}
             onClick={() => setDialog("conflicts")}
           />
@@ -93,6 +97,7 @@ export function DatabasePage() {
             icon={Trash2Icon}
             title={t("database.clear.title")}
             summary={t("database.clear.summary")}
+            guide={t("guide.database.clear")}
             disabled={!allowed.clear}
             destructive
             onClick={() => setDialog("clear")}
@@ -114,6 +119,7 @@ function DatabaseOption({
   icon: Icon,
   title,
   summary,
+  guide,
   disabled,
   destructive,
   onClick,
@@ -121,6 +127,8 @@ function DatabaseOption({
   icon: LucideIcon;
   title: string;
   summary: string;
+  /** What the page's guide says about it (src/components/guide-button.tsx). */
+  guide: string;
   disabled: boolean;
   destructive?: boolean;
   onClick: () => void;
@@ -130,6 +138,8 @@ function DatabaseOption({
       type="button"
       disabled={disabled}
       onClick={onClick}
+      data-guide={guide}
+      data-guide-title={title}
       className="flex items-center gap-3 p-3 text-start transition-colors outline-none first:rounded-t-lg last:rounded-b-lg hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
     >
       <Icon className={cn("size-5 shrink-0", destructive ? "text-destructive" : "text-muted-foreground")} />

@@ -182,7 +182,12 @@ export function AssistantPage() {
               <Button size="sm" variant={view === "chat" ? "secondary" : "ghost"} onClick={() => setView("chat")}>
                 {t("assistant.tabs.chat")}
               </Button>
-              <Button size="sm" variant={view === "log" ? "secondary" : "ghost"} onClick={() => setView("log")}>
+              <Button
+                size="sm"
+                variant={view === "log" ? "secondary" : "ghost"}
+                onClick={() => setView("log")}
+                data-guide={t("guide.assistant.log")}
+              >
                 {t("assistant.tabs.log")}
               </Button>
             </>
@@ -712,6 +717,8 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
           ref={messagesRef}
           className="-m-1 flex min-h-20 flex-1 flex-col gap-3 overflow-y-auto p-1 *:shrink-0"
           aria-live="polite"
+          data-guide={t("guide.assistant.chat")}
+          data-guide-title={t("assistant.tabs.chat")}
           onScroll={({ currentTarget: box }) => {
             atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < AT_END_PX;
           }}
@@ -796,6 +803,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
                   onKeyDown={onKeyDown}
                   placeholder={t("assistant.placeholder")}
                   aria-label={t("assistant.placeholder")}
+                  data-guide={t("guide.assistant.text")} data-guide-title={t("guide.titles.messageBox")}
                   aria-describedby={locked && access.line ? ACCESS_LINE_ID : undefined}
                   maxLength={MAX_MESSAGE_CHARS}
                   rows={3}

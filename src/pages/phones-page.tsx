@@ -40,9 +40,13 @@ export function PhonesPage() {
             {t("mobile.phones.loading")}
           </p>
         )}
-        {phones?.length === 0 && <p className="text-sm text-muted-foreground">{t("mobile.phones.empty")}</p>}
+        {phones?.length === 0 && (
+          <p className="text-sm text-muted-foreground" data-guide={t("guide.phones.list")} data-guide-title={t("mobile.phones.title")}>
+            {t("mobile.phones.empty")}
+          </p>
+        )}
         {!!phones?.length && (
-          <ul className="divide-y rounded-md border">
+          <ul className="divide-y rounded-md border" data-guide={t("guide.phones.list")} data-guide-title={t("mobile.phones.title")}>
             {phones.map((phone) => (
               <PhoneRow
                 key={phone.id}
@@ -92,7 +96,7 @@ function PhoneRow({ phone, onRemove }: { phone: Phone; onRemove: () => void }) {
           <span>{t("mobile.phones.last", { time: time(phone.lastConnectedAt) })}</span>
         </p>
       </div>
-      <Button variant="ghost" size="sm" className="text-destructive" onClick={onRemove}>
+      <Button variant="ghost" size="sm" className="text-destructive" onClick={onRemove} data-guide={t("guide.phones.remove")}>
         <Trash2Icon data-icon="inline-start" />
         {t("mobile.phones.remove")}
       </Button>

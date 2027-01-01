@@ -132,14 +132,14 @@ export function AppointmentsSection({ patientId, users, onAdd }: { patientId: st
   const [from] = useState(() => new Date().setHours(0, 0, 0, 0));
   const appointments = useAppointments({ from, to: Number.MAX_SAFE_INTEGER, patientId });
   return (
-    <Card size="sm">
+    <Card size="sm" data-guide={t("guide.patient.appointments")} data-guide-title={t("appointments.title")}>
       <SectionHeader
         icon={<CalendarClockIcon className="size-5 text-muted-foreground" />}
         title={t("appointments.title")}
         note={t("appointments.patientDescription")}
         actions={
           onAdd && (
-            <Button variant="outline" size="sm" onClick={onAdd}>
+            <Button variant="outline" size="sm" onClick={onAdd} data-guide={t("guide.patient.addAppointment")}>
               <PlusIcon data-icon="inline-start" />
               {t("appointments.add")}
             </Button>
@@ -249,7 +249,7 @@ export function TreatmentsSection({
   }
 
   return (
-    <Card size="sm">
+    <Card size="sm" data-guide={t("guide.patient.treatments")} data-guide-title={t("patients.records.treatments.title")}>
       <SectionHeader
         icon={<HistoryIcon className="size-5 text-muted-foreground" />}
         title={t("patients.records.treatments.title")}
@@ -257,13 +257,13 @@ export function TreatmentsSection({
         actions={
           <>
             {onOtherClinics && (
-              <Button variant="ghost" size="sm" onClick={onOtherClinics}>
+              <Button variant="ghost" size="sm" onClick={onOtherClinics} data-guide={t("guide.patient.otherClinics")}>
                 <Building2Icon data-icon="inline-start" />
                 {t("patients.history.otherClinics")}
               </Button>
             )}
             {onAdd && (
-              <Button variant={isPrimary ? "default" : "outline"} size="sm" onClick={onAdd}>
+              <Button variant={isPrimary ? "default" : "outline"} size="sm" onClick={onAdd} data-guide={t("guide.patient.addTreatment")}>
                 <PlusIcon data-icon="inline-start" />
                 {t("treatments.add")}
               </Button>
@@ -404,7 +404,7 @@ export function FinanceSection({
     );
 
   return (
-    <Card size="sm">
+    <Card size="sm" data-guide={t("guide.patient.finance")} data-guide-title={t("patients.records.finance.title")}>
       <SectionHeader
         icon={<WalletIcon className="size-5 text-muted-foreground" />}
         title={t("patients.records.finance.title")}
@@ -412,13 +412,13 @@ export function FinanceSection({
         actions={
           <>
             {onRefund && (
-              <Button variant="outline" size="sm" onClick={onRefund}>
+              <Button variant="outline" size="sm" onClick={onRefund} data-guide={t("guide.patient.refund")}>
                 <Undo2Icon data-icon="inline-start" />
                 {t("payments.addRefund")}
               </Button>
             )}
             {onPayment && (
-              <Button variant={isPrimary ? "default" : "outline"} size="sm" onClick={onPayment}>
+              <Button variant={isPrimary ? "default" : "outline"} size="sm" onClick={onPayment} data-guide={t("guide.patient.payment")}>
                 <PlusIcon data-icon="inline-start" />
                 {t("payments.add")}
               </Button>
@@ -509,10 +509,11 @@ function FinanceBody({
 
 /** The debt figures (AC-60) as a short bill: the parts, then what is left or the credit. Never cut (AC-72). */
 function DebtBill({ fees, payments }: { fees: TreatmentFeeList; payments: PaymentList }) {
+  const { t } = useTranslation();
   const formatMoney = useFormatMoney();
   const { parts, result } = useDebtTotals()(fees, payments);
   return (
-    <div className="overflow-hidden rounded-lg border">
+    <div className="overflow-hidden rounded-lg border" data-guide={t("guide.patient.debt")} data-guide-title={t("debts.totals.remaining")}>
       <dl className="flex flex-wrap gap-px bg-border">
         {parts.map((part) => (
           <div key={part.label} className="flex min-w-0 flex-[1_1_9rem] flex-col bg-card px-3 py-1.5">

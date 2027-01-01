@@ -277,7 +277,7 @@ export function PatientPage() {
 
       <Tabs value={canSeeTeeth ? view.tab : "record"} onValueChange={(tab) => update({ tab: tab as PatientTab })} className="gap-3">
         {canSeeTeeth && (
-          <TabsList>
+          <TabsList data-guide={t("guide.patient.tabs")} data-guide-title={t("guide.titles.tabs")}>
             <TabsTrigger value="record">{t("patients.tabs.record")}</TabsTrigger>
             <TabsTrigger value="teeth">{t("patients.tabs.teeth")}</TabsTrigger>
           </TabsList>
@@ -415,7 +415,7 @@ function PatientDetails({
   ];
 
   return (
-    <Card size="sm">
+    <Card size="sm" data-guide={t("guide.patient.details")} data-guide-title={`${patient.firstName} ${patient.lastName}`}>
       <CardHeader>
         <div className="flex flex-wrap items-start gap-3">
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -443,7 +443,7 @@ function PatientDetails({
           <div className="flex flex-wrap gap-2">
             {closeVisit}
             {onEdit && (
-              <Button variant="outline" onClick={onEdit}>
+              <Button variant="outline" onClick={onEdit} data-guide={t("guide.patient.edit")}>
                 <PencilIcon data-icon="inline-start" />
                 {t("patients.edit")}
               </Button>
@@ -507,6 +507,8 @@ function OtherDetails({ patient, open, onToggle }: { patient: Patient; open: boo
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={onToggle}
+          data-guide={t("guide.patient.otherDetails")}
+          data-guide-title={t("patients.otherDetailsTitle")}
           className="-ms-2 inline-flex h-7 max-w-full items-center gap-1.5 rounded-lg border border-transparent px-2 text-sm font-medium outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <span>

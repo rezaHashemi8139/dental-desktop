@@ -35,6 +35,7 @@ export function RecordButton({ voice, disabled }: { voice: VoiceClipControl; dis
         variant="ghost"
         aria-label={t("assistant.voice.record")}
         title={t("assistant.voice.record")}
+        data-guide={t("guide.assistant.voice")}
         disabled={disabled}
         onClick={record}
       >

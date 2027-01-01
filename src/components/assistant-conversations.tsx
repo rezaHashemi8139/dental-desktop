@@ -56,7 +56,7 @@ export function ConversationList(props: ConversationListProps) {
 
   return (
     <>
-      <Button variant="outline" onClick={props.onStart} disabled={running || props.blocked}>
+      <Button variant="outline" onClick={props.onStart} disabled={running || props.blocked} data-guide={t("guide.assistant.new")}>
         <PlusIcon />
         {t("assistant.newConversation")}
       </Button>
@@ -66,7 +66,11 @@ export function ConversationList(props: ConversationListProps) {
         <p className="text-sm text-muted-foreground">{t("assistant.noConversations")}</p>
       ) : (
         // The margin and padding leave room for the focus ring, which scrolling areas cut off.
-        <ul className="-m-1 flex min-h-0 flex-col gap-1 overflow-y-auto p-1">
+        <ul
+          className="-m-1 flex min-h-0 flex-col gap-1 overflow-y-auto p-1"
+          data-guide={t("guide.assistant.conversations")}
+          data-guide-title={t("assistant.conversations")}
+        >
           {conversations.map((c) => (
             <li key={c.id} className="flex items-center gap-1">
               <Button
@@ -116,7 +120,7 @@ export function FoldedConversations(props: ConversationListProps) {
     <div className="flex items-center gap-2">
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogTrigger asChild>
-          <Button variant="outline" size="sm">
+          <Button variant="outline" size="sm" data-guide={t("guide.assistant.conversations")}>
             <HistoryIcon />
             {t("assistant.conversations")}
           </Button>
@@ -130,7 +134,7 @@ export function FoldedConversations(props: ConversationListProps) {
         </DialogContent>
       </Dialog>
       <p className="min-w-0 flex-1 truncate text-sm font-medium">{shown && (shown.title || t("assistant.untitled"))}</p>
-      <Button variant="outline" size="sm" onClick={onStart} disabled={running || blocked}>
+      <Button variant="outline" size="sm" onClick={onStart} disabled={running || blocked} data-guide={t("guide.assistant.new")}>
         <PlusIcon />
         {t("assistant.newConversation")}
       </Button>

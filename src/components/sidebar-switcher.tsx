@@ -25,7 +25,13 @@ export function SidebarSwitcher() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={t("nav.sidebar.label")} title={t("nav.sidebar.label")}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t("nav.sidebar.label")}
+          title={t("nav.sidebar.label")}
+          data-guide={t("guide.header.sidebar")}
+        >
           <Icon className="rtl:-scale-x-100" />
         </Button>
       </DropdownMenuTrigger>

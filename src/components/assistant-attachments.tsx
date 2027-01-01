@@ -22,7 +22,15 @@ export function AttachButton({ photos, audio, disabled, onFiles }: AttachButtonP
   const label = t(photos && audio ? "assistant.photo.attach" : photos ? "assistant.photo.pick" : "assistant.voice.pick");
   return (
     <>
-      <Button size="icon" variant="ghost" aria-label={label} title={label} disabled={disabled} onClick={() => fileRef.current?.click()}>
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label={label}
+        title={label}
+        disabled={disabled}
+        onClick={() => fileRef.current?.click()}
+        data-guide={t("guide.assistant.attach")}
+      >
         <PaperclipIcon />
       </Button>
       <input

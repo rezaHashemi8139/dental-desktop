@@ -121,7 +121,11 @@ export function OffBand({ foot, onRead, stop }: OffBandProps) {
   const { t } = useTranslation();
   const isOwner = foot === "off";
   return (
-    <div className="flex items-start gap-2 rounded-lg border bg-muted/60 p-3 text-sm leading-6">
+    <div
+      className="flex items-start gap-2 rounded-lg border bg-muted/60 p-3 text-sm leading-6"
+      data-guide={t("guide.assistant.off")}
+      data-guide-title={t("assistant.access.off")}
+    >
       <PowerOffIcon className="mt-1 size-4 shrink-0 text-primary" aria-hidden />
       <div className="flex flex-col gap-2">
         {isOwner ? (

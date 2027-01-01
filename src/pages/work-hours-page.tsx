@@ -136,14 +136,14 @@ export function WorkHoursPage() {
             <CardDescription>{t("workHours.description")}</CardDescription>
           </div>
           <div className="flex items-center gap-2">
-            <Button asChild variant="outline" size="sm">
+            <Button asChild variant="outline" size="sm" data-guide={t("guide.workHours.report")}>
               <Link to="/work-hours/report">
                 <FileChartColumnIcon data-icon="inline-start" />
                 {t("workHours.openReport")}
               </Link>
             </Button>
             {can(session, "employees.add") && (
-              <Button size="sm" onClick={() => setOpen({ kind: "member" })}>
+              <Button size="sm" onClick={() => setOpen({ kind: "member" })} data-guide={t("guide.workHours.addColleague")}>
                 <UserPlusIcon data-icon="inline-start" />
                 {t("members.add")}
               </Button>
@@ -162,7 +162,7 @@ export function WorkHoursPage() {
         {/* Who, where they are now, and the one action that matters most. */}
         <section className="flex flex-col gap-4 rounded-xl bg-muted/50 p-4">
           <div className="flex flex-wrap items-center gap-2">
-            <UserSelect users={users} value={userId} onChange={setUserId} />
+            <UserSelect users={users} value={userId} onChange={setUserId} guide={t("guide.workHours.colleague")} />
           </div>
 
           {list && (
@@ -183,13 +183,20 @@ export function WorkHoursPage() {
                   <Button
                     variant="outline"
                     size="lg"
+                    data-guide={t("guide.workHours.manual")}
                     // The day of the open entry, to type its exit; otherwise today.
                     onClick={() => setOpen({ kind: "day", day: list.open ? localIsoDate(list.open.startedAt) : today })}
                   >
                     {list.open ? <PencilLineIcon data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
                     {list.open ? t("workHours.typeExit") : t("workHours.add")}
                   </Button>
-                  <Button size="lg" onClick={clock} disabled={busy} variant={list.open ? "destructive" : "default"}>
+                  <Button
+                    size="lg"
+                    onClick={clock}
+                    disabled={busy}
+                    variant={list.open ? "destructive" : "default"}
+                    data-guide={t("guide.workHours.clock")}
+                  >
                     {busy ? (
                       <LoaderCircleIcon className="animate-spin" />
                     ) : list.open ? (
@@ -206,7 +213,7 @@ export function WorkHoursPage() {
           {list && !canChange && <p className="text-xs text-muted-foreground">{t("workHours.viewOnly")}</p>}
         </section>
 
-        <section className="flex flex-col gap-2">
+        <section className="flex flex-col gap-2" data-guide={t("guide.workHours.recent")} data-guide-title={t("workHours.recent.title")}>
           <div className="flex items-baseline justify-between gap-3">
             <h3 className="text-sm font-medium">{t("workHours.recent.title")}</h3>
             {list && (
