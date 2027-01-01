@@ -120,6 +120,46 @@
     --persian-font-fd: 'Shabnam FD';
 }
 
+/* Used only where the computer has them (src/theme/font.ts); otherwise Vazirmatn stands in. */
+:root[data-font="nazanin"] {
+    --persian-font: 'Installed Nazanin', 'Vazirmatn Variable';
+    --persian-font-fd: 'Installed Nazanin', 'Vazirmatn FD Digits', 'Vazirmatn Variable';
+}
+
+:root[data-font="iranSans"] {
+    --persian-font: 'Installed IRANSans', 'Vazirmatn Variable';
+    --persian-font-fd: 'Vazirmatn FD Digits', 'Installed IRANSans', 'Vazirmatn Variable';
+}
+
+/* Nazanin's letters are small for their font size. */
+@font-face {
+    font-family: 'Installed Nazanin';
+    src: local('B Nazanin');
+    font-weight: 400;
+    size-adjust: 120%;
+}
+@font-face {
+    font-family: 'Installed Nazanin';
+    src: local('B Nazanin Bold');
+    font-weight: 700;
+    size-adjust: 120%;
+}
+@font-face {
+    font-family: 'Installed IRANSans';
+    src: local('IRANSansWebFaNum'), local('IRANSans');
+    font-weight: 400;
+}
+@font-face {
+    font-family: 'Installed IRANSans';
+    src: local('IRANSansWebFaNum Medium'), local('IRANSans Medium'), local('IRANSans');
+    font-weight: 500;
+}
+@font-face {
+    font-family: 'Installed IRANSans';
+    src: local('IRANSansWebFaNum Bold'), local('IRANSans Bold');
+    font-weight: 700;
+}
+
 /* src/assets/fonts/estedad-fd, SIL Open Font License. */
 @font-face {
     font-family: 'Estedad FD';
