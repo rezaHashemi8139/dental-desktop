@@ -9,7 +9,7 @@ export type ToothShape = (x: number, y: number, z: number) => number;
 /** A cusp's place and height. */
 type Cusp = [x: number, z: number, y: number];
 
-interface Root {
+export interface Root {
   start: [x: number, z: number];
   tip: [x: number, z: number];
   length: number;
@@ -80,8 +80,14 @@ function cusps(size: ToothSize, jaw: Jaw): Cusp[] {
   ];
 }
 
-function roots(size: ToothSize, jaw: Jaw, neckWidth: number, neckThickness: number): Root[] {
+/** Half the crown's width and thickness at the neck. */
+function neckOf(size: ToothSize): [width: number, thickness: number] {
+  return [(size.width / 2) * neckShare(size), (size.thickness / 2) * (size.kind === "molar" ? 0.84 : 0.86)];
+}
+
+export function rootsOf(size: ToothSize, jaw: Jaw): Root[] {
   const { kind, rootLength } = size;
+  const [neckWidth, neckThickness] = neckOf(size);
   const halfWidth = size.width / 2;
   const halfThickness = size.thickness / 2;
   if (kind === "molar" && jaw === "upper") {
@@ -182,15 +188,23 @@ function bitingSurface(size: ToothSize, jaw: Jaw): (x: number, z: number) => num
     }, -9);
 }
 
+/** The middle of a root at a share (0 to 1) of its length. */
+export function rootCentre({ start, tip, bend }: Root, down: number): [x: number, z: number] {
+  return [start[0] + (tip[0] - start[0]) * down + bend * down ** 3, start[1] + (tip[1] - start[1]) * down];
+}
+
+/** The share of a root's radius that is left there. */
+export function rootTaper(down: number): number {
+  return sqrt(max(0, 1 - down ** 1.55)) * 0.93 + 0.07 * (1 - down);
+}
+
 /** The distance to a root, for a point below the crown. */
 function rootDistance(root: Root, x: number, y: number, z: number): number {
   const down = clamp(-y / root.length, 0, 1);
-  const centreX = root.start[0] + (root.tip[0] - root.start[0]) * down + root.bend * down ** 3;
-  const centreZ = root.start[1] + (root.tip[1] - root.start[1]) * down;
-  const taper = sqrt(max(0, 1 - down ** 1.55)) * 0.93 + 0.07 * (1 - down);
+  const [centreX, centreZ] = rootCentre(root, down);
   const radius = min(root.radiusX, root.radiusZ);
   const fromCentre = hypot((x - centreX) / root.radiusX, (z - centreZ) / root.radiusZ) * radius;
-  return y < -root.length ? hypot(fromCentre, -y - root.length) : fromCentre - radius * taper;
+  return y < -root.length ? hypot(fromCentre, -y - root.length) : fromCentre - radius * rootTaper(down);
 }
 
 export function toothShape(size: ToothSize, jaw: Jaw): ToothShape {
@@ -198,11 +212,10 @@ export function toothShape(size: ToothSize, jaw: Jaw): ToothShape {
   const front = isFront(size);
   const halfWidth = size.width / 2;
   const halfThickness = size.thickness / 2;
-  const neckWidth = halfWidth * neckShare(size);
-  const neckThickness = halfThickness * (kind === "molar" ? 0.84 : 0.86);
+  const [neckWidth, neckThickness] = neckOf(size);
   const exponent = outlineExponent(size);
   const surface = bitingSurface(size, jaw);
-  const allRoots = roots(size, jaw, neckWidth, neckThickness);
+  const allRoots = rootsOf(size, jaw);
   /** Where the roots of a tooth with more than one part from each other. */
   const trunkLength = kind === "molar" ? 3.6 : 6;
 

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DECAY_GROUP, FILLING_GROUP, ROOT_GROUP, toothGeometry, toothSurface } from "./tooth-geometry.ts";
-import { toothShape } from "./tooth-shape.ts";
+import { nerveGeometry } from "./tooth-nerves.ts";
+import { rootsOf, toothShape } from "./tooth-shape.ts";
 import { JAWS, TOOTH_SIZES } from "./tooth-sizes.ts";
 
 test("every tooth is solid from its crown to near the tip of a root, and ends where its size says", () => {
@@ -19,6 +20,22 @@ test("every tooth is solid from its crown to near the tip of a root, and ends wh
         assert.ok(isSolidAt(y), `${name} at ${y}`);
       }
       for (const y of [size.height + 0.5, -size.rootLength * 1.04 - 0.5]) assert.ok(!isSolidAt(y), `${name} at ${y}`);
+    }
+  }
+});
+
+test("the nerves stay inside every tooth and reach down each of its roots", () => {
+  for (const jaw of JAWS) {
+    for (const [index, size] of TOOTH_SIZES[jaw].entries()) {
+      const name = `${jaw} ${index + 1}`;
+      const shape = toothShape(size, jaw);
+      const { array } = nerveGeometry(size, jaw).getAttribute("position");
+      const points = Array.from({ length: array.length / 3 }, (_, i) => [array[i * 3], array[i * 3 + 1], array[i * 3 + 2]]);
+      for (const [x, y, z] of points) assert.ok(shape(x, y, z) < 0, `${name} at ${x}, ${y}, ${z}`);
+      for (const { tip, bend, length } of rootsOf(size, jaw)) {
+        const reached = points.some(([x, y, z]) => y < -length * 0.9 && Math.hypot(x - tip[0] - bend, z - tip[1]) < 1);
+        assert.ok(reached, `${name}: root at ${tip}`);
+      }
     }
   }
 });

@@ -1,4 +1,6 @@
 import {
+  type BufferGeometry,
+  Color,
   Euler,
   Group,
   MathUtils,
@@ -11,6 +13,7 @@ import {
 } from "three";
 import { toothPlace } from "@/lib/mouth/arch";
 import { implantGeometry, toothGeometry, toothSurface, type Surface, type ToothGeometry } from "@/lib/mouth/tooth-geometry";
+import { nerveGeometry } from "@/lib/mouth/tooth-nerves";
 import { JAWS, TOOTH_SIZES, type Jaw, type ToothSize } from "@/lib/mouth/tooth-sizes";
 import { isPatientRight, isUpper, QUADRANTS } from "@/lib/teeth";
 import { depthInMillimetres, healthyTooth, isGone, toothNumber, toothOfNumber, type ToothState } from "@/lib/tooth-state";
@@ -29,10 +32,12 @@ const enamel = new MeshPhysicalMaterial({
 });
 const gold = new MeshStandardMaterial({ color: "#e2b95c", metalness: 0.85, roughness: 0.26 });
 
+const SELECTION_TINT = new Color("#8fe3ae");
+
+/** Coloured by the tint itself: light added to white enamel would hardly show. */
 function highlighted<T extends MeshStandardMaterial>(material: T): T {
   const copy = material.clone();
-  copy.emissive.set("#0fa3a8");
-  copy.emissiveIntensity = 0.42;
+  copy.color.multiply(SELECTION_TINT);
   return copy;
 }
 
@@ -40,29 +45,33 @@ const MATERIALS = {
   crown: { enamel, gold },
   selectedCrown: { enamel: highlighted(enamel), gold: highlighted(gold) },
   root: new MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }),
-  rootCanal: new MeshStandardMaterial({ color: "#e2785f", roughness: 0.55 }),
+  /** Of a tooth with a root canal: its nerves show through. */
+  clearRoot: new MeshStandardMaterial({ vertexColors: true, roughness: 0.62, transparent: true, opacity: 0.5, depthWrite: false }),
+  nerves: new MeshStandardMaterial({ color: "#b3000c", emissive: "#b3000c", emissiveIntensity: 0.2, roughness: 0.5, envMapIntensity: 0.4 }),
   noRoot: new MeshBasicMaterial({ visible: false }),
   implant: new MeshStandardMaterial({ color: "#a9b8c0", metalness: 0.9, roughness: 0.32 }),
   decay: new MeshStandardMaterial({ vertexColors: true, roughness: 0.85, envMapIntensity: 0.5 }),
   filling: new MeshStandardMaterial({ vertexColors: true, metalness: 0.6, roughness: 0.38 }),
   /** The place of a tooth that is gone, while it is selected. */
-  ghost: new MeshStandardMaterial({ color: "#0e8c93", transparent: true, opacity: 0.22, depthWrite: false }),
+  ghost: new MeshStandardMaterial({ color: "#1fb866", transparent: true, opacity: 0.4, depthWrite: false }),
 };
 
 /** Frees what a renderer keeps of the teeth; they can be used again. For when that renderer is no longer needed. */
 export function disposeTeeth() {
   const { crown, selectedCrown, ...others } = MATERIALS;
   for (const material of [crown, selectedCrown, others].flatMap(Object.values)) material.dispose();
-  for (const { geometries } of parts.values()) {
+  for (const { geometries, nerves } of parts.values()) {
+    nerves?.dispose();
     for (const { normal, mirrored } of geometries.values()) [normal, mirrored].forEach((shape) => shape.dispose());
   }
 }
 
-/** A kind of tooth, with its geometry for each combination of findings seen so far. */
+/** A kind of tooth, with its geometry for each combination of findings seen so far, and its nerves once they were seen. */
 interface ToothPart {
   size: ToothSize;
   surface: Surface;
   geometries: Map<string, ToothGeometry>;
+  nerves?: BufferGeometry;
 }
 
 const parts = new Map<string, ToothPart>();
@@ -121,6 +130,7 @@ export class ToothModel {
   /** Tilted and sunk into the bone. */
   private readonly body = new Group();
   private readonly implant: Mesh;
+  private readonly nerves = new Mesh(undefined, MATERIALS.nerves);
   private readonly part: ToothPart;
   private pose: Pose = poseOf(healthyTooth(0));
   private target: Pose = this.pose;
@@ -137,7 +147,8 @@ export class ToothModel {
       implantGeometry(Math.min(this.size.rootLength, 11.5), Math.min(this.size.width * 0.27, 2.1)),
       MATERIALS.implant,
     );
-    this.body.add(this.mesh, this.implant);
+    this.nerves.scale.x = this.mirror;
+    this.body.add(this.mesh, this.implant, this.nerves);
     this.root.add(this.body);
     this.show(healthyTooth(number), false);
     this.stand(position);
@@ -175,12 +186,14 @@ export class ToothModel {
     const showsFindings = tooth.status === "present" && !tooth.crown;
     const { normal, mirrored } = geometryOf(this.part, showsFindings && tooth.caries, showsFindings && tooth.filled);
     this.mesh.geometry = this.mirrored ? mirrored : normal;
+    this.nerves.visible = tooth.status === "present" && tooth.rootCanal;
+    if (this.nerves.visible) this.nerves.geometry = this.part.nerves ??= nerveGeometry(this.size, this.jaw);
     if (gone) {
       this.mesh.material = MATERIALS.ghost;
       return;
     }
     const crown = selected ? MATERIALS.selectedCrown : MATERIALS.crown;
-    const root = tooth.rootCanal ? MATERIALS.rootCanal : MATERIALS.root;
+    const root = tooth.rootCanal ? MATERIALS.clearRoot : MATERIALS.root;
     this.mesh.material = [tooth.crown ? crown.gold : crown.enamel, isImplant ? MATERIALS.noRoot : root, MATERIALS.decay, MATERIALS.filling];
   }
 
