@@ -29,9 +29,21 @@ function userKey(key: string, user: string): string {
   return `${key}:${user}`;
 }
 
-/** Called once by each store, when it loads. */
+/** Called once by each store, when it loads; that may be after the login, in a part of the app loaded when needed. */
 export function userPreference(preference: Preference) {
   preferences.push(preference);
+  if (userId) applySaved(preference, userId);
+}
+
+/** Applies the user's own value of a setting; the current value becomes theirs if they have none. */
+function applySaved({ key, current, apply }: Preference, user: string) {
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(userKey(key, user));
+  } catch {
+    // Storage unavailable: keep the current value.
+  }
+  if (saved === null || !apply(saved)) rememberForUser(key, current());
 }
 
 /** Saves `value` as the logged-in user's own; nothing while logged out. */
@@ -52,13 +64,5 @@ export function switchUser(next: string | null) {
   if (next === userId) return;
   userId = next;
   if (!next) return;
-  for (const preference of preferences) {
-    let saved: string | null = null;
-    try {
-      saved = localStorage.getItem(userKey(preference.key, next));
-    } catch {
-      // Storage unavailable: keep the current value.
-    }
-    if (saved === null || !preference.apply(saved)) rememberForUser(preference.key, preference.current());
-  }
+  for (const preference of preferences) applySaved(preference, next);
 }

@@ -3,7 +3,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { ImageDownIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
-import { DEFAULT_OPENING, MAX_OPENING, MOUTH_VIEWS, MouthScene, type MouthView } from "@/lib/mouth/mouth-scene";
+import { SOLID_GUM, useMouthDisplay } from "@/lib/mouth/mouth-display";
+import { MAX_OPENING, MOUTH_VIEWS, MouthScene, type MouthView } from "@/lib/mouth/mouth-scene";
 import type { Mouth } from "@/lib/mouth/tooth-sizes";
 import { saveTeethPicture, TEETH_PICTURE_EXTENSION, teethPictureFileName } from "@/lib/patient-teeth";
 import { isUpper } from "@/lib/teeth";
@@ -16,9 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 
-/** In percent. */
-const SOLID_GUM = 100;
-/** The gum over a wisdom tooth that has not come out becomes this clear, so that the tooth can be seen. */
+/** The gum over a wisdom tooth that has not come out, or over nerves, becomes this clear, so that they can be seen. */
 const CLEAR_GUM = 30;
 const CLEAR_ENOUGH_GUM = 40;
 
@@ -28,7 +27,8 @@ export interface ToothSelection {
 }
 
 /**
- * The 3D model of the patient's mouth with everything that changes how it is seen; none of that is stored.
+ * The 3D model of the patient's mouth with everything that changes how it is seen. Nothing of that is stored for the
+ * patient; the gum, the opening and the soft tissue are the user's own settings.
  * Render it once `prepareTeeth` has finished and the teeth are read.
  */
 export function MouthStage({
@@ -48,9 +48,10 @@ export function MouthStage({
   const [scene, setScene] = useState<MouthScene | null>(null);
   /** The ready-made view on screen; null once a tooth was brought close. */
   const [view, setView] = useState<MouthView | null>("front");
-  const [gum, setGum] = useState(SOLID_GUM);
-  const [opening, setOpening] = useState(DEFAULT_OPENING);
-  const [softTissue, setSoftTissue] = useState(true);
+  const [{ gum: chosenGum, opening, softTissue }, changeDisplay] = useMouthDisplay();
+  /** Whether the gum is clear for the selected tooth; over once the user moves the slider. */
+  const [clearsGum, setClearsGum] = useState(false);
+  const gum = clearsGum && chosenGum > CLEAR_ENOUGH_GUM ? CLEAR_GUM : chosenGum;
   const [hovered, setHovered] = useState<number | null>(null);
   const selected = selection?.number ?? null;
   const labelled = hovered ?? selected;
@@ -92,9 +93,13 @@ export function MouthStage({
 
   const selectedTooth = selected === null ? undefined : mouth.get(selected);
   const isBuried = selectedTooth !== undefined && isWisdomTooth(selectedTooth.number) && eruptionOf(selectedTooth) !== "full";
-  useEffect(() => {
-    if (isBuried) setGum((current) => (current > CLEAR_ENOUGH_GUM ? CLEAR_GUM : current));
-  }, [isBuried, selected]);
+  const isUnderGum = isBuried || (selectedTooth?.status === "present" && selectedTooth.rootCanal);
+  useEffect(() => setClearsGum(isUnderGum), [isUnderGum, selected]);
+
+  function chooseGum(next: number) {
+    setClearsGum(false);
+    changeDisplay({ gum: next });
+  }
 
   function show(next: MouthView) {
     scene?.show(next);
@@ -169,7 +174,7 @@ export function MouthStage({
           valueText={percent(gum / SOLID_GUM)}
           min={0}
           max={SOLID_GUM}
-          onChange={setGum}
+          onChange={chooseGum}
         />
         <RangeField
           label={t("patients.teeth.display.opening")}
@@ -177,11 +182,11 @@ export function MouthStage({
           valueText={degrees(opening)}
           min={0}
           max={MAX_OPENING}
-          onChange={setOpening}
+          onChange={(next) => changeDisplay({ opening: next })}
         />
         <div className="flex items-center justify-between gap-2">
           <Label htmlFor="teeth-soft-tissue">{t("patients.teeth.display.softTissue")}</Label>
-          <Switch id="teeth-soft-tissue" checked={softTissue} onCheckedChange={setSoftTissue} />
+          <Switch id="teeth-soft-tissue" checked={softTissue} onCheckedChange={(checked) => changeDisplay({ softTissue: checked })} />
         </div>
       </div>
     </div>
