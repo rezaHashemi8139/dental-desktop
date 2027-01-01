@@ -1,6 +1,7 @@
 /**
- * A recording for «دندان هوشمند», spoken or picked as a file, until it became text. The text goes into
- * the message box, where the colleague corrects it and sends it himself. The sound lives in memory only.
+ * A recording for «دندان هوشمند», spoken or picked as a file, until it became text. Spoken words are sent
+ * at once; those of a file go into the message box, where the colleague reads them first. The sound lives in
+ * memory only.
  * No I/O here, so it is unit-tested (assistant-voice.test.ts).
  */
 

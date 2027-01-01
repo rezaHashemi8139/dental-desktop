@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { applyEvent, EMPTY_CHAT, fromStored, retryOffered, spendUndo, workingKey, type AssistantCard, type AssistantEvent, type ChatState } from "./assistant-chat.ts";
+import { applyEvent, EMPTY_CHAT, fromOpened, fromStored, retryOffered, spendUndo, workingKey, type AssistantCard, type AssistantEvent, type ChatState } from "./assistant-chat.ts";
 
 const PATIENT = {
   id: "aa",
@@ -175,4 +175,15 @@ describe("fromStored", () => {
     const next = applyEvent(state, { kind: "sent", text: "x" }).items;
     assert.deepEqual(next[next.length - 1], { id: 4, kind: "user", text: "x", images: 0, photos: [] });
   });
+});
+
+test("fromOpened shows the stored messages, then the live turns with their waiting card", () => {
+  const card: AssistantCard = { type: "chooser", asks: "whichPatient", rows: [], noneToken: "t" };
+  const stored = { kind: "user", text: "سلام", images: 0, tool: "", outcome: "" };
+  const state = fromOpened({ messages: [stored], live: [{ kind: "sent", text: "نوبت بزن" }, { kind: "card", callId: "c1", card }] });
+  assert.deepEqual(
+    state.items.map((item) => item.kind),
+    ["user", "user", "card"],
+  );
+  assert.deepEqual(state.items[2], { id: 3, kind: "card", callId: "c1", card });
 });

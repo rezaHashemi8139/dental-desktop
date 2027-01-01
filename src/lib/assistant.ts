@@ -90,7 +90,7 @@ export function sendMessage(conversation: string, text: string, photos: string[]
   return invoke("assistant_send", { conversation, text, photos, calendar, language, timeZone: timeZone() });
 }
 
-/** Turns a recording into text for the message box; nothing is sent or done with it. */
+/** Turns a recording into text; nothing is sent or done with it here. */
 export async function transcribe(conversation: string, clip: VoiceClip, calendar: Calendar, language: string): Promise<string> {
   // The bytes go as the request's body, so the other arguments are headers.
   const headers = { conversation, source: clip.source, calendar, language, "time-zone": timeZone() };
@@ -158,8 +158,22 @@ export async function listConversations(pages: number): Promise<{ items: Convers
   return { items: read.flat(), older: read[pages - 1].length === CONVERSATIONS_PAGE };
 }
 
-export function conversationMessages(conversation: string): Promise<StoredMessage[]> {
-  return invoke<StoredMessage[]>("assistant_messages", { conversation });
+/** A conversation as it is now (src-tauri lib.rs `OpenedConversation`). */
+export interface OpenedConversation {
+  messages: StoredMessage[];
+  /** What its latest turns showed, after `messages`: a waiting card still has its buttons. */
+  live: AssistantEvent[];
+  /** A request runs in it, also one of an earlier visit to the page. */
+  running: boolean;
+}
+
+export function openConversation(conversation: string): Promise<OpenedConversation> {
+  return invoke<OpenedConversation>("assistant_messages", { conversation });
+}
+
+/** Called with a conversation's id when nothing runs in it any more. */
+export function onAssistantIdle(handler: (conversation: string) => void): Promise<() => void> {
+  return listen<string>("assistant-idle", (event) => handler(event.payload));
 }
 
 export function deleteConversation(conversation: string): Promise<void> {

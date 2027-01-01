@@ -1351,6 +1351,8 @@ fn delete_appointment(app: AppHandle, state: State<'_, AuthState>, id: String) -
 
 /// Sent for each thing the assistant page shows: `{ conversation, event }`.
 const ASSISTANT_EVENT: &str = "assistant";
+/// Sent with a conversation's id when nothing runs in it any more: also to a page that was opened meanwhile.
+const ASSISTANT_IDLE_EVENT: &str = "assistant-idle";
 /// Sent with a conversation id when the phone opened that conversation, ended a request in it or let
 /// go of it: the desktop makes its view read-only, or continues it (mobile FR-29d).
 const PHONE_CONVERSATION_EVENT: &str = "mobile-conversation";
@@ -1547,18 +1549,38 @@ fn assistant_refused(app: &AppHandle, state: &AuthState, token: &str, error: &as
     }
 }
 
-/// Carries a turn on until it waits for the colleague or ends (assistant.rs).
+/// Carries a turn on until it waits for the colleague or ends (assistant.rs), then tells the page.
 async fn assistant_drive(
     app: &AppHandle,
     id: &str,
     calendar: assistant_dates::Calendar,
+    step: assistant::Step,
+) -> Result<(), Message> {
+    let mut turn = None;
+    let result = drive_steps(app, id, calendar, step, &mut turn).await;
+    if let (Err(_), Some(turn)) = (&result, turn) {
+        // Without this the broken turn would refuse every later message as busy.
+        let ended = with_conversation(app, Caller::Turn, id, calendar, |c, _| Ok(c.end_failed(turn)));
+        cancel_open_turns(&app.state::<AuthState>(), ended.ok().flatten());
+    }
+    let _ = app.emit(ASSISTANT_IDLE_EVENT, id);
+    result
+}
+
+/// The steps of `assistant_drive`. `turn` becomes the one they belong to.
+async fn drive_steps(
+    app: &AppHandle,
+    id: &str,
+    calendar: assistant_dates::Calendar,
     mut step: assistant::Step,
+    turn: &mut Option<[u8; 16]>,
 ) -> Result<(), Message> {
     use assistant::Step;
     let state = app.state::<AuthState>();
     loop {
         step = match step {
             Step::Send(request) => {
+                *turn = request.turn_id().try_into().ok();
                 let token = session_token(state.session.lock().unwrap().as_ref());
                 let time_left = || with_conversation(app, Caller::Turn, id, calendar, |c, env| Ok(c.time_left(&request, env.now)));
                 // Stopped or replaced meanwhile: nothing was sent.
@@ -1739,7 +1761,7 @@ async fn send_turn(
     let role = with_session(&state, |session| Ok(session.info.role.clone()))?;
     let heard = state.assistant.lock().unwrap().heard.get(caller.origin()).copied();
     let (step, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
-        let unanswered = c.drop_unanswered();
+        let unanswered = c.drop_waiting(env)?;
         c.heard = heard;
         c.photos = photos;
         Ok((c.send(env, text, true, &role, language, time_zone), unanswered))
@@ -1753,7 +1775,7 @@ async fn send_turn(
     assistant_drive(app, conversation, calendar, step).await
 }
 
-/// Turns the recording in the request's body into text for the message box. The headers hold the
+/// Turns the recording in the request's body into text, which the page sends or puts into the message box. The headers hold the
 /// other arguments: conversation, source, calendar, language and time-zone.
 #[tauri::command]
 async fn assistant_transcribe(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<assistant_voice::Transcript, Message> {
@@ -1767,7 +1789,10 @@ async fn assistant_transcribe(app: AppHandle, request: tauri::ipc::Request<'_>) 
         tauri::ipc::InvokeBody::Json(list) => serde_json::from_value(list.clone()).map_err(bad)?,
     };
     let clip = assistant_voice::Clip::new(source, data)?;
-    transcribe_audio(&app, Caller::Desktop, &header("conversation"), clip, calendar, &header("language"), &header("time-zone")).await
+    let conversation = header("conversation");
+    let transcript = transcribe_audio(&app, Caller::Desktop, &conversation, clip, calendar, &header("language"), &header("time-zone")).await;
+    let _ = app.emit(ASSISTANT_IDLE_EVENT, conversation);
+    transcript
 }
 
 /// The model that turns speech in `language` into text on this computer, if it is here.
@@ -1779,8 +1804,7 @@ fn speech_here(state: &AuthState, language: &str) -> Option<speech::ModelFiles> 
 }
 
 /// Has `clip` turned into text, on this computer if it can (speech.rs) and else by the server, and
-/// returns it for the colleague to correct and send himself: nothing is shown, stored or done with it
-/// here (company: ai-assistant/dev-notes-voice.md).
+/// returns it: nothing is shown, stored or done with it here.
 async fn transcribe_audio(
     app: &AppHandle,
     caller: Caller<'_>,
@@ -1795,7 +1819,7 @@ async fn transcribe_audio(
     let here = speech_here(&state, language).and_then(|files| Some((files, clip.samples()?)));
     let role = with_session(&state, |session| Ok(session.info.role.clone()))?;
     let (request, unanswered) = with_conversation(app, caller, conversation, calendar, |c, env| {
-        let unanswered = c.drop_unanswered();
+        let unanswered = c.drop_waiting(env)?;
         Ok((c.transcribe(env, clip, &role, language, time_zone), unanswered))
     })?;
     cancel_open_turns(&state, unanswered);
@@ -2096,12 +2120,31 @@ fn assistant_conversations(state: State<'_, AuthState>, page: u32) -> Result<Vec
     })
 }
 
-/// One of the colleague's conversations as stored.
+/// A conversation as the page opens it.
+#[derive(serde::Serialize)]
+struct OpenedConversation {
+    /// What is stored, up to the live turns.
+    messages: Vec<assistant_history::StoredMessage>,
+    /// What the latest turns showed, as it is now: a waiting card still has its buttons.
+    live: Vec<assistant::Event>,
+    /// A turn or a transcription runs in it.
+    running: bool,
+}
+
+/// One of the colleague's conversations.
 #[tauri::command]
-fn assistant_messages(state: State<'_, AuthState>, conversation: String) -> Result<Vec<assistant_history::StoredMessage>, Message> {
+fn assistant_messages(state: State<'_, AuthState>, conversation: String) -> Result<OpenedConversation, Message> {
+    let key = conversation_id(&conversation)?;
     with_session(&state, |session| {
         require_fresh(session, roles::AI_USE)?;
-        assistant_history::open(&session.db, &conversation, &session.info.user_id)
+        let mut assistant = state.assistant.lock().unwrap();
+        assistant.of(&session.info.user_id, session.data_epoch());
+        let (before, live) = assistant.live_part(&key, clock::now_millis()).unwrap_or((i64::MAX, Vec::new()));
+        Ok(OpenedConversation {
+            messages: assistant_history::open_before(&session.db, &conversation, &session.info.user_id, before)?,
+            live,
+            running: assistant.works(&key),
+        })
     })
 }
 

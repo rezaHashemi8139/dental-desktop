@@ -222,6 +222,11 @@ pub(crate) fn message_from_row(row: &Row) -> rusqlite::Result<StoredMessage> {
 
 /// One of the colleague's conversations, in order (Q2). Another's is "not found".
 pub fn open(db: &Connection, conversation: &str, user_id: &str) -> Result<Vec<StoredMessage>, Message> {
+    open_before(db, conversation, user_id, i64::MAX)
+}
+
+/// `open`, only the messages before number `before`.
+pub fn open_before(db: &Connection, conversation: &str, user_id: &str, before: i64) -> Result<Vec<StoredMessage>, Message> {
     let id = id_bytes(conversation).ok_or_else(not_found)?;
     if !owns(db, &id, user_id)? {
         return Err(not_found());
@@ -230,10 +235,10 @@ pub fn open(db: &Connection, conversation: &str, user_id: &str) -> Result<Vec<St
         .prepare(
             "SELECT kind, text, images, voice_notes, tool, outcome, patient_id, appointment_id, clash_warning,
                 check_not_run, missing_permission, created_at
-             FROM ai_messages WHERE conversation_id = ?1 ORDER BY seq",
+             FROM ai_messages WHERE conversation_id = ?1 AND seq < ?2 ORDER BY seq",
         )
         .map_err(internal)?;
-    let rows = statement.query_map([id], message_from_row).map_err(internal)?;
+    let rows = statement.query_map(params![id, before], message_from_row).map_err(internal)?;
     rows.collect::<rusqlite::Result<_>>().map_err(internal)
 }
 

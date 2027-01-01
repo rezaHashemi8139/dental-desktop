@@ -1,9 +1,9 @@
 //! A recording on its way to becoming text, on this computer (speech.rs) or by dental-server's
 //! AssistantService (a turn with audio).
 //!
-//! Voice takes two steps: the words of a recording come back, the colleague reads and
-//! corrects them, and sends them as a message of his own. Nothing here acts on what was heard, and
-//! the sound is kept nowhere: not on disk, not in the history, not in a log.
+//! Voice takes two steps: the words of a recording come back, and the page or the phone sends them as a
+//! message; those of a file only after the colleague read them. What is asked in heard words always waits on a
+//! card (`Conversation::send`). The sound is kept nowhere: not on disk, not in the history, not in a log.
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -29,9 +29,9 @@ pub const STOPPED: &str = "assistant.voice.errors.stopped";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioSource {
-    /// The colleague spoke it just now: the text he then sends counts as typed.
+    /// The colleague spoke it just now.
     Recorded,
-    /// A file, so perhaps someone else's words: nothing is booked from it without a card.
+    /// A file, so perhaps someone else's words.
     File,
 }
 
@@ -89,7 +89,7 @@ fn mime_type(data: &[u8]) -> Option<&'static str> {
     wav.then_some(WAV)
 }
 
-/// What was understood, for the colleague to read and correct.
+/// What was understood.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transcript {

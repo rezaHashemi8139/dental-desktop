@@ -50,19 +50,22 @@ interface VoicePanelProps {
   /** The recording is being turned into text. */
   hearing: boolean;
   disabled: boolean;
+  /** A spoken recording's words are sent at once; else they go into the message box. */
+  sends: boolean;
   onTranscribe: (clip: VoiceClip) => void;
   /** The stop button, while it runs. */
   stop: ReactNode;
 }
 
 /** In place of the message box while there is a recording or a picked file. */
-export function VoicePanel({ voice, hearing, disabled, onTranscribe, stop }: VoicePanelProps) {
+export function VoicePanel({ voice, hearing, disabled, sends, onTranscribe, stop }: VoicePanelProps) {
   const { t } = useTranslation();
   const { language } = useLanguage();
   const { state } = voice;
   if (state.kind === "none") return null;
   const recording = state.kind !== "ready";
   const ms = state.kind === "recording" ? state.ms : 0;
+  const sent = sends && state.kind === "ready" && state.clip.source === "recorded";
   return (
     <div className="flex flex-col gap-2">
       <div
@@ -107,7 +110,7 @@ export function VoicePanel({ voice, hearing, disabled, onTranscribe, stop }: Voi
               </>
             ) : (
               <Button autoFocus disabled={disabled} onClick={() => onTranscribe(state.clip)}>
-                {t("assistant.voice.transcribe")}
+                {t(sent ? "assistant.send" : "assistant.voice.transcribe")}
               </Button>
             )}
           </>
@@ -134,7 +137,7 @@ export function VoicePanel({ voice, hearing, disabled, onTranscribe, stop }: Voi
       </div>
       <p className="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
         <InfoIcon className="mt-1 size-3 shrink-0" aria-hidden />
-        {t(recording ? "assistant.voice.recordingHint" : "assistant.voice.readyHint")}
+        {t(recording ? "assistant.voice.recordingHint" : sent ? "assistant.voice.sendHint" : "assistant.voice.readyHint")}
       </p>
     </div>
   );

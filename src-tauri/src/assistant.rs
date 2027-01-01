@@ -422,6 +422,11 @@ impl Conversation {
         self.turn.as_ref().is_some_and(|turn| matches!(turn.waits, Waits::Reply | Waits::Sync))
     }
 
+    /// Whether a turn or a transcription runs in it.
+    fn works(&self) -> bool {
+        self.turn_runs() || self.transcribing.is_some()
+    }
+
     /// Whether a turn runs in it, or a card waits that can still be answered.
     fn is_busy(&self, now: i64) -> bool {
         let card_waits = self.turn.as_ref().is_some_and(|turn| turn.holding.is_some()) && !self.card_ran_out(now);
@@ -478,8 +483,9 @@ impl Conversation {
         let text = text.trim();
         let heard = self.heard.take();
         let photos = std::mem::take(&mut self.photos);
-        // The words of a file or in a photo may be someone else's: what they ask for always waits on a card.
-        let plain_input = plain_input && heard != Some(AudioSource::File) && photos.is_empty();
+        // The words of a file or in a photo may be someone else's, and nobody read those of a recording:
+        // what they ask for always waits on a card.
+        let plain_input = plain_input && heard.is_none() && photos.is_empty();
         if photos.len() > photo::MAX_PHOTOS {
             return Err(Message::new(photo::TOO_MANY));
         }
@@ -634,6 +640,22 @@ impl Conversation {
     /// Returns its id, to cancel it on the server.
     pub fn drop_unanswered(&mut self) -> Option<[u8; 16]> {
         self.turn.take_if(|turn| matches!(turn.waits, Waits::Retry { .. })).map(|turn| turn.id)
+    }
+
+    /// `drop_unanswered`, also for a turn that waits for a click: its card then reads "expired".
+    pub fn drop_waiting(&mut self, env: &Env) -> Result<Option<[u8; 16]>, Message> {
+        let Some(turn) = self.turn.take_if(|turn| turn.waits == Waits::Click) else { return Ok(self.drop_unanswered()) };
+        if let Some(Holding { call_id, tool, .. }) = turn.holding {
+            record_expired_card(env.db, &self.stored_id, env.user_id, tool, env.now)?;
+            self.events.push(Event::Card { call_id, card: Card::Failed { key: "assistant.errors.cardExpired".into() } });
+        }
+        Ok(Some(turn.id))
+    }
+
+    /// Ends turn `id` after an error of this app, unless it waits for the colleague: nothing else would
+    /// move it again. Returns its id, to cancel it on the server.
+    pub fn end_failed(&mut self, id: [u8; 16]) -> Option<[u8; 16]> {
+        self.turn.take_if(|turn| turn.id == id && matches!(turn.waits, Waits::Reply | Waits::Sync)).map(|turn| turn.id)
     }
 
     /// The turn or transcription that runs or waits, if any.
@@ -1325,6 +1347,11 @@ impl Live {
         self.conversations.get(id).is_some_and(Conversation::turn_runs)
     }
 
+    /// Whether a turn or a transcription runs in conversation `id`.
+    pub fn works(&self, id: &[u8; 16]) -> bool {
+        self.conversations.get(id).is_some_and(Conversation::works)
+    }
+
     /// Whether the card waiting in conversation `id` ran out.
     pub fn card_ran_out(&self, id: &[u8; 16], now: i64) -> bool {
         self.conversations.get(id).is_some_and(|conversation| conversation.card_ran_out(now))
@@ -1626,7 +1653,10 @@ mod tests {
     /// A doctor whose name is only similar is asked about, and a booking with them then waits on its card.
     #[test]
     fn a_similar_doctor_name_asks_whom_then_before_booking() {
-        for (typed, asks) in [("بهادینی", true), ("بهاالدین", true), ("دکتر بهاالدینی", false)] {
+        // The last one is found only by what the model thinks it may be.
+        for (typed, spelling, asks) in
+            [("بهادینی", "", true), ("بهاالدین", "", true), ("دکتر بهاالدینی", "", false), ("Bahaeddini", "بهاالدینی", true)]
+        {
             let db = database("similar-doctor");
             patient(&db, "0012345679", "سارا", "نمونه");
             localdb::add_user(&db, &[0xe; 16], "dr2", "محمد بهاالدینی", true, 1).unwrap();
@@ -1634,9 +1664,11 @@ mod tests {
             let env = env(&db, &user, now());
             let mut conversation = Conversation::new(&env).unwrap();
             let booking = json!({ "patient": "{{h0}}", "doctor": "{{h1}}", "date": { "relativeDays": 1 }, "time": "10:00" });
+            let spellings: Vec<&str> = [spelling].into_iter().filter(|spelling| !spelling.is_empty()).collect();
+            let doctor = json!({ "name": typed, "spellings": spellings });
             let server = ScriptedServer::new(vec![ScriptedTurn {
                 replies: vec![
-                    calls(1, vec![call("c1", "search_patients", json!({ "name": "سارا نمونه" })), call("c2", "list_doctors", json!({ "name": typed }))]),
+                    calls(1, vec![call("c1", "search_patients", json!({ "name": "سارا نمونه" })), call("c2", "list_doctors", doctor.clone())]),
                     calls(2, vec![call("c3", "create_appointment", booking)]),
                     says("انجام شد"),
                 ],
@@ -3090,6 +3122,47 @@ mod tests {
         assert_ne!(next.turn_id(), start.turn_id());
     }
 
+    /// A card nobody answered does not block the conversation: what is written next takes its place.
+    #[test]
+    fn a_new_message_replaces_a_waiting_card() {
+        let db = database("replace-card");
+        patient(&db, "0012345679", "سارا", "نمونه");
+        let user = front_desk(&db);
+        let env = env(&db, &user, now());
+        let server = ScriptedServer::new(search_then_book());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "front", "fa", "").unwrap();
+        assert_eq!(drive(&mut conversation, &env, &server, step), Step::Hold);
+        let (turn, token) = (conversation.open_turn(), confirm_token(&mut conversation));
+
+        assert_eq!(conversation.drop_waiting(&env).unwrap(), turn);
+        let expired = Card::Failed { key: "assistant.errors.cardExpired".into() };
+        assert!(matches!(&conversation.drain_events()[..], [Event::Card { card, .. }] if *card == expired));
+        let last = history::open(&db, &hex::encode(conversation.stored_id), &user).unwrap().pop().unwrap();
+        assert_eq!((last.tool.as_str(), last.outcome.as_str()), ("create_appointment", "expired"));
+        started(&mut conversation, &env, "سلام");
+        assert!(conversation.decide(&env, &token, true, Some(Freshness::Fresh)).is_err(), "the old button does nothing");
+        assert_eq!(appointments(&db), 0);
+        assert_eq!(conversation.drop_waiting(&env).unwrap(), None, "a running turn is not dropped");
+    }
+
+    /// A turn that broke off in this app ends; one that waits for the colleague stays.
+    #[test]
+    fn a_broken_turn_does_not_block_the_next_one() {
+        let db = database("broken");
+        let user = hex::encode(BOSS);
+        let env = env(&db, &user, now());
+        let mut conversation = Conversation::new(&env).unwrap();
+        let start = started(&mut conversation, &env, "سلام");
+        let id = conversation.open_turn().unwrap();
+        assert_eq!(conversation.end_failed([0; 16]), None, "another turn");
+        assert_eq!(conversation.end_failed(id), Some(id));
+        let next = started(&mut conversation, &env, "دوباره سلام");
+        assert_ne!(next.turn_id(), start.turn_id());
+        conversation.on_reply(&env, &next, Err(ServerError::Unreachable)).unwrap();
+        assert_eq!(conversation.end_failed(conversation.open_turn().unwrap()), None, "it can be retried");
+    }
+
     /// Lock and logout give back the open turns, to cancel them on the server.
     #[test]
     fn dropping_everything_returns_the_open_turns() {
@@ -3148,12 +3221,10 @@ mod tests {
         assert!(history::open(&db, &hex::encode(conversation.stored_id), &user).unwrap().is_empty());
     }
 
-    /// Voice, step two: words spoken just now count as typed; those of a file always wait on a card.
+    /// Voice, step two: words that were heard always wait on a card, whoever spoke them.
     #[test]
-    fn the_words_of_a_file_book_nothing_without_a_card() {
-        for (name, source, end, booked) in
-            [("voice-own", AudioSource::Recorded, Step::Finished, 1), ("voice-file", AudioSource::File, Step::Hold, 0)]
-        {
+    fn heard_words_book_nothing_without_a_card() {
+        for (name, source) in [("voice-own", AudioSource::Recorded), ("voice-file", AudioSource::File)] {
             let db = database(name);
             patient(&db, "0012345679", "سارا", "نمونه");
             let user = hex::encode(BOSS);
@@ -3162,8 +3233,8 @@ mod tests {
             conversation.heard = Some(source);
             let step = conversation.send(&env, "سارا نمونه فردا ساعت ۱۰ صبح", true, "manager", "fa", "").unwrap();
             assert_eq!(conversation.heard, None, "for one message only");
-            assert_eq!(drive(&mut conversation, &env, &ScriptedServer::new(search_then_book()), step), end);
-            assert_eq!(appointments(&db), booked);
+            assert_eq!(drive(&mut conversation, &env, &ScriptedServer::new(search_then_book()), step), Step::Hold);
+            assert_eq!(appointments(&db), 0);
             let messages = history::open(&db, &hex::encode(conversation.stored_id), &user).unwrap();
             assert_eq!(messages[0].voice_notes, 1);
         }

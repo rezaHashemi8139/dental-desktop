@@ -229,3 +229,8 @@ export function fromStored(messages: { kind: string; text: string; images: numbe
   });
   return { ...EMPTY_CHAT, items, nextId: items.length + 1 };
 }
+
+/** A conversation as it is now: what is stored, then what its latest turns showed. */
+export function fromOpened({ messages, live }: { messages: Parameters<typeof fromStored>[0]; live: AssistantEvent[] }): ChatState {
+  return live.reduce(applyEvent, fromStored(messages));
+}

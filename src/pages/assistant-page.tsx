@@ -23,7 +23,6 @@ import { useFormatMoney, useFormatRials } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
 import {
-  conversationMessages,
   decide,
   deleteConversation,
   discardTranscript,
@@ -31,6 +30,8 @@ import {
   listConversations,
   newConversation,
   onAssistantEvents,
+  onAssistantIdle,
+  openConversation,
   payInForm,
   recheckCard,
   recordPayment,
@@ -47,7 +48,7 @@ import { accessView, beginsWithText, shownBalance, type AccessView } from "@/lib
 import {
   applyEvent,
   EMPTY_CHAT,
-  fromStored,
+  fromOpened,
   retryOffered,
   spendUndo,
   workingKey,
@@ -263,6 +264,8 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
   const [text, setText] = useState("");
   const [running, setRunning] = useState(false);
+  // A command of this page runs. What runs without one was started before the page was left and opened again.
+  const commanding = useRef(false);
   const [error, setError] = useState<RustMessage | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   // AC-61: offline, history stays readable and nothing can be sent or queued.
@@ -375,8 +378,8 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
       setAttached(now);
       if (!moved || conversation !== currentRef.current) return;
       try {
-        const messages = await conversationMessages(conversation);
-        if (conversation === currentRef.current) setChat(fromStored(messages));
+        const opened = await openConversation(conversation);
+        if (conversation === currentRef.current) setChat(fromOpened(opened));
       } catch (e) {
         setError(toRustMessage(e));
       }
@@ -419,6 +422,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
       if (event.kind === "sent") {
         setText("");
         setHeard(false);
+        if (!commanding.current && conversation !== attachedRef.current) setRunning(true);
         if (event.images) clearPhotos();
         atEnd.current = true;
         // Its first message puts a new conversation into the list.
@@ -436,6 +440,21 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
     };
   }, [clearPhotos, reload]);
 
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    onAssistantIdle((conversation) => {
+      if (conversation === currentRef.current && !commanding.current) setRunning(false);
+    }).then((stop) => {
+      if (gone) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, []);
+
   // An empty new conversation suggests what to write. It goes without when the assistant gives nothing.
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const empty = current === null && chat.items.length === 0 && access.foot === "chat" && !locked;
@@ -452,6 +471,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   /** Runs a turn command; the box stays locked until it waits for a click or ends. */
   const run = useCallback(
     async (work: () => Promise<void>) => {
+      commanding.current = true;
       setRunning(true);
       setError(null);
       try {
@@ -459,6 +479,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
       } catch (e) {
         setError(toRustMessage(e));
       } finally {
+        commanding.current = false;
         setRunning(false);
         reload();
       }
@@ -469,7 +490,9 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   async function open(id: string) {
     setError(null);
     try {
-      setChat(fromStored(await conversationMessages(id)));
+      const opened = await openConversation(id);
+      setChat(fromOpened(opened));
+      setRunning(opened.running && id !== attachedRef.current);
       atEnd.current = true;
       setCurrent(id);
     } catch (e) {
@@ -502,13 +525,25 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   const tooLong = message.length > MAX_MESSAGE_CHARS;
   const sendable = (message !== "" || photos.photos.length > 0) && !tooLong && !photos.busy && !running && !locked;
 
+  /** Sends `words` with the photos of the message. */
+  async function deliver(id: string, words: string) {
+    sentPhotos.current = photos.photos;
+    try {
+      await sendMessage(id, words, photos.photos.map(photoData), calendar, language.code);
+    } finally {
+      sentPhotos.current = [];
+    }
+  }
+
   async function send() {
     if (!sendable) return;
     const id = await conversation();
-    if (!id) return;
-    sentPhotos.current = photos.photos;
-    await run(() => sendMessage(id, message, photos.photos.map(photoData), calendar, language.code));
-    sentPhotos.current = [];
+    if (id) await run(() => deliver(id, message));
+  }
+
+  async function stopRunning(id: string) {
+    await stopTurn(id).catch((e) => setError(toRustMessage(e)));
+    if (!commanding.current) setRunning(false);
   }
 
   const attachable = (maxPhotos > 0 || voiceUsable) && !nothingToSend && !chat.ended && !running && !locked && voice.state.kind === "none";
@@ -526,23 +561,30 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
     }
   }
 
-  /** The words go into the box, to be corrected and sent by hand; the recording is kept if there are none. */
+  /**
+   * The words go into the box. Those the colleague just spoke are sent at once, if they can be; the others are
+   * read and sent by hand. The recording is kept if there are no words.
+   */
   async function hear(clip: VoiceClip) {
     if (running || voiceLocked) return;
     const id = await conversation();
     if (!id) return;
     setHearing(true);
     await run(async () => {
+      let words: string;
       try {
-        const words = await transcribe(id, clip, calendar, language.code);
-        setText((box) => withTranscript(box, words));
-        setHeard(true);
-        discard();
+        words = withTranscript(text, await transcribe(id, clip, calendar, language.code));
       } catch (e) {
         if (toRustMessage(e).key !== STOPPED) throw e;
+        return;
+      } finally {
+        setHearing(false);
       }
+      setText(words);
+      setHeard(true);
+      discard();
+      if (clip.source === "recorded" && words.length <= MAX_MESSAGE_CHARS && !lockedRef.current) await deliver(id, words);
     });
-    setHearing(false);
   }
 
   function write(value: string) {
@@ -619,7 +661,7 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
   };
 
   const stop = running && current && (
-    <Button variant="outline" onClick={() => void stopTurn(current)}>
+    <Button variant="outline" onClick={() => void stopRunning(current)}>
       <SquareIcon />
       {t("assistant.stop")}
     </Button>
@@ -732,10 +774,10 @@ function Chat({ access, voiceUsable, maxPhotos, offline, onReadText, boxRef }: C
               </p>
             )}
             {voice.state.kind !== "none" ? (
-              <VoicePanel voice={voice} hearing={hearing} disabled={running || voiceLocked} onTranscribe={(clip) => void hear(clip)} stop={stop} />
+              <VoicePanel voice={voice} hearing={hearing} disabled={running || voiceLocked} sends={!locked} onTranscribe={(clip) => void hear(clip)} stop={stop} />
             ) : (
               <>
-                {heard && (
+                {heard && !running && (
                   <p className="text-sm" role="status">
                     {t(tooLong ? "assistant.voice.shorten" : "assistant.voice.check")}
                   </p>

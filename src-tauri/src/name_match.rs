@@ -9,13 +9,13 @@ pub fn has_words(name: &str, query: &str) -> bool {
 }
 
 /// Whether `query` may have meant `name` (both a `person::search_key`): each of its words is almost a
-/// word of the name, in any order, or both sound the same without their spaces.
+/// word of the name, in any order, or words of it were split or joined.
 pub fn similar(query: &str, name: &str) -> bool {
     let (query, name) = (fold_sounds(query), fold_sounds(name));
-    if query.replace(' ', "") == name.replace(' ', "") {
+    let mut left: Vec<&str> = name.split(' ').collect();
+    if respaced(&query, &left) {
         return true;
     }
-    let mut left: Vec<&str> = name.split(' ').collect();
     query.split(' ').all(|word| match left.iter().position(|candidate| similar_word(word, candidate)) {
         Some(found) => {
             left.swap_remove(found);
@@ -23,6 +23,14 @@ pub fn similar(query: &str, name: &str) -> bool {
         }
         None => false,
     })
+}
+
+/// Whether `query` without its spaces is almost some of the `name` words that follow each other, without theirs:
+/// "بها دینی" and "بهاالدینی". Not for as many words as `query` has: each of those has to match by itself.
+fn respaced(query: &str, name: &[&str]) -> bool {
+    let count = query.split(' ').count();
+    let query = query.replace(' ', "");
+    (1..=name.len()).filter(|size| *size != count).any(|size| name.windows(size).any(|words| similar_word(&query, &words.concat())))
 }
 
 /// Persian letters that sound the same, as one letter: "ذاکری" and "زاکری".
@@ -105,6 +113,9 @@ mod tests {
             ("طهماسبی", "تهماسبی"),
             ("کرمیی", "کریمی"),
             ("علی رضا ذاکری", "علیرضا زاکری"),
+            ("بها دینی", "محمد بهاالدینی"),
+            ("مهدی زاد", "علی مهدیزاده"),
+            ("امیرحسین احمد", "امیر حسین احمدی"),
         ] {
             assert!(alike(query, name), "{query} / {name}");
         }

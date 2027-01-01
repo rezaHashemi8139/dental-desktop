@@ -24,7 +24,7 @@ use crate::roles;
 use crate::secure;
 
 /// The catalog version this build implements (contract section 1.4).
-pub const CATALOG_VERSION: u32 = 2;
+pub const CATALOG_VERSION: u32 = 3;
 /// Largest arguments object accepted (contract: 16 KiB).
 const MAX_ARGUMENTS_BYTES: usize = 16 * 1024;
 /// Patient handles one conversation may hold (contract 1.5 g).
@@ -33,6 +33,7 @@ const HANDLE_BODY_LEN: usize = 10;
 const HANDLE_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 const MIN_NAME_CHARS: usize = 2;
 const MAX_NAME_CHARS: usize = 60;
+const MAX_SPELLINGS: usize = 6;
 const MAX_FILE_NUMBER: i64 = 99_999_999;
 const MAX_CHOOSER_CANDIDATES: usize = 5;
 /// The new colleague's details (catalog limits; the form checks them again).
@@ -344,6 +345,8 @@ pub enum Honorific {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SearchPatientsArgs {
     name: Option<String>,
+    #[serde(default)]
+    spellings: Vec<String>,
     file_number: Option<i64>,
     honorific: Option<Honorific>,
     father_name: Option<String>,
@@ -373,6 +376,8 @@ struct PatientArgs {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ListDoctorsArgs {
     name: Option<String>,
+    #[serde(default)]
+    spellings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -498,13 +503,22 @@ pub struct When {
     pub day_part_missing: bool,
 }
 
+/// A name to search by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchedName {
+    /// As the colleague wrote it.
+    pub written: String,
+    /// Other ways the model thinks it may be written here, the likeliest first. They only find whom to ask about.
+    pub spellings: Vec<String>,
+}
+
 /// A parsed call, with every handle resolved to this conversation's records.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
-    SearchPatients { name: Option<String>, file_number: Option<i64>, honorific: Option<Honorific>, father_name: Option<String> },
+    SearchPatients { name: Option<SearchedName>, file_number: Option<i64>, honorific: Option<Honorific>, father_name: Option<String> },
     ChoosePatient { candidates: Vec<[u8; 16]>, booking: Option<(When, DoctorChoice)> },
     GetPatientDetails { patient: [u8; 16] },
-    ListDoctors { name: Option<String> },
+    ListDoctors { name: Option<SearchedName> },
     ListPatientAppointments { patient: [u8; 16], from: Option<DateParts>, days: u32 },
     ListDayAppointments { date: DateParts, doctor: Option<[u8; 16]> },
     CheckTime { when: When, doctor: Option<[u8; 16]>, patient: Option<[u8; 16]> },
@@ -531,6 +545,14 @@ fn check_name(name: &str) -> Result<String, CallError> {
         return Err(CallError::InvalidArguments);
     }
     Ok(name.to_owned())
+}
+
+fn searched_name(name: Option<&str>, spellings: &[String]) -> Result<Option<SearchedName>, CallError> {
+    if spellings.len() > MAX_SPELLINGS {
+        return Err(CallError::InvalidArguments);
+    }
+    let spellings = spellings.iter().map(|spelling| check_name(spelling)).collect::<Result<_, _>>()?;
+    Ok(name.map(check_name).transpose()?.map(|written| SearchedName { written, spellings }))
 }
 
 /// `text` trimmed, if it is neither empty nor longer than `max`.
@@ -582,7 +604,7 @@ pub fn parse(tool: Tool, json: &str, handles: &Handles) -> Result<Call, CallErro
                 _ => return Err(CallError::InvalidArguments),
             }
             Call::SearchPatients {
-                name: a.name.as_deref().map(check_name).transpose()?,
+                name: searched_name(a.name.as_deref(), &a.spellings)?,
                 file_number: a.file_number,
                 honorific: a.honorific,
                 father_name: a.father_name.as_deref().map(check_name).transpose()?,
@@ -611,7 +633,10 @@ pub fn parse(tool: Tool, json: &str, handles: &Handles) -> Result<Call, CallErro
             Call::ChoosePatient { candidates, booking }
         }
         Tool::GetPatientDetails => Call::GetPatientDetails { patient: patient(handles, &args::<PatientArgs>(json)?.patient)? },
-        Tool::ListDoctors => Call::ListDoctors { name: args::<ListDoctorsArgs>(json)?.name.as_deref().map(check_name).transpose()? },
+        Tool::ListDoctors => {
+            let a: ListDoctorsArgs = args(json)?;
+            Call::ListDoctors { name: searched_name(a.name.as_deref(), &a.spellings)? }
+        }
         Tool::ListPatientAppointments => {
             let a: PatientAppointmentsArgs = args(json)?;
             let days = a.days.unwrap_or(MAX_PATIENT_LIST_DAYS);
@@ -820,6 +845,14 @@ mod tests {
 
         assert!(parse_json(Tool::SearchPatients, r#"{"name":"رضا احمدی","honorific":"mr"}"#, &handles).is_ok());
         assert!(parse_json(Tool::SearchPatients, r#"{"fileNumber":1234}"#, &handles).is_ok());
+        assert_eq!(
+            parse_json(Tool::ListDoctors, r#"{"name":"بهادینی","spellings":["بهاالدینی"]}"#, &handles),
+            Ok(Call::ListDoctors { name: Some(SearchedName { written: "بهادینی".into(), spellings: vec!["بهاالدینی".into()] }) })
+        );
+        for spellings in [r#"["۰۹۱۲۱۲۳۴۵۶۷"]"#, r#"["aa","aa","aa","aa","aa","aa","aa"]"#] {
+            let json = format!(r#"{{"name":"بهادینی","spellings":{spellings}}}"#);
+            assert_eq!(parse_json(Tool::SearchPatients, &json, &handles), Err(CallError::InvalidArguments), "{json}");
+        }
         // Never by national code or phone (AC-29), never both or neither.
         for json in [
             r#"{"name":"0012345679"}"#,

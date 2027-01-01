@@ -14,7 +14,7 @@ use crate::assistant_history::{self as history, ActionRow};
 use crate::assistant_member_form as member_form;
 use crate::assistant_payment::{self as payment, Currency, PaymentCard};
 use crate::assistant_server::{ResultStatus, ToolResult};
-use crate::assistant_tools::{self as tools, Call, DoctorChoice, Handles, Honorific, Kind, Target, Tool, ToolSpec, When};
+use crate::assistant_tools::{self as tools, Call, DoctorChoice, Handles, Honorific, Kind, SearchedName, Target, Tool, ToolSpec, When};
 use crate::auth::SessionInfo;
 use crate::calendar_events;
 use crate::medical_alerts::{self, AlertRecord};
@@ -509,7 +509,7 @@ pub fn run(
     }
     match call {
         Call::SearchPatients { name, file_number, honorific, father_name } => {
-            search_patients(env, handles, turn, call_id, name.as_deref(), *file_number, *honorific, father_name.as_deref())
+            search_patients(env, handles, turn, call_id, name.as_ref(), *file_number, *honorific, father_name.as_deref())
         }
         Call::ChoosePatient { candidates, booking } => choose_patient(env, call_id, candidates, booking.as_ref()),
         Call::GetPatientDetails { patient } => match patient_view(env, patient)? {
@@ -522,7 +522,7 @@ pub fn run(
             }
             None => Ok(stopped(call_id, ResultStatus::Failed, "not_found", Vec::new())),
         },
-        Call::ListDoctors { name } => list_doctors(env, handles, turn, call_id, name.as_deref()),
+        Call::ListDoctors { name } => list_doctors(env, handles, turn, call_id, name.as_ref()),
         Call::ListPatientAppointments { patient, from, days } => {
             list_patient_appointments(env, handles, call_id, patient, from.as_ref(), *days)
         }
@@ -564,18 +564,32 @@ struct Matches {
     guessed: bool,
 }
 
-/// The patients with `name`. Similar names only if there are no others.
+/// The keys of the other spellings of `name`.
+fn spelling_keys(name: &SearchedName) -> Vec<String> {
+    name.spellings.iter().map(|spelling| untitled_key(spelling)).filter(|key| !key.is_empty()).collect()
+}
+
+/// How near `full_key` comes to a name nobody has as `written`, the nearest first; None if it is not similar.
+/// Before what merely looks like the name come the model's spellings of it that are whole words here.
+fn likeness(written: &str, spellings: &[String], full_key: &str) -> Option<usize> {
+    let spelled = spellings.iter().position(|key| name_match::has_words(full_key, &compact(key)));
+    let mut keys = std::iter::once(written).chain(spellings.iter().map(String::as_str));
+    spelled.or_else(|| keys.position(|key| name_match::similar(key, full_key)).map(|at| spellings.len() + at))
+}
+
+/// The patients with `name`. Similar names only if there are no others, at most `MAX_CANDIDATES`.
 fn matching_patients(
     db: &Connection,
-    name: &str,
+    name: &SearchedName,
     honorific: Option<Honorific>,
     father: Option<&str>,
 ) -> Result<Matches, Message> {
-    let key = untitled_key(name);
+    let key = untitled_key(&name.written);
     let query = compact(&key);
     if query.is_empty() {
         return Ok(Matches { patients: Vec::new(), guessed: false });
     }
+    let spellings = spelling_keys(name);
     let father = father.map(|f| compact(&search_key(f)));
     let mut statement = db.prepare("SELECT id, first_name, last_name, father_name, gender FROM patients ORDER BY last_name, first_name, id").map_err(internal)?;
     let rows = statement
@@ -603,12 +617,16 @@ fn matching_patients(
         } else if format!("{first}{last}").contains(&query) || format!("{last}{first}").contains(&query) {
             partial.push((id, false));
             guessed &= !name_match::has_words(&full_key, &query);
-        } else if name_match::similar(&key, &full_key) {
-            similar.push((id, false));
+        } else if let Some(rank) = likeness(&key, &spellings, &full_key) {
+            similar.push((rank, id));
         }
     }
     exact.extend(partial);
-    Ok(Matches { patients: if exact.is_empty() { similar } else { exact }, guessed })
+    if exact.is_empty() {
+        similar.sort_by_key(|(rank, _)| *rank);
+        exact.extend(similar.into_iter().take(MAX_CANDIDATES).map(|(_, id)| (id, false)));
+    }
+    Ok(Matches { patients: exact, guessed })
 }
 
 /// `name` without the titles before it.
@@ -636,7 +654,7 @@ fn search_patients(
     handles: &mut Handles,
     turn: &mut TurnFacts,
     call_id: &str,
-    name: Option<&str>,
+    name: Option<&SearchedName>,
     file_number: Option<i64>,
     honorific: Option<Honorific>,
     father: Option<&str>,
@@ -655,7 +673,7 @@ fn search_patients(
     };
     let user_text = turn.user_text;
     let not_found = || {
-        let (first_name, last_name) = name.map(|n| own_names(user_text, n)).unwrap_or_default();
+        let (first_name, last_name) = name.map(|n| own_names(user_text, &n.written)).unwrap_or_default();
         (json!({ "matches": 0, "candidates": [], "tooMany": false }), Card::NotFound { first_name, last_name })
     };
     if found.is_empty() {
@@ -748,8 +766,8 @@ fn choose_patient(env: &Env, call_id: &str, candidates: &[[u8; 16]], booking: Op
 /// The doctors of the clinic, or those with `name`. If nobody has it as written, the colleague is asked
 /// whether they meant one with a similar name; those are remembered as guesses, so that a booking with
 /// one asks first.
-fn list_doctors(env: &Env, handles: &mut Handles, turn: &mut TurnFacts, call_id: &str, name: Option<&str>) -> Result<Outcome, Message> {
-    let query = name.map(untitled_key);
+fn list_doctors(env: &Env, handles: &mut Handles, turn: &mut TurnFacts, call_id: &str, name: Option<&SearchedName>) -> Result<Outcome, Message> {
+    let query = name.map(|name| (untitled_key(&name.written), spelling_keys(name)));
     let mut found = Vec::new();
     let mut similar = Vec::new();
     let mut guessed = query.is_some();
@@ -757,19 +775,19 @@ fn list_doctors(env: &Env, handles: &mut Handles, turn: &mut TurnFacts, call_id:
         let key = untitled_key(&doctor);
         match &query {
             None => found.push((id, doctor, "exact")),
-            Some(q) if compact(&key).contains(&compact(q)) => {
+            Some((q, _)) if compact(&key).contains(&compact(q)) => {
                 if name_match::has_words(&key, &compact(q)) {
                     guessed = false;
                     turn.guessed_doctors.remove(&id);
                 }
                 found.push((id, doctor, if compact(&key) == compact(q) { "exact" } else { "partial" }));
             }
-            Some(q) if name_match::similar(q, &key) => similar.push((id, doctor, "partial")),
-            Some(_) => {}
+            Some((q, spellings)) => similar.extend(likeness(q, spellings, &key).map(|rank| (rank, id, doctor))),
         }
     }
     if found.is_empty() {
-        found = similar;
+        similar.sort_by_key(|(rank, ..)| *rank);
+        found.extend(similar.into_iter().take(MAX_CANDIDATES).map(|(_, id, doctor)| (id, doctor, "partial")));
     }
     found.truncate(MAX_DOCTORS);
     let mut matches = Vec::new();
