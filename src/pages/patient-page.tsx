@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { can, canAny, useSession } from "@/auth/store";
-import { useFormatDate } from "@/i18n/calendar";
+import { localIsoDate, useFormatDate } from "@/i18n/calendar";
 import { useFormatMoney } from "@/i18n/currency";
 import { toRustMessage, translateMessage, type RustMessage } from "@/i18n/message";
 import { useLanguage } from "@/i18n/use-language";
@@ -29,7 +29,7 @@ import {
   type Treatment,
 } from "@/lib/patients";
 import { listMedicalAlerts, removeMedicalAlert, type MedicalAlert } from "@/lib/medical-alerts";
-import { isWideLayout, workColumns, type WorkSection } from "@/lib/patient-page";
+import { ageInYears, isWideLayout, workColumns, type WorkSection } from "@/lib/patient-page";
 import { deletePayment, type Payment, type PaymentKind } from "@/lib/payments";
 import type { TreatmentFee } from "@/lib/treatment-fees";
 import { cn } from "@/lib/utils";
@@ -423,6 +423,13 @@ function PatientDetails({
               <span dir="auto" className="[overflow-wrap:anywhere]">
                 {patient.firstName} {patient.lastName}
               </span>
+              {patient.birthDate && (
+                <span className="text-sm font-normal text-muted-foreground">
+                  {t("patients.age", {
+                    age: ageInYears(patient.birthDate, localIsoDate(Date.now())).toLocaleString(language.code),
+                  })}
+                </span>
+              )}
               <SyncBadge state={patient.syncState} />
             </h2>
             <dl className="flex flex-wrap gap-x-5 gap-y-0.5 text-sm">

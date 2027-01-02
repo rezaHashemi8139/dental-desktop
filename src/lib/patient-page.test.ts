@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import type { Payment } from "@/lib/payments";
 import type { TreatmentFee } from "@/lib/treatment-fees";
 import {
+  ageInYears,
   clampPage,
   countLines,
   financeEntries,
@@ -194,4 +195,10 @@ describe("paging", () => {
   test("takes the rows of one page", () => {
     assert.deepEqual(pageRows([1, 2, 3, 4, 5, 6, 7], 2), [6, 7]);
   });
+});
+
+test("counts full years only, from the birthday on", () => {
+  assert.equal(ageInYears("1989-06-15", "2027-06-14"), 37);
+  assert.equal(ageInYears("1989-06-15", "2027-06-15"), 38);
+  assert.equal(ageInYears("2026-12-31", "2027-01-02"), 0);
 });

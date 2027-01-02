@@ -18,6 +18,12 @@ export const TWO_COLUMNS_FROM_REM = 55;
 /** A warning title up to this many characters is never shortened in the closed alerts row (D-034). */
 export const WARNING_FULL_TITLE = 40;
 
+/** Age in full years on the day `today`; both are Gregorian "YYYY-MM-DD", whatever calendar is shown. */
+export function ageInYears(birthDate: string, today: string): number {
+  const years = Number(today.slice(0, 4)) - Number(birthDate.slice(0, 4));
+  return today.slice(5) < birthDate.slice(5) ? years - 1 : years;
+}
+
 export type WorkSection = "appointments" | "treatments" | "finance";
 
 /** Which work sections the role may see, and what decides their order. */
